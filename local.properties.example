@@ -1,0 +1,36 @@
+# Copy to local.properties (NEVER commit local.properties or real secret keys!)
+sdk.dir=C\:\\Users\\<YOUR_USER>\\AppData\\Local\\Android\\Sdk
+
+# Supabase (optional — enables optional Cloud Sync & Supabase OTA fallback)
+SUPABASE_URL=https://<your-project-ref>.supabase.co
+SUPABASE_PUBLISHABLE_KEY=sb_publishable_xxx
+# Local-only for scripts/publish_release.ps1 (NEVER bundled into APK)
+SUPABASE_SERVICE_ROLE_KEY=
+
+# GitHub Releases OTA (recommended for public GitHub distribution — unlimited free bandwidth!)
+# Format: owner/repo (e.g. cuongqd/music-c). Leave blank to use Supabase app_releases fallback.
+GITHUB_RELEASES_REPO=
+# Local-only for scripts/publish_github_release.ps1 (NEVER bundled into APK or committed)
+GITHUB_TOKEN=
+
+# Cloud OAuth Client IDs (optional — public shared folders work without OAuth login)
+GOOGLE_OAUTH_CLIENT_ID=
+ONEDRIVE_OAUTH_CLIENT_ID=
+DROPBOX_APP_KEY=
+
+# Credit & Donate (optional)
+APP_AUTHOR=Mr Cuong & Music-C Team
+APP_GITHUB_URL=https://github.com/<your-username>/music-c
+DONATE_URL=
+DONATE_MOMO_URL=
+DONATE_BANK_INFO=
+DONATE_QR_IMAGE_URL=
+
+# Release Signing Keystore (local only — NEVER commit keystore files or passwords!)
+# Generate once with:
+#   keytool -genkeypair -v -keystore music-c-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias music-c
+# Note: switching from debug-signed to a new release keystore requires a one-time uninstall/reinstall (export JSON backup first).
+RELEASE_STORE_FILE=
+RELEASE_STORE_PASSWORD=
+RELEASE_KEY_ALIAS=
+RELEASE_KEY_PASSWORD=

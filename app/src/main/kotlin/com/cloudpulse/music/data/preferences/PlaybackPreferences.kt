@@ -1,0 +1,208 @@
+package com.cloudpulse.music.data.preferences
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.cloudpulse.music.audio.AudioEqDefaults
+import com.cloudpulse.music.audio.AudioProHelper
+import com.cloudpulse.music.audio.AudioProSettings
+import com.cloudpulse.music.domain.model.ThemeMode
+import com.cloudpulse.music.playback.PlaybackSpeedHelper
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.playbackDataStore: DataStore<Preferences> by preferencesDataStore(
+  name = "cloudpulse_playback_prefs"
+)
+
+data class StoredEqPreferences(
+  val enabled: Boolean = false,
+  val activePresetId: String = AudioEqDefaults.PRESET_FLAT_ID,
+  val activePresetName: String = "Phẳng (Flat)",
+  val preampDb: Float = 0f,
+  val bassBoostDb: Float = 0f,
+  val trebleDb: Float = 0f,
+  val limiterEnabled: Boolean = true,
+  val autoEqEnabled: Boolean = true,
+  val bandsDb: List<Float> = AudioEqDefaults.FLAT_BANDS
+)
+
+/**
+ * Persists user playback & Equalizer preferences across app restarts
+ * using Jetpack DataStore Preferences.
+ */
+class PlaybackPreferences(private val appContext: Context) {
+
+  val playbackSpeedFlow: Flow<Float> = appContext.playbackDataStore.data.map { prefs ->
+    val saved = prefs[KEY_PLAYBACK_SPEED] ?: PlaybackSpeedHelper.DEFAULT_SPEED
+    PlaybackSpeedHelper.snapToStep(saved)
+  }
+
+  val themeModeFlow: Flow<ThemeMode> = appContext.playbackDataStore.data.map { prefs ->
+    ThemeMode.fromDb(prefs[KEY_THEME_MODE])
+  }
+
+  val dynamicColorFlow: Flow<Boolean> = appContext.playbackDataStore.data.map { prefs ->
+    prefs[KEY_DYNAMIC_COLOR] ?: true
+  }
+
+  val tvPreviewModeFlow: Flow<Boolean> = appContext.playbackDataStore.data.map { prefs ->
+    prefs[KEY_TV_PREVIEW_MODE] ?: false
+  }
+
+  val lastCloudSyncAtFlow: Flow<Long> = appContext.playbackDataStore.data.map { prefs ->
+    prefs[KEY_LAST_CLOUD_SYNC_AT] ?: 0L
+  }
+
+  /**
+   * When `false` (default — lightweight mode), Cloud Sync only syncs Sources (`saved_sources`),
+   * App Settings (`user_settings`), EQ presets, and E2E-encrypted API Keys — skipping per-track
+   * metadata rows so sync completes in < 1 second and uses minimal cloud storage.
+   */
+  val syncTracksMetadataFlow: Flow<Boolean> = appContext.playbackDataStore.data.map { prefs ->
+    prefs[KEY_SYNC_TRACKS_METADATA] ?: false
+  }
+
+  val settingsUpdatedAtFlow: Flow<Long> = appContext.playbackDataStore.data.map { prefs ->
+    prefs[KEY_SETTINGS_UPDATED_AT] ?: 0L
+  }
+
+  val secretsUpdatedAtFlow: Flow<Long> = appContext.playbackDataStore.data.map { prefs ->
+    prefs[KEY_SECRETS_UPDATED_AT] ?: 0L
+  }
+
+  val audioProSettingsFlow: Flow<AudioProSettings> = appContext.playbackDataStore.data.map { prefs ->
+    AudioProSettings(
+      skipSilenceEnabled = prefs[KEY_SKIP_SILENCE] ?: false,
+      crossfadeSeconds = AudioProHelper.clampCrossfadeSeconds(prefs[KEY_CROSSFADE_SECONDS] ?: 0)
+    )
+  }
+
+  val eqPreferencesFlow: Flow<StoredEqPreferences> = appContext.playbackDataStore.data.map { prefs ->
+    StoredEqPreferences(
+      enabled = prefs[KEY_EQ_ENABLED] ?: false,
+      activePresetId = prefs[KEY_EQ_PRESET_ID] ?: AudioEqDefaults.PRESET_FLAT_ID,
+      activePresetName = prefs[KEY_EQ_PRESET_NAME] ?: "Phẳng (Flat)",
+      preampDb = AudioEqDefaults.snapGainDb(prefs[KEY_EQ_PREAMP_DB] ?: 0f),
+      bassBoostDb = AudioEqDefaults.snapGainDb(
+        prefs[KEY_EQ_BASS_DB] ?: 0f,
+        AudioEqDefaults.MIN_BASS_DB,
+        AudioEqDefaults.MAX_BASS_DB
+      ),
+      trebleDb = AudioEqDefaults.snapGainDb(
+        prefs[KEY_EQ_TREBLE_DB] ?: 0f,
+        AudioEqDefaults.MIN_TREBLE_DB,
+        AudioEqDefaults.MAX_TREBLE_DB
+      ),
+      limiterEnabled = prefs[KEY_EQ_LIMITER] ?: true,
+      autoEqEnabled = prefs[KEY_EQ_AUTO_DEVICE] ?: true,
+      bandsDb = AudioEqDefaults.decodeBandsJson(prefs[KEY_EQ_BANDS_JSON])
+    )
+  }
+
+  suspend fun savePlaybackSpeed(speed: Float, updatedAtEpochMs: Long = System.currentTimeMillis()) {
+    val snapped = PlaybackSpeedHelper.snapToStep(speed)
+    appContext.playbackDataStore.edit { prefs ->
+      prefs[KEY_PLAYBACK_SPEED] = snapped
+      prefs[KEY_SETTINGS_UPDATED_AT] = updatedAtEpochMs
+    }
+  }
+
+  suspend fun saveThemeMode(mode: ThemeMode, updatedAtEpochMs: Long = System.currentTimeMillis()) {
+    appContext.playbackDataStore.edit { prefs ->
+      prefs[KEY_THEME_MODE] = mode.dbValue
+      prefs[KEY_SETTINGS_UPDATED_AT] = updatedAtEpochMs
+    }
+  }
+
+  suspend fun saveDynamicColor(enabled: Boolean, updatedAtEpochMs: Long = System.currentTimeMillis()) {
+    appContext.playbackDataStore.edit { prefs ->
+      prefs[KEY_DYNAMIC_COLOR] = enabled
+      prefs[KEY_SETTINGS_UPDATED_AT] = updatedAtEpochMs
+    }
+  }
+
+  suspend fun saveTvPreviewMode(enabled: Boolean) {
+    appContext.playbackDataStore.edit { prefs ->
+      prefs[KEY_TV_PREVIEW_MODE] = enabled
+    }
+  }
+
+  suspend fun saveLastCloudSyncAt(epochMs: Long) {
+    appContext.playbackDataStore.edit { prefs ->
+      prefs[KEY_LAST_CLOUD_SYNC_AT] = epochMs
+    }
+  }
+
+  suspend fun saveSyncTracksMetadata(enabled: Boolean, updatedAtEpochMs: Long = System.currentTimeMillis()) {
+    appContext.playbackDataStore.edit { prefs ->
+      prefs[KEY_SYNC_TRACKS_METADATA] = enabled
+      prefs[KEY_SETTINGS_UPDATED_AT] = updatedAtEpochMs
+    }
+  }
+
+  suspend fun markSecretsUpdated(epochMs: Long = System.currentTimeMillis()) {
+    appContext.playbackDataStore.edit { prefs ->
+      prefs[KEY_SECRETS_UPDATED_AT] = epochMs
+    }
+  }
+
+  suspend fun saveSkipSilence(enabled: Boolean, updatedAtEpochMs: Long = System.currentTimeMillis()) {
+    appContext.playbackDataStore.edit { prefs ->
+      prefs[KEY_SKIP_SILENCE] = enabled
+      prefs[KEY_SETTINGS_UPDATED_AT] = updatedAtEpochMs
+    }
+  }
+
+  suspend fun saveCrossfadeSeconds(seconds: Int, updatedAtEpochMs: Long = System.currentTimeMillis()) {
+    val clamped = AudioProHelper.clampCrossfadeSeconds(seconds)
+    appContext.playbackDataStore.edit { prefs ->
+      prefs[KEY_CROSSFADE_SECONDS] = clamped
+      prefs[KEY_SETTINGS_UPDATED_AT] = updatedAtEpochMs
+    }
+  }
+
+  suspend fun saveEqPreferences(stored: StoredEqPreferences, updatedAtEpochMs: Long = System.currentTimeMillis()) {
+    appContext.playbackDataStore.edit { prefs ->
+      prefs[KEY_EQ_ENABLED] = stored.enabled
+      prefs[KEY_EQ_PRESET_ID] = stored.activePresetId
+      prefs[KEY_EQ_PRESET_NAME] = stored.activePresetName
+      prefs[KEY_EQ_PREAMP_DB] = stored.preampDb
+      prefs[KEY_EQ_BASS_DB] = stored.bassBoostDb
+      prefs[KEY_EQ_TREBLE_DB] = stored.trebleDb
+      prefs[KEY_EQ_LIMITER] = stored.limiterEnabled
+      prefs[KEY_EQ_AUTO_DEVICE] = stored.autoEqEnabled
+      prefs[KEY_EQ_BANDS_JSON] = AudioEqDefaults.encodeBandsJson(stored.bandsDb)
+      prefs[KEY_SETTINGS_UPDATED_AT] = updatedAtEpochMs
+    }
+  }
+
+  companion object {
+    private val KEY_PLAYBACK_SPEED = floatPreferencesKey("preferred_playback_speed")
+    private val KEY_THEME_MODE = stringPreferencesKey("app_theme_mode")
+    private val KEY_DYNAMIC_COLOR = booleanPreferencesKey("app_dynamic_color")
+    private val KEY_TV_PREVIEW_MODE = booleanPreferencesKey("tv_preview_mode_local")
+    private val KEY_LAST_CLOUD_SYNC_AT = longPreferencesKey("last_cloud_sync_at_ms")
+    private val KEY_SYNC_TRACKS_METADATA = booleanPreferencesKey("sync_tracks_metadata")
+    private val KEY_SETTINGS_UPDATED_AT = longPreferencesKey("settings_updated_at_ms")
+    private val KEY_SECRETS_UPDATED_AT = longPreferencesKey("secrets_updated_at_ms")
+    private val KEY_SKIP_SILENCE = booleanPreferencesKey("audio_pro_skip_silence")
+    private val KEY_CROSSFADE_SECONDS = intPreferencesKey("audio_pro_crossfade_seconds")
+    private val KEY_EQ_ENABLED = booleanPreferencesKey("eq_enabled")
+    private val KEY_EQ_PRESET_ID = stringPreferencesKey("eq_preset_id")
+    private val KEY_EQ_PRESET_NAME = stringPreferencesKey("eq_preset_name")
+    private val KEY_EQ_PREAMP_DB = floatPreferencesKey("eq_preamp_db")
+    private val KEY_EQ_BASS_DB = floatPreferencesKey("eq_bass_db")
+    private val KEY_EQ_TREBLE_DB = floatPreferencesKey("eq_treble_db")
+    private val KEY_EQ_LIMITER = booleanPreferencesKey("eq_limiter_enabled")
+    private val KEY_EQ_AUTO_DEVICE = booleanPreferencesKey("eq_auto_device_enabled")
+    private val KEY_EQ_BANDS_JSON = stringPreferencesKey("eq_bands_json")
+  }
+}

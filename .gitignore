@@ -1,0 +1,35 @@
+# Gradle & Android build artifacts
+.gradle/
+.kotlin/
+/build/
+app/build/
+dist/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# IDE & OS metadata
+*.iml
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+Thumbs.db
+
+# Secrets, local configuration & release signing (NEVER commit!)
+local.properties
+/local.properties
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+.env
+.env.*
+
+# Built binary packages (publish via GitHub Releases instead of git commits)
+*.apk
+*.aab

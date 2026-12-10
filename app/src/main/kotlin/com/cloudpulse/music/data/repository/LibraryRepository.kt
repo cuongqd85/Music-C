@@ -1,0 +1,1226 @@
+package com.cloudpulse.music.data.repository
+
+import android.content.ContentUris
+import android.content.Context
+import android.net.Uri
+import android.provider.MediaStore
+import androidx.room.withTransaction
+import com.cloudpulse.music.cloud.CloudItem
+import com.cloudpulse.music.cloud.FolderAlbumPlanner
+import com.cloudpulse.music.cloud.GoogleDriveProvider
+import com.cloudpulse.music.cloud.MegaPublicProvider
+import com.cloudpulse.music.cloud.MultiHostCloudProvider
+import com.cloudpulse.music.cloud.OneDriveShareInspection
+import com.cloudpulse.music.cloud.ScannedFolderAlbum
+import com.cloudpulse.music.cloud.ShareLinkResolver
+import com.cloudpulse.music.cloud.ShareLinkSource
+import com.cloudpulse.music.data.local.CloudAccountEntity
+import com.cloudpulse.music.data.local.CloudPulseDatabase
+import com.cloudpulse.music.data.local.SavedSourceEntity
+import com.cloudpulse.music.data.local.TrackEntity
+import com.cloudpulse.music.domain.model.AlbumGroup
+import com.cloudpulse.music.domain.model.CloudProviderType
+import com.cloudpulse.music.domain.model.DownloadState
+import com.cloudpulse.music.domain.model.SourceType
+import com.cloudpulse.music.domain.model.SyncState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+data class AddedLinkOutcome(
+  val sourceTitle: String,
+  val tracks: List<TrackEntity>,
+  val isFolder: Boolean,
+  val albumCount: Int = 1,
+  val providerName: String = "Cloud",
+  val notice: String? = null
+)
+
+data class RescanSourceOutcome(
+  val sourceName: String,
+  val totalTracks: Int,
+  val newTracksAdded: Int,
+  val albumCount: Int = 1
+)
+
+/**
+ * Pure-Kotlin merge helper ensuring Re-scanning an existing cloud folder NEVER loses user state
+ * (favorites, play counts, playback progress, offline files, extracted artwork, or edited titles).
+ */
+object TrackRescanMerger {
+  fun mergePreservingUserState(existing: TrackEntity?, incoming: TrackEntity): TrackEntity {
+    if (existing == null) return incoming
+    val wasActive = existing.deletedAtEpochMs == null
+    return incoming.copy(
+      title = if (wasActive && existing.title.isNotBlank()) existing.title else incoming.title,
+      artist = if (wasActive && existing.artist.isNotBlank()) existing.artist else incoming.artist,
+      albumArtist = existing.albumArtist ?: incoming.albumArtist,
+      genre = existing.genre ?: incoming.genre,
+      durationMs = if (existing.durationMs > 0L) existing.durationMs else incoming.durationMs,
+      fileSizeBytes = if (incoming.fileSizeBytes > 0L) incoming.fileSizeBytes else existing.fileSizeBytes,
+      mimeType = incoming.mimeType ?: existing.mimeType,
+      bitrateKbps = existing.bitrateKbps ?: incoming.bitrateKbps,
+      sampleRateHz = existing.sampleRateHz ?: incoming.sampleRateHz,
+      artworkUrl = existing.artworkUrl?.takeIf { it.isNotBlank() } ?: incoming.artworkUrl,
+      localFilePath = existing.localFilePath,
+      downloadState = existing.downloadState,
+      isFavorite = existing.isFavorite,
+      playCount = existing.playCount,
+      lastPositionMs = existing.lastPositionMs,
+      lastPlayedAtEpochMs = existing.lastPlayedAtEpochMs,
+      deletedAtEpochMs = null
+    )
+  }
+
+  fun mergeBatch(
+    existingById: Map<String, TrackEntity>,
+    incoming: List<TrackEntity>
+  ): Pair<List<TrackEntity>, Int> {
+    var newCount = 0
+    val merged = incoming.map { track ->
+      val prev = existingById[track.id]
+      if (prev == null || prev.deletedAtEpochMs != null) {
+        newCount++
+      }
+      mergePreservingUserState(prev, track)
+    }
+    return merged to newCount
+  }
+}
+
+class LibraryRepository(
+  private val appContext: Context,
+  private val database: CloudPulseDatabase
+) {
+  fun observeAllTracks(): Flow<List<TrackEntity>> = database.trackDao().observeAllTracks()
+
+  fun observeRecentlyPlayed(): Flow<List<TrackEntity>> = database.trackDao().observeRecentlyPlayed()
+
+  fun searchTracks(query: String): Flow<List<TrackEntity>> =
+    if (query.isBlank()) database.trackDao().observeAllTracks()
+    else database.trackDao().searchTracks(query.trim())
+
+  fun observeSavedSources(): Flow<List<SavedSourceEntity>> =
+    database.savedSourceDao().observeActiveSources()
+
+  fun observeCloudAccounts(): Flow<List<CloudAccountEntity>> =
+    database.cloudAccountDao().observeActiveAccounts()
+
+  suspend fun upsertCloudAccount(account: CloudAccountEntity) = withContext(Dispatchers.IO) {
+    database.cloudAccountDao().upsert(account)
+  }
+
+  suspend fun findCloudAccountByProviderId(
+    provider: CloudProviderType,
+    providerAccountId: String
+  ): CloudAccountEntity? = withContext(Dispatchers.IO) {
+    database.cloudAccountDao().findByProviderAccountId(provider.dbValue, providerAccountId)
+  }
+
+  suspend fun getCloudAccountById(accountId: String): CloudAccountEntity? = withContext(Dispatchers.IO) {
+    database.cloudAccountDao().getById(accountId)
+  }
+
+  suspend fun getActiveCloudAccounts(provider: CloudProviderType): List<CloudAccountEntity> = withContext(Dispatchers.IO) {
+    database.cloudAccountDao().getActiveAccountsByProvider(provider.dbValue)
+  }
+
+  suspend fun rebindOrphanedGoogleDriveItems(accountId: String) = withContext(Dispatchers.IO) {
+    database.savedSourceDao().rebindOrphanedDriveSources(accountId)
+    database.trackDao().rebindOrphanedDriveTracks(accountId)
+  }
+
+  suspend fun removeCloudAccount(accountId: String) = withContext(Dispatchers.IO) {
+    database.cloudAccountDao().softDelete(accountId)
+  }
+
+  fun observeTrackCount(): Flow<Int> = database.trackDao().observeTrackCount()
+  fun observeDownloadedCount(): Flow<Int> = database.trackDao().observeDownloadedCount()
+  fun observeSourceCount(): Flow<Int> = database.savedSourceDao().observeSourceCount()
+  fun observePlaylistCount(): Flow<Int> = database.playlistDao().observePlaylistCount()
+
+  /**
+   * Scans device audio via MediaStore and stores tracks into Room DB for unified search & playback.
+   */
+  suspend fun scanLocalAudio(): Result<Int> = withContext(Dispatchers.IO) {
+    runCatching {
+      val projection = arrayOf(
+        MediaStore.Audio.Media._ID,
+        MediaStore.Audio.Media.TITLE,
+        MediaStore.Audio.Media.ARTIST,
+        MediaStore.Audio.Media.ALBUM,
+        MediaStore.Audio.Media.ALBUM_ID,
+        MediaStore.Audio.Media.DURATION,
+        MediaStore.Audio.Media.SIZE,
+        MediaStore.Audio.Media.MIME_TYPE
+      )
+      val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 5000"
+      val sortOrder = "${MediaStore.Audio.Media.TITLE} ASC"
+
+      val scanned = mutableListOf<TrackEntity>()
+      val albumArtBaseUri = Uri.parse("content://media/external/audio/albumart")
+
+      appContext.contentResolver.query(
+        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+        projection,
+        selection,
+        null,
+        sortOrder
+      )?.use { cursor ->
+        val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+        val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+        val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+        val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+        val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+        val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+        val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+        val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+
+        while (cursor.moveToNext()) {
+          val mediaId = cursor.getLong(idCol)
+          val contentUri = ContentUris.withAppendedId(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            mediaId
+          ).toString()
+          val albumId = cursor.getLong(albumIdCol)
+          val artworkUri = if (albumId > 0L) {
+            ContentUris.withAppendedId(albumArtBaseUri, albumId).toString()
+          } else {
+            null
+          }
+
+          val rawArtist = cursor.getString(artistCol).orEmpty()
+          val artist = if (rawArtist.isBlank() || rawArtist == "<unknown>") "Nghệ sĩ chưa rõ" else rawArtist
+          val rawAlbum = cursor.getString(albumCol).orEmpty()
+          val album = if (rawAlbum.isBlank() || rawAlbum == "<unknown>") "Bộ nhớ máy" else rawAlbum
+
+          scanned += TrackEntity(
+            id = UUID.nameUUIDFromBytes("local:$contentUri".toByteArray()).toString(),
+            provider = CloudProviderType.LOCAL.dbValue,
+            remoteFileId = contentUri,
+            title = cursor.getString(titleCol).orEmpty().ifBlank { "Bài hát #$mediaId" },
+            artist = artist,
+            album = album,
+            durationMs = cursor.getLong(durationCol).coerceAtLeast(0L),
+            fileSizeBytes = cursor.getLong(sizeCol).coerceAtLeast(0L),
+            mimeType = cursor.getString(mimeCol),
+            artworkUrl = artworkUri,
+            downloadState = DownloadState.DOWNLOADED.name
+          )
+        }
+      }
+
+      if (scanned.isNotEmpty()) {
+        database.trackDao().upsertAll(scanned)
+      }
+      scanned.size
+    }
+  }
+
+  /**
+   * Saves a Direct Audio URL or smart single-file share link (Google Drive / Dropbox / Direct)
+   * both as a SavedSource and playable Track.
+   */
+  suspend fun addDirectUrlTrack(
+    rawUrl: String,
+    customTitle: String = "",
+    customArtist: String = ""
+  ): Result<TrackEntity> = withContext(Dispatchers.IO) {
+    runCatching {
+      val resolved = ShareLinkResolver.resolve(rawUrl).getOrThrow()
+      val providerType = mapShareSourceToProvider(resolved.source)
+      saveSingleExternalTrack(
+        provider = providerType,
+        streamUri = resolved.streamUrl,
+        originalUrl = resolved.originalUrl,
+        remoteId = resolved.remoteFileId,
+        rawFileName = resolved.suggestedTitle ?: "Nhạc trực tuyến",
+        customTitle = customTitle,
+        customArtist = customArtist,
+        defaultArtist = resolved.source.defaultArtist,
+        defaultAlbum = resolved.source.defaultAlbum
+      )
+    }
+  }
+
+  private suspend fun saveSingleExternalTrack(
+    provider: CloudProviderType,
+    streamUri: String,
+    originalUrl: String,
+    remoteId: String?,
+    rawFileName: String,
+    customTitle: String,
+    customArtist: String,
+    defaultArtist: String,
+    defaultAlbum: String,
+    sizeBytes: Long = 0L,
+    mimeType: String? = null
+  ): TrackEntity {
+    val cleanBaseName = stripAudioExtension(rawFileName).ifBlank { rawFileName }
+    val (parsedArtist, parsedTitle) = splitArtistAndTitle(cleanBaseName, defaultArtist)
+    val inferredTitle = customTitle.trim().ifBlank { parsedTitle.ifBlank { "Nhạc trực tuyến" } }
+    val artist = customArtist.trim().ifBlank { parsedArtist }
+
+    val sourceId = UUID.nameUUIDFromBytes("source:${provider.dbValue}:$streamUri".toByteArray()).toString()
+    val trackId = UUID.nameUUIDFromBytes("track:${provider.dbValue}:$streamUri".toByteArray()).toString()
+    val now = System.currentTimeMillis()
+
+    database.savedSourceDao().upsert(
+      SavedSourceEntity(
+        id = sourceId,
+        sourceType = SourceType.DIRECT_URL.dbValue,
+        displayName = inferredTitle,
+        remoteId = remoteId,
+        remotePath = "${provider.displayName} / $inferredTitle",
+        streamUrl = originalUrl,
+        lastScannedAtEpochMs = now,
+        updatedAtEpochMs = now,
+        deletedAtEpochMs = null,
+        syncState = SyncState.DIRTY.name
+      )
+    )
+
+    val track = TrackEntity(
+      id = trackId,
+      savedSourceId = sourceId,
+      provider = provider.dbValue,
+      remoteFileId = streamUri,
+      title = inferredTitle,
+      artist = artist,
+      album = defaultAlbum,
+      fileSizeBytes = sizeBytes,
+      mimeType = mimeType,
+      updatedAtEpochMs = now,
+      deletedAtEpochMs = null,
+      syncState = SyncState.DIRTY.name
+    )
+    database.trackDao().upsert(track)
+    return track
+  }
+
+  /**
+   * Unified entry point for "Thêm Link": handles single audio URLs AND recursive multi-folder Albums
+   * across Google Drive, OneDrive, Dropbox, MediaFire, MEGA, Fshare, and Direct HTTPS URLs.
+   */
+  suspend fun addSharedLinkOrFolder(
+    rawUrl: String,
+    customTitle: String = "",
+    customArtist: String = "",
+    googleDriveProvider: GoogleDriveProvider,
+    multiHostCloudProvider: MultiHostCloudProvider? = null,
+    megaPublicProvider: MegaPublicProvider? = null
+  ): Result<AddedLinkOutcome> = withContext(Dispatchers.IO) {
+    runCatching {
+      val resolved = ShareLinkResolver.resolve(rawUrl).getOrThrow()
+
+      when (resolved.source) {
+        ShareLinkSource.GOOGLE_DRIVE_FOLDER -> {
+          val folderId = resolved.remoteFileId
+            ?: throw IllegalArgumentException("Không tìm thấy Folder ID trong link Google Drive.")
+
+          // 1. Try connected Google Drive OAuth account first (supports private + multi-subfolders)
+          val connectedDriveAccounts = database.cloudAccountDao()
+            .getActiveAccountsByProvider(CloudProviderType.GOOGLE_DRIVE.dbValue)
+            .filter { googleDriveProvider.hasValidStoredSession(it.id) }
+
+          for (account in connectedDriveAccounts) {
+            val remoteFolderName = googleDriveProvider.getFolderName(account.id, folderId)
+              .getOrDefault("Thư mục Google Drive")
+            val scannedAlbums = googleDriveProvider.listFolderAlbumsRecursive(
+              accountId = account.id,
+              rootFolderId = folderId,
+              rootFolderName = remoteFolderName,
+              rootPath = "Google Drive / $remoteFolderName"
+            ).getOrNull()
+
+            if (!scannedAlbums.isNullOrEmpty()) {
+              val resolvedAlbums = FolderAlbumPlanner.resolveDisplayNames(scannedAlbums, customTitle)
+              val savedTracks = saveCloudFolderAlbums(
+                account = account,
+                folderAlbums = resolvedAlbums,
+                artistOverride = customArtist.trim()
+              ).getOrThrow()
+              return@runCatching AddedLinkOutcome(
+                sourceTitle = resolvedAlbums.first().folderName,
+                tracks = savedTracks,
+                isFolder = true,
+                albumCount = resolvedAlbums.size,
+                providerName = CloudProviderType.GOOGLE_DRIVE.displayName
+              )
+            }
+          }
+
+          // 2. Fallback to publicly shared Google Drive folder tree
+          val publicAlbums = googleDriveProvider.scanPublicSharedFolderAlbums(
+            rootFolderId = folderId
+          ).getOrThrow()
+
+          if (publicAlbums.isEmpty()) {
+            throw IllegalStateException(
+              "Không tìm thấy file nhạc hỗ trợ (mp3, flac, m4a, ogg, wav, opus, aac) trong thư mục này. " +
+                "Hãy đảm bảo thư mục đã bật chia sẻ \"Bất kỳ ai có liên kết\" hoặc đăng nhập Google Drive trong tab Nguồn Cloud."
+            )
+          }
+
+          val resolvedAlbums = FolderAlbumPlanner.resolveDisplayNames(publicAlbums, customTitle)
+          val savedTracks = savePublicDriveFolderAlbums(
+            folderAlbums = resolvedAlbums,
+            originalRootUrl = resolved.originalUrl,
+            customArtist = customArtist.trim()
+          ).getOrThrow()
+
+          AddedLinkOutcome(
+            sourceTitle = resolvedAlbums.first().folderName,
+            tracks = savedTracks,
+            isFolder = true,
+            albumCount = resolvedAlbums.size,
+            providerName = CloudProviderType.GOOGLE_DRIVE.displayName
+          )
+        }
+
+        ShareLinkSource.ONEDRIVE_SHARE, ShareLinkSource.ONEDRIVE_FOLDER -> {
+          val provider = multiHostCloudProvider
+            ?: throw IllegalStateException("Chưa khởi tạo bộ kết nối OneDrive.")
+          when (val inspection = provider.inspectOneDriveShare(resolved.originalUrl).getOrThrow()) {
+            is OneDriveShareInspection.SingleFile -> {
+              val item = inspection.item
+              val track = saveSingleExternalTrack(
+                provider = CloudProviderType.ONEDRIVE,
+                streamUri = item.remoteId,
+                originalUrl = resolved.originalUrl,
+                remoteId = item.remoteId,
+                rawFileName = item.name,
+                customTitle = customTitle,
+                customArtist = customArtist,
+                defaultArtist = ShareLinkSource.ONEDRIVE_SHARE.defaultArtist,
+                defaultAlbum = ShareLinkSource.ONEDRIVE_SHARE.defaultAlbum,
+                sizeBytes = item.sizeBytes,
+                mimeType = item.mimeType
+              )
+              AddedLinkOutcome(
+                sourceTitle = track.title,
+                tracks = listOf(track),
+                isFolder = false,
+                providerName = CloudProviderType.ONEDRIVE.displayName
+              )
+            }
+            is OneDriveShareInspection.FolderAlbums -> {
+              if (inspection.albums.isEmpty()) {
+                throw IllegalStateException("Không tìm thấy file nhạc hỗ trợ trong thư mục OneDrive này.")
+              }
+              val resolvedAlbums = FolderAlbumPlanner.resolveDisplayNames(inspection.albums, customTitle)
+              val savedTracks = saveExternalFolderAlbums(
+                provider = CloudProviderType.ONEDRIVE,
+                folderAlbums = resolvedAlbums,
+                originalRootUrl = resolved.originalUrl,
+                customArtist = customArtist.trim()
+              ).getOrThrow()
+              AddedLinkOutcome(
+                sourceTitle = resolvedAlbums.first().folderName,
+                tracks = savedTracks,
+                isFolder = true,
+                albumCount = resolvedAlbums.size,
+                providerName = CloudProviderType.ONEDRIVE.displayName
+              )
+            }
+          }
+        }
+
+        ShareLinkSource.DROPBOX_FOLDER -> {
+          throw IllegalStateException(
+            "Dropbox hiện không cung cấp API liệt kê thư mục công khai nếu chưa đăng nhập tài khoản Dropbox. " +
+              "Bạn có thể dán link từng file Dropbox (tự chuyển raw=1) hoặc dùng thư mục Google Drive / OneDrive / MEGA / MediaFire / Fshare để quét cả Album tự động!"
+          )
+        }
+
+        ShareLinkSource.MEDIAFIRE_FILE -> {
+          val quickKey = resolved.remoteFileId
+          val metaItem = if (!quickKey.isNullOrBlank() && multiHostCloudProvider != null) {
+            multiHostCloudProvider.resolveMediaFireFileInfo(quickKey).getOrNull()
+          } else null
+          val track = saveSingleExternalTrack(
+            provider = CloudProviderType.MEDIAFIRE,
+            streamUri = metaItem?.remoteId ?: resolved.streamUrl,
+            originalUrl = resolved.originalUrl,
+            remoteId = quickKey,
+            rawFileName = metaItem?.name ?: resolved.suggestedTitle ?: "MediaFire",
+            customTitle = customTitle,
+            customArtist = customArtist,
+            defaultArtist = ShareLinkSource.MEDIAFIRE_FILE.defaultArtist,
+            defaultAlbum = ShareLinkSource.MEDIAFIRE_FILE.defaultAlbum,
+            sizeBytes = metaItem?.sizeBytes ?: 0L,
+            mimeType = metaItem?.mimeType
+          )
+          AddedLinkOutcome(
+            sourceTitle = track.title,
+            tracks = listOf(track),
+            isFolder = false,
+            providerName = CloudProviderType.MEDIAFIRE.displayName
+          )
+        }
+
+        ShareLinkSource.MEDIAFIRE_FOLDER -> {
+          val provider = multiHostCloudProvider
+            ?: throw IllegalStateException("Chưa khởi tạo bộ kết nối MediaFire.")
+          val folderKey = resolved.remoteFileId
+            ?: throw IllegalArgumentException("Không tìm thấy mã thư mục MediaFire.")
+          val scannedAlbums = provider.scanMediaFireFolderAlbums(folderKey).getOrThrow()
+          if (scannedAlbums.isEmpty()) {
+            throw IllegalStateException("Không tìm thấy file nhạc hỗ trợ trong thư mục MediaFire này.")
+          }
+          val resolvedAlbums = FolderAlbumPlanner.resolveDisplayNames(scannedAlbums, customTitle)
+          val savedTracks = saveExternalFolderAlbums(
+            provider = CloudProviderType.MEDIAFIRE,
+            folderAlbums = resolvedAlbums,
+            originalRootUrl = resolved.originalUrl,
+            customArtist = customArtist.trim()
+          ).getOrThrow()
+          AddedLinkOutcome(
+            sourceTitle = resolvedAlbums.first().folderName,
+            tracks = savedTracks,
+            isFolder = true,
+            albumCount = resolvedAlbums.size,
+            providerName = CloudProviderType.MEDIAFIRE.displayName
+          )
+        }
+
+        ShareLinkSource.MEGA_FILE -> {
+          val mega = megaPublicProvider
+            ?: throw IllegalStateException("Chưa khởi tạo bộ kết nối MEGA.")
+          val fileId = resolved.remoteFileId
+            ?: throw IllegalArgumentException("Không tìm thấy File ID trong link MEGA.")
+          val fileKey = resolved.extraKey
+            ?: throw IllegalArgumentException("Link MEGA bị thiếu khóa giải mã (#key).")
+          val item = mega.resolveSingleFile(fileId, fileKey).getOrThrow()
+          val track = saveSingleExternalTrack(
+            provider = CloudProviderType.MEGA,
+            streamUri = item.remoteId,
+            originalUrl = resolved.originalUrl,
+            remoteId = fileId,
+            rawFileName = item.name,
+            customTitle = customTitle,
+            customArtist = customArtist,
+            defaultArtist = ShareLinkSource.MEGA_FILE.defaultArtist,
+            defaultAlbum = ShareLinkSource.MEGA_FILE.defaultAlbum,
+            sizeBytes = item.sizeBytes,
+            mimeType = item.mimeType
+          )
+          AddedLinkOutcome(
+            sourceTitle = track.title,
+            tracks = listOf(track),
+            isFolder = false,
+            providerName = CloudProviderType.MEGA.displayName
+          )
+        }
+
+        ShareLinkSource.MEGA_FOLDER -> {
+          val mega = megaPublicProvider
+            ?: throw IllegalStateException("Chưa khởi tạo bộ kết nối MEGA.")
+          val folderId = resolved.remoteFileId
+            ?: throw IllegalArgumentException("Không tìm thấy Folder ID trong link MEGA.")
+          val folderKey = resolved.extraKey
+            ?: throw IllegalArgumentException("Link thư mục MEGA bị thiếu khóa giải mã (#key).")
+          val scannedAlbums = mega.scanPublicFolderAlbums(folderId, folderKey).getOrThrow()
+          if (scannedAlbums.isEmpty()) {
+            throw IllegalStateException("Không tìm thấy file nhạc hỗ trợ trong thư mục MEGA này.")
+          }
+          val resolvedAlbums = FolderAlbumPlanner.resolveDisplayNames(scannedAlbums, customTitle)
+          val savedTracks = saveExternalFolderAlbums(
+            provider = CloudProviderType.MEGA,
+            folderAlbums = resolvedAlbums,
+            originalRootUrl = resolved.originalUrl,
+            customArtist = customArtist.trim()
+          ).getOrThrow()
+          AddedLinkOutcome(
+            sourceTitle = resolvedAlbums.first().folderName,
+            tracks = savedTracks,
+            isFolder = true,
+            albumCount = resolvedAlbums.size,
+            providerName = CloudProviderType.MEGA.displayName
+          )
+        }
+
+        ShareLinkSource.FSHARE_FILE -> {
+          val code = resolved.remoteFileId
+            ?: throw IllegalArgumentException("Không tìm thấy mã file Fshare.")
+          val pageTitle = multiHostCloudProvider?.resolveFshareFileTitle(code)
+          val track = saveSingleExternalTrack(
+            provider = CloudProviderType.FSHARE,
+            streamUri = resolved.streamUrl,
+            originalUrl = resolved.originalUrl,
+            remoteId = code,
+            rawFileName = pageTitle ?: resolved.suggestedTitle ?: "Fshare ($code)",
+            customTitle = customTitle,
+            customArtist = customArtist,
+            defaultArtist = ShareLinkSource.FSHARE_FILE.defaultArtist,
+            defaultAlbum = ShareLinkSource.FSHARE_FILE.defaultAlbum
+          )
+          val notice = if (multiHostCloudProvider?.hasFshareCredentials() == false) {
+            "Đã lưu bài Fshare! Hãy đăng nhập Fshare VIP ở tab Nguồn Cloud để phát tốc độ cao."
+          } else null
+          AddedLinkOutcome(
+            sourceTitle = track.title,
+            tracks = listOf(track),
+            isFolder = false,
+            providerName = CloudProviderType.FSHARE.displayName,
+            notice = notice
+          )
+        }
+
+        ShareLinkSource.FSHARE_FOLDER -> {
+          val provider = multiHostCloudProvider
+            ?: throw IllegalStateException("Chưa khởi tạo bộ kết nối Fshare.")
+          val folderCode = resolved.remoteFileId
+            ?: throw IllegalArgumentException("Không tìm thấy mã thư mục Fshare.")
+          val scannedAlbums = provider.scanFshareFolderAlbums(folderCode).getOrThrow()
+          if (scannedAlbums.isEmpty()) {
+            throw IllegalStateException("Không tìm thấy file nhạc hỗ trợ trong thư mục Fshare này.")
+          }
+          val resolvedAlbums = FolderAlbumPlanner.resolveDisplayNames(scannedAlbums, customTitle)
+          val savedTracks = saveExternalFolderAlbums(
+            provider = CloudProviderType.FSHARE,
+            folderAlbums = resolvedAlbums,
+            originalRootUrl = resolved.originalUrl,
+            customArtist = customArtist.trim()
+          ).getOrThrow()
+          val notice = if (!provider.hasFshareCredentials()) {
+            "Đã quét xong ${resolvedAlbums.size} Album Fshare (${savedTracks.size} bài). Đăng nhập tài khoản Fshare VIP trong tab Nguồn Cloud để phát nhạc!"
+          } else null
+          AddedLinkOutcome(
+            sourceTitle = resolvedAlbums.first().folderName,
+            tracks = savedTracks,
+            isFolder = true,
+            albumCount = resolvedAlbums.size,
+            providerName = CloudProviderType.FSHARE.displayName,
+            notice = notice
+          )
+        }
+
+        else -> {
+          val track = addDirectUrlTrack(rawUrl, customTitle, customArtist).getOrThrow()
+          AddedLinkOutcome(
+            sourceTitle = track.title,
+            tracks = listOf(track),
+            isFolder = false,
+            providerName = mapShareSourceToProvider(resolved.source).displayName
+          )
+        }
+      }
+    }
+  }
+
+  /**
+   * Saves scanned folder albums from external multi-host providers (OneDrive, MediaFire, MEGA, Fshare)
+   * so each subfolder containing music becomes its own independent `SavedSourceEntity` and Album.
+   */
+  suspend fun saveExternalFolderAlbums(
+    provider: CloudProviderType,
+    folderAlbums: List<ScannedFolderAlbum>,
+    originalRootUrl: String,
+    customArtist: String = ""
+  ): Result<List<TrackEntity>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val now = System.currentTimeMillis()
+      val allSaved = mutableListOf<TrackEntity>()
+      val fallbackArtist = customArtist.ifBlank { provider.displayName }
+
+      for (folderAlbum in folderAlbums) {
+        val sourceId = UUID.nameUUIDFromBytes(
+          "source:${provider.dbValue}_folder:${folderAlbum.folderId}".toByteArray()
+        ).toString()
+
+        database.savedSourceDao().upsert(
+          SavedSourceEntity(
+            id = sourceId,
+            cloudAccountId = null,
+            sourceType = SourceType.FOLDER.dbValue,
+            displayName = folderAlbum.folderName,
+            remoteId = folderAlbum.folderId,
+            remotePath = folderAlbum.folderPath,
+            streamUrl = originalRootUrl,
+            autoSync = true,
+            lastScannedAtEpochMs = now,
+            updatedAtEpochMs = now,
+            deletedAtEpochMs = null,
+            syncState = SyncState.DIRTY.name
+          )
+        )
+
+        val tracks = folderAlbum.audioItems
+          .filterNot { it.isFolder }
+          .map { item ->
+            val cleanBaseName = stripAudioExtension(item.name)
+            val (parsedArtist, parsedTitle) = splitArtistAndTitle(cleanBaseName, fallbackArtist)
+            TrackEntity(
+              id = UUID.nameUUIDFromBytes("track:${provider.dbValue}:${item.remoteId}".toByteArray()).toString(),
+              savedSourceId = sourceId,
+              cloudAccountId = null,
+              provider = provider.dbValue,
+              remoteFileId = item.remoteId,
+              title = parsedTitle,
+              artist = if (customArtist.isNotBlank()) customArtist else parsedArtist,
+              album = folderAlbum.folderName,
+              fileSizeBytes = item.sizeBytes,
+              mimeType = item.mimeType,
+              updatedAtEpochMs = now,
+              deletedAtEpochMs = null,
+              syncState = SyncState.DIRTY.name
+            )
+          }
+
+        if (tracks.isNotEmpty()) {
+          val (merged, _) = upsertPreservingUserState(tracks)
+          allSaved += merged
+        }
+      }
+
+      if (allSaved.isEmpty()) {
+        throw IllegalStateException("Không có bài hát nào để lưu.")
+      }
+      allSaved
+    }
+  }
+
+  private fun mapShareSourceToProvider(source: ShareLinkSource): CloudProviderType = when (source) {
+    ShareLinkSource.GOOGLE_DRIVE_SHARE, ShareLinkSource.GOOGLE_DRIVE_FOLDER -> CloudProviderType.GOOGLE_DRIVE
+    ShareLinkSource.ONEDRIVE_SHARE, ShareLinkSource.ONEDRIVE_FOLDER -> CloudProviderType.ONEDRIVE
+    ShareLinkSource.DROPBOX_SHARE, ShareLinkSource.DROPBOX_FOLDER -> CloudProviderType.DROPBOX
+    ShareLinkSource.MEDIAFIRE_FILE, ShareLinkSource.MEDIAFIRE_FOLDER -> CloudProviderType.MEDIAFIRE
+    ShareLinkSource.MEGA_FILE, ShareLinkSource.MEGA_FOLDER -> CloudProviderType.MEGA
+    ShareLinkSource.FSHARE_FILE, ShareLinkSource.FSHARE_FOLDER -> CloudProviderType.FSHARE
+    ShareLinkSource.DIRECT_URL -> CloudProviderType.DIRECT_URL
+  }
+
+  /**
+   * Scans newly synced sources (e.g., added via PC Web Companion with `lastScannedAtEpochMs == null`)
+   * into local Room tracks using the multi-host scanners, and stamps `lastScannedAtEpochMs` so
+   * they are not re-scanned repeatedly.
+   */
+  suspend fun materializeUnscannedSyncedSources(
+    sources: List<SavedSourceEntity>,
+    googleDriveProvider: GoogleDriveProvider,
+    multiHostCloudProvider: MultiHostCloudProvider,
+    megaPublicProvider: MegaPublicProvider
+  ): Pair<Int, Int> = withContext(Dispatchers.IO) {
+    var scannedSources = 0
+    var totalTracks = 0
+    for (src in sources) {
+      val url = src.streamUrl?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
+        ?: src.remoteId?.trim()?.takeIf { it.isNotBlank() && !it.contains(':') }
+          ?.let { "https://drive.google.com/drive/folders/$it" }
+        ?: continue
+      val customTitle = src.displayName.trim().takeIf {
+        it.isNotBlank() &&
+          !it.startsWith("Nguồn ", ignoreCase = true) &&
+          !it.startsWith("http", ignoreCase = true)
+      }.orEmpty()
+
+      val outcome = addSharedLinkOrFolder(
+        rawUrl = url,
+        customTitle = customTitle,
+        customArtist = "",
+        googleDriveProvider = googleDriveProvider,
+        multiHostCloudProvider = multiHostCloudProvider,
+        megaPublicProvider = megaPublicProvider
+      ).getOrNull()
+
+      if (outcome != null && outcome.tracks.isNotEmpty()) {
+        val now = System.currentTimeMillis()
+        // If addSharedLinkOrFolder created new deterministic source row(s) different from PC's UUID,
+        // mark the PC wrapper row as scanned so it stays in sync without rescanning again.
+        val existing = database.savedSourceDao().getByIdIncludingDeleted(src.id)
+        if (existing != null && existing.lastScannedAtEpochMs == null) {
+          database.savedSourceDao().upsert(
+            existing.copy(
+              lastScannedAtEpochMs = now,
+              updatedAtEpochMs = now,
+              syncState = SyncState.DIRTY.name
+            )
+          )
+        }
+        scannedSources++
+        totalTracks += outcome.tracks.size
+      }
+    }
+    scannedSources to totalTracks
+  }
+
+  /**
+   * Saves multiple publicly shared Google Drive subfolders so each music folder becomes
+   * its own independent `SavedSourceEntity` and Album.
+   */
+  suspend fun savePublicDriveFolderAlbums(
+    folderAlbums: List<ScannedFolderAlbum>,
+    originalRootUrl: String,
+    customArtist: String = ""
+  ): Result<List<TrackEntity>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val allSaved = mutableListOf<TrackEntity>()
+      for (folderAlbum in folderAlbums) {
+        val tracks = savePublicDriveFolderSource(
+          folderId = folderAlbum.folderId,
+          folderName = folderAlbum.folderName,
+          originalUrl = "https://drive.google.com/drive/folders/${folderAlbum.folderId}",
+          customArtist = customArtist,
+          audioItems = folderAlbum.audioItems,
+          remotePath = folderAlbum.folderPath
+        ).getOrThrow()
+        allSaved += tracks
+      }
+      if (allSaved.isEmpty() && originalRootUrl.isBlank()) {
+        throw IllegalStateException("Không có bài hát nào để lưu.")
+      }
+      allSaved
+    }
+  }
+
+  /**
+   * Saves a publicly shared Google Drive folder (no OAuth login required) into `saved_sources` + `tracks`.
+   */
+  suspend fun savePublicDriveFolderSource(
+    folderId: String,
+    folderName: String,
+    originalUrl: String,
+    customArtist: String = "",
+    audioItems: List<CloudItem>,
+    remotePath: String = "Google Drive (Chia sẻ) / $folderName"
+  ): Result<List<TrackEntity>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val now = System.currentTimeMillis()
+      val sourceId = UUID.nameUUIDFromBytes("source:gdrive_public_folder:$folderId".toByteArray()).toString()
+
+      database.savedSourceDao().upsert(
+        SavedSourceEntity(
+          id = sourceId,
+          cloudAccountId = null,
+          sourceType = SourceType.FOLDER.dbValue,
+          displayName = folderName,
+          remoteId = folderId,
+          remotePath = remotePath,
+          streamUrl = originalUrl,
+          autoSync = true,
+          lastScannedAtEpochMs = now,
+          updatedAtEpochMs = now,
+          deletedAtEpochMs = null,
+          syncState = SyncState.DIRTY.name
+        )
+      )
+
+      val fallbackArtist = customArtist.ifBlank { "Google Drive (Chia sẻ)" }
+      val tracks = audioItems
+        .filterNot { it.isFolder }
+        .map { item ->
+          val streamUrl = ShareLinkResolver.buildGoogleDriveDirectDownloadUrl(item.remoteId)
+          val cleanBaseName = stripAudioExtension(item.name)
+          val (parsedArtist, parsedTitle) = splitArtistAndTitle(cleanBaseName, fallbackArtist)
+          TrackEntity(
+            id = UUID.nameUUIDFromBytes("track:direct:$streamUrl".toByteArray()).toString(),
+            savedSourceId = sourceId,
+            cloudAccountId = null,
+            provider = CloudProviderType.DIRECT_URL.dbValue,
+            remoteFileId = streamUrl,
+            title = parsedTitle,
+            artist = if (customArtist.isNotBlank()) customArtist else parsedArtist,
+            album = folderName,
+            fileSizeBytes = item.sizeBytes,
+            mimeType = item.mimeType,
+            updatedAtEpochMs = now
+          )
+        }
+
+      if (tracks.isNotEmpty()) {
+        val (merged, _) = upsertPreservingUserState(tracks)
+        return@runCatching merged
+      }
+      tracks
+    }
+  }
+
+  /**
+   * Saves multiple authenticated cloud subfolders so each music folder maps to its own Album.
+   */
+  suspend fun saveCloudFolderAlbums(
+    account: CloudAccountEntity,
+    folderAlbums: List<ScannedFolderAlbum>,
+    artistOverride: String = ""
+  ): Result<List<TrackEntity>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val allSaved = mutableListOf<TrackEntity>()
+      for (folderAlbum in folderAlbums) {
+        val tracks = saveCloudFolderSourceAndReturnTracks(
+          account = account,
+          folderId = folderAlbum.folderId,
+          folderName = folderAlbum.folderName,
+          folderPath = folderAlbum.folderPath,
+          audioItems = folderAlbum.audioItems,
+          artistOverride = artistOverride
+        ).getOrThrow()
+        allSaved += tracks
+      }
+      allSaved
+    }
+  }
+
+  /**
+   * Saves a Google Drive (or other cloud) folder as a SavedSource and indexes all discovered audio items
+   * into Room DB (`tracks` + `saved_sources`).
+   */
+  suspend fun saveCloudFolderSource(
+    account: CloudAccountEntity,
+    folderId: String,
+    folderName: String,
+    folderPath: String,
+    audioItems: List<CloudItem>
+  ): Result<Int> = saveCloudFolderSourceAndReturnTracks(
+    account = account,
+    folderId = folderId,
+    folderName = folderName,
+    folderPath = folderPath,
+    audioItems = audioItems
+  ).map { it.size }
+
+  suspend fun saveCloudFolderSourceAndReturnTracks(
+    account: CloudAccountEntity,
+    folderId: String,
+    folderName: String,
+    folderPath: String,
+    audioItems: List<CloudItem>,
+    artistOverride: String = ""
+  ): Result<List<TrackEntity>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val now = System.currentTimeMillis()
+      val providerType = CloudProviderType.fromDb(account.provider)
+      val sourceId = UUID.nameUUIDFromBytes("source:${providerType.dbValue}:${account.id}:$folderId".toByteArray()).toString()
+
+      database.savedSourceDao().upsert(
+        SavedSourceEntity(
+          id = sourceId,
+          cloudAccountId = account.id,
+          sourceType = SourceType.FOLDER.dbValue,
+          displayName = folderName,
+          remoteId = folderId,
+          remotePath = folderPath,
+          autoSync = true,
+          lastScannedAtEpochMs = now,
+          updatedAtEpochMs = now,
+          deletedAtEpochMs = null,
+          syncState = SyncState.DIRTY.name
+        )
+      )
+
+      val tracks = audioItems
+        .filterNot { it.isFolder }
+        .map { item ->
+          val baseTrack = buildCloudTrackEntity(
+            account = account,
+            item = item,
+            folderName = folderName,
+            savedSourceId = sourceId,
+            nowEpochMs = now
+          )
+          if (artistOverride.isNotBlank()) baseTrack.copy(artist = artistOverride) else baseTrack
+        }
+
+      if (tracks.isNotEmpty()) {
+        val (merged, _) = upsertPreservingUserState(tracks)
+        return@runCatching merged
+      }
+      tracks
+    }
+  }
+
+  private suspend fun upsertPreservingUserState(incoming: List<TrackEntity>): Pair<List<TrackEntity>, Int> {
+    if (incoming.isEmpty()) return emptyList<TrackEntity>() to 0
+    val existingById = LinkedHashMap<String, TrackEntity>(incoming.size)
+    for (track in incoming) {
+      database.trackDao().getById(track.id)?.let { existingById[track.id] = it }
+    }
+    val (merged, newCount) = TrackRescanMerger.mergeBatch(existingById, incoming)
+    database.trackDao().upsertAll(merged)
+    return merged to newCount
+  }
+
+  /**
+   * Re-scans an existing cloud folder/link source to discover newly added songs while
+   * preserving 100% of existing user state (favorites, play counts, offline downloads, artwork).
+   */
+  suspend fun rescanSavedSource(
+    source: SavedSourceEntity,
+    googleDriveProvider: GoogleDriveProvider,
+    multiHostCloudProvider: MultiHostCloudProvider,
+    megaPublicProvider: MegaPublicProvider
+  ): Result<RescanSourceOutcome> = withContext(Dispatchers.IO) {
+    runCatching {
+      val beforeActiveIds = database.trackDao().getAllActive().map { it.id }.toSet()
+
+      // Case 1: Authenticated Google Drive folder (linked via cloudAccountId + remoteId)
+      val accountId = source.cloudAccountId
+      val remoteFolderId = source.remoteId
+      if (
+        !accountId.isNullOrBlank() &&
+        !remoteFolderId.isNullOrBlank() &&
+        source.streamUrl.isNullOrBlank() &&
+        googleDriveProvider.hasValidStoredSession(accountId)
+      ) {
+        val account = database.cloudAccountDao().getById(accountId)
+        if (account != null) {
+          val scannedAlbums = googleDriveProvider.listFolderAlbumsRecursive(
+            accountId = account.id,
+            rootFolderId = remoteFolderId,
+            rootFolderName = source.displayName,
+            rootPath = source.remotePath ?: "Google Drive / ${source.displayName}"
+          ).getOrNull()
+          if (!scannedAlbums.isNullOrEmpty()) {
+            val resolvedAlbums = FolderAlbumPlanner.resolveDisplayNames(scannedAlbums, source.displayName)
+            val savedTracks = saveCloudFolderAlbums(account = account, folderAlbums = resolvedAlbums).getOrThrow()
+            val newlyAdded = savedTracks.count { it.id !in beforeActiveIds }
+            return@runCatching RescanSourceOutcome(
+              sourceName = source.displayName,
+              totalTracks = savedTracks.size,
+              newTracksAdded = newlyAdded,
+              albumCount = resolvedAlbums.size
+            )
+          }
+        }
+      }
+
+      // Case 2: Any share URL / public folder source (Google Drive, OneDrive, MEGA, MediaFire, Fshare, Dropbox)
+      val targetUrl = source.streamUrl?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
+        ?: if (!remoteFolderId.isNullOrBlank() && !remoteFolderId.contains(':')) {
+          "https://drive.google.com/drive/folders/$remoteFolderId"
+        } else {
+          throw IllegalStateException("Nguồn \"${source.displayName}\" không có đường dẫn để quét lại.")
+        }
+
+      val outcome = addSharedLinkOrFolder(
+        rawUrl = targetUrl,
+        customTitle = source.displayName,
+        customArtist = "",
+        googleDriveProvider = googleDriveProvider,
+        multiHostCloudProvider = multiHostCloudProvider,
+        megaPublicProvider = megaPublicProvider
+      ).getOrThrow()
+
+      val newlyAdded = outcome.tracks.count { it.id !in beforeActiveIds }
+      RescanSourceOutcome(
+        sourceName = source.displayName,
+        totalTracks = outcome.tracks.size,
+        newTracksAdded = newlyAdded,
+        albumCount = outcome.albumCount
+      )
+    }
+  }
+
+  /**
+   * Re-scans the backing cloud source for an [AlbumGroup] when the user taps Refresh inside Album Detail.
+   */
+  suspend fun rescanAlbum(
+    album: AlbumGroup,
+    googleDriveProvider: GoogleDriveProvider,
+    multiHostCloudProvider: MultiHostCloudProvider,
+    megaPublicProvider: MegaPublicProvider
+  ): Result<RescanSourceOutcome> = withContext(Dispatchers.IO) {
+    runCatching {
+      val sourceId = album.savedSourceId
+        ?: album.tracks.firstNotNullOfOrNull { it.savedSourceId }
+        ?: throw IllegalStateException("Album này thuộc bộ nhớ máy hoặc không gắn nguồn Cloud để quét lại.")
+      val source = database.savedSourceDao().getByIdIncludingDeleted(sourceId)
+        ?.takeIf { it.deletedAtEpochMs == null }
+        ?: throw IllegalStateException("Không tìm thấy nguồn Cloud gốc của Album \"${album.name}\".")
+      rescanSavedSource(source, googleDriveProvider, multiHostCloudProvider, megaPublicProvider).getOrThrow()
+    }
+  }
+
+  fun buildCloudTrackEntity(
+    account: CloudAccountEntity,
+    item: CloudItem,
+    folderName: String,
+    savedSourceId: String? = null,
+    nowEpochMs: Long = System.currentTimeMillis()
+  ): TrackEntity {
+    val cleanBaseName = stripAudioExtension(item.name)
+    val (parsedArtist, parsedTitle) = splitArtistAndTitle(cleanBaseName, account.accountLabel)
+    return TrackEntity(
+      id = UUID.nameUUIDFromBytes("track:${account.provider}:${account.id}:${item.remoteId}".toByteArray()).toString(),
+      savedSourceId = savedSourceId,
+      cloudAccountId = account.id,
+      provider = account.provider,
+      remoteFileId = item.remoteId,
+      title = parsedTitle,
+      artist = parsedArtist,
+      album = folderName.ifBlank { "Google Drive" },
+      fileSizeBytes = item.sizeBytes,
+      mimeType = item.mimeType,
+      artworkUrl = item.thumbnailUrl,
+      updatedAtEpochMs = nowEpochMs
+    )
+  }
+
+  private fun stripAudioExtension(name: String): String {
+    val lastDot = name.lastIndexOf('.')
+    return if (lastDot > 0) name.substring(0, lastDot).trim() else name.trim()
+  }
+
+  private fun splitArtistAndTitle(baseName: String, fallbackArtist: String): Pair<String, String> {
+    val parts = baseName.split(" - ", limit = 2)
+    return if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+      val left = parts[0].trim()
+      val right = parts[1].trim()
+      val isNumericTrackPrefix = left.matches(Regex("""^(?:track\s*|cd\s*\d+\s*[-_.]?\s*)?\d{1,3}$""", RegexOption.IGNORE_CASE))
+      val isCompilationPrefix = left.lowercase() in setOf("various", "various artists", "va", "v.a")
+      if (isNumericTrackPrefix || isCompilationPrefix) {
+        fallbackArtist to right
+      } else {
+        left to right
+      }
+    } else {
+      fallbackArtist to baseName.ifBlank { "Audio Track" }
+    }
+  }
+
+  /**
+   * Inserts 3 public HTTPS MP3 streams so background playback, seek, repeat & shuffle
+   * can be verified immediately even without local audio files.
+   */
+  suspend fun seedDemoStreams(): Int = withContext(Dispatchers.IO) {
+    val samples = listOf(
+      Triple("SoundHelix Song 1 (Demo HTTPS)", "SoundHelix", "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3"),
+      Triple("SoundHelix Song 2 (Demo HTTPS)", "SoundHelix", "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-2.mp3"),
+      Triple("SoundHelix Song 3 (Demo HTTPS)", "SoundHelix", "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-3.mp3")
+    )
+    var added = 0
+    samples.forEach { (title, artist, url) ->
+      if (addDirectUrlTrack(url, title, artist).isSuccess) {
+        added++
+      }
+    }
+    added
+  }
+
+  suspend fun toggleFavorite(track: TrackEntity) = withContext(Dispatchers.IO) {
+    database.trackDao().setFavorite(track.id, !track.isFavorite)
+  }
+
+  suspend fun clearRecentlyPlayed() = withContext(Dispatchers.IO) {
+    database.trackDao().clearRecentlyPlayed()
+  }
+
+  suspend fun deleteTrack(trackId: String): Set<String> = withContext(Dispatchers.IO) {
+    val existing = database.trackDao().getById(trackId)
+    existing?.localFilePath?.let { path -> runCatching { File(path).delete() } }
+    database.trackDao().softDelete(trackId)
+    setOf(trackId)
+  }
+
+  /**
+   * Atomically deletes a saved cloud source AND all tracks belonging to it (plus offline cached files)
+   * so Home statistics (`Bài hát`, `Offline`, `Nguồn lưu`, `Nghe gần đây`) update immediately.
+   */
+  suspend fun deleteSource(sourceId: String): Set<String> = withContext(Dispatchers.IO) {
+    val linkedTracks = database.trackDao().getBySourceId(sourceId)
+    linkedTracks.forEach { track ->
+      track.localFilePath?.let { path -> runCatching { File(path).delete() } }
+    }
+    val now = System.currentTimeMillis()
+    database.withTransaction {
+      database.trackDao().softDeleteBySourceId(sourceId, now)
+      database.savedSourceDao().softDelete(sourceId, now)
+    }
+    linkedTracks.map { it.id }.toSet()
+  }
+
+  /**
+   * Atomically deletes an entire Album, all its tracks, any linked folder source, and local offline cache files.
+   */
+  suspend fun deleteAlbum(album: AlbumGroup): Set<String> = withContext(Dispatchers.IO) {
+    val trackIds = album.tracks.map { it.id }
+    val sourceIds = album.tracks.mapNotNull { it.savedSourceId }.toMutableSet().apply {
+      album.savedSourceId?.let { add(it) }
+    }
+    album.tracks.forEach { track ->
+      track.localFilePath?.let { path -> runCatching { File(path).delete() } }
+    }
+    val now = System.currentTimeMillis()
+    database.withTransaction {
+      if (trackIds.isNotEmpty()) {
+        database.trackDao().softDeleteByIds(trackIds, now)
+      }
+      sourceIds.forEach { srcId ->
+        database.savedSourceDao().softDelete(srcId, now)
+      }
+    }
+    trackIds.toSet()
+  }
+
+  /**
+   * Updates track title, artist, and optional artwork URL in Room DB (e.g., after resolving
+   * a generic filename like `AudioTrack 02` via ID3 tags or interactive Lyrics search).
+   */
+  suspend fun updateTrackMetadata(
+    trackId: String,
+    title: String,
+    artist: String,
+    artworkUrl: String? = null
+  ) = withContext(Dispatchers.IO) {
+    val cleanTitle = title.trim()
+    val cleanArtist = artist.trim()
+    if (cleanTitle.isNotBlank()) {
+      database.trackDao().updateTitleAndArtist(
+        trackId = trackId,
+        title = cleanTitle,
+        artist = cleanArtist.ifBlank { "Nghệ sĩ chưa rõ" }
+      )
+    }
+    if (!artworkUrl.isNullOrBlank()) {
+      database.trackDao().updateArtworkUrl(trackId, artworkUrl)
+    }
+  }
+
+  /**
+   * Saves a full user edit from the Metadata Editor (title / artist / album / genre / artwork),
+   * marks the row `DIRTY` for Supabase sync + JSON backup, and returns the refreshed entity.
+   */
+  suspend fun applyMetadataEdit(
+    trackId: String,
+    metadata: com.cloudpulse.music.domain.metadata.NormalizedTrackMetadata
+  ): TrackEntity? = withContext(Dispatchers.IO) {
+    database.trackDao().updateEditableMetadata(
+      trackId = trackId,
+      title = metadata.title,
+      artist = metadata.artist,
+      album = metadata.album,
+      genre = metadata.genre,
+      artworkUrl = metadata.artworkUrl,
+      timestampMs = System.currentTimeMillis()
+    )
+    database.trackDao().getById(trackId)
+  }
+
+  suspend fun getTrackById(trackId: String): TrackEntity? = withContext(Dispatchers.IO) {
+    database.trackDao().getById(trackId)
+  }
+
+  /**
+   * Renames an Album across all its tracks and its linked SavedSource (if created from a folder).
+   */
+  suspend fun renameAlbum(
+    oldAlbumName: String,
+    newAlbumName: String,
+    savedSourceId: String? = null
+  ): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+      val cleanNew = newAlbumName.trim()
+      require(cleanNew.isNotBlank()) { "Tên album không được để trống" }
+      val now = System.currentTimeMillis()
+      if (!savedSourceId.isNullOrBlank()) {
+        database.savedSourceDao().renameSource(savedSourceId, cleanNew, now)
+        database.trackDao().renameAlbumBySource(savedSourceId, cleanNew, now)
+      } else {
+        database.trackDao().renameAlbumByName(oldAlbumName.trim(), cleanNew, now)
+      }
+      cleanNew
+    }
+  }
+}
