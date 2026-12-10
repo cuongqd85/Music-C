@@ -1002,6 +1002,17 @@
         updatedAtEpochMs: Date.now()
       };
 
+      const hasAnySecret =
+        bundle.aiKeys.length > 0 ||
+        Boolean(bundle.fingerprintConfig.auddApiToken) ||
+        Boolean(bundle.fingerprintConfig.acrHost && bundle.fingerprintConfig.acrAccessKey) ||
+        Boolean(bundle.fshareVip);
+      if (!hasAnySecret) {
+        if (!confirm('Kho hiện tại chưa có API Key hay Fshare VIP nào (0 khóa). Bạn vẫn muốn lưu kho rỗng này lên Đám mây?')) {
+          return;
+        }
+      }
+
       try {
         const envelopeJson = await encryptVaultJs(bundle, pass);
         await saveSettingsToCloud(envelopeJson);
