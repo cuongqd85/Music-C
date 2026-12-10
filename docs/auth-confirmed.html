@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Xác nhận tài khoản thành công — Music-C</title>
+  <style>
+    :root {
+      --bg: #080e0d;
+      --surface: #111b19;
+      --border: #243732;
+      --text: #edf6f3;
+      --muted: #93aba4;
+      --primary: #4de0b2;
+      --primary-ink: #06251c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at top, #12332a 0%, var(--bg) 60%);
+      color: var(--text);
+    }
+    .card {
+      max-width: 460px;
+      width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 28px 24px;
+      text-align: center;
+      box-shadow: 0 18px 44px rgba(0, 0, 0, 0.4);
+    }
+    .icon {
+      width: 64px;
+      height: 64px;
+      margin: 0 auto 14px;
+      border-radius: 50%;
+      background: rgba(77, 224, 178, 0.16);
+      color: var(--primary);
+      display: grid;
+      place-items: center;
+      font-size: 32px;
+      font-weight: 700;
+    }
+    h1 { margin: 0 0 8px; font-size: 22px; }
+    p { margin: 0 0 18px; color: var(--muted); font-size: 14px; line-height: 1.55; }
+    .btn {
+      display: inline-block;
+      width: 100%;
+      text-decoration: none;
+      background: var(--primary);
+      color: var(--primary-ink);
+      padding: 12px 18px;
+      border-radius: 12px;
+      font-weight: 700;
+      font-size: 14px;
+      margin-bottom: 10px;
+    }
+    .btn-outline {
+      display: inline-block;
+      width: 100%;
+      text-decoration: none;
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 11px 18px;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 14px;
+    }
+    .note { margin-top: 14px; font-size: 12px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="icon">✓</div>
+    <h1 id="title">Email đã được xác nhận!</h1>
+    <p id="desc">
+      Tài khoản đồng bộ <b>Music-C</b> của bạn đã sẵn sàng hoạt động. Bạn có thể quay lại ứng dụng Music-C trên điện thoại hoặc mở Web Companion trên máy tính để đăng nhập và đồng bộ nguồn nhạc ngay.
+    </p>
+    <a id="openAppBtn" class="btn" href="com.cloudpulse.music://auth-callback">📱 Mở lại ứng dụng Music-C</a>
+    <a class="btn-outline" href="./companion.html">💻 Mở Web Companion trên trình duyệt</a>
+    <div class="note">Bạn có thể đóng trang này sau khi đã quay lại ứng dụng.</div>
+  </main>
+
+  <script>
+    (function handleCallback() {
+      const hash = window.location.hash || '';
+      const search = window.location.search || '';
+      const combined = search + hash;
+      if (combined) {
+        document.getElementById('openAppBtn').href = 'com.cloudpulse.music://auth-callback' + combined;
+      }
+      if (/error=/i.test(combined)) {
+        document.getElementById('title').textContent = 'Liên kết xác nhận đã hết hạn';
+        document.getElementById('desc').textContent =
+          'Liên kết xác nhận email này không còn hiệu lực hoặc đã được sử dụng trước đó. Hãy mở lại Music-C và thử đăng nhập trực tiếp.';
+      }
+    })();
+  </script>
+</body>
+</html>
