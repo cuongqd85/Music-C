@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Music-C — Trình nghe nhạc Cloud & Hi-Res cho Android</title>
+  <style>
+    :root {
+      --bg: #080e0d;
+      --surface: #111b19;
+      --surface-2: #172522;
+      --border: #243732;
+      --text: #edf6f3;
+      --muted: #93aba4;
+      --primary: #4de0b2;
+      --primary-ink: #06251c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at 20% 0%, #103229 0%, var(--bg) 52%);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    .wrap {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 36px 20px 64px;
+    }
+    .hero {
+      display: flex;
+      gap: 24px;
+      align-items: center;
+      flex-wrap: wrap;
+      background: linear-gradient(145deg, rgba(23, 45, 39, 0.8), rgba(14, 24, 22, 0.92));
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      padding: 28px;
+      margin-bottom: 24px;
+    }
+    .hero img {
+      width: 104px;
+      height: 104px;
+      border-radius: 24px;
+      object-fit: cover;
+      box-shadow: 0 12px 32px rgba(77, 224, 178, 0.22);
+    }
+    .hero-body { flex: 1; min-width: 260px; }
+    h1 { margin: 0 0 6px; font-size: 28px; }
+    .tagline { color: var(--muted); margin: 0 0 18px; font-size: 15px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      text-decoration: none;
+      padding: 12px 18px;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 14px;
+      transition: transform 0.1s, opacity 0.15s;
+    }
+    .btn:hover { opacity: 0.92; transform: translateY(-1px); }
+    .btn-primary { background: var(--primary); color: var(--primary-ink); }
+    .btn-secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .meta-row {
+      margin-top: 12px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+    }
+    .card h3 { margin: 0 0 6px; font-size: 16px; color: var(--primary); }
+    .card p { margin: 0; font-size: 13.5px; color: var(--muted); }
+    .footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+    }
+    .footer a { color: var(--primary); text-decoration: none; margin: 0 10px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <section class="hero">
+      <img src="./icons/music_c_active.jpg" alt="Music-C Icon" />
+      <div class="hero-body">
+        <h1>Music-C</h1>
+        <p class="tagline">
+          Trình nghe nhạc Android Native phát thẳng Lossless FLAC / MP3 từ <b>Google Drive, OneDrive, MEGA, MediaFire, Fshare &amp; Dropbox</b> — kèm 10-band EQ, AI Lyrics, tải Offline &amp; đồng bộ nhẹ từ máy tính.
+        </p>
+        <div class="actions">
+          <a id="downloadBtn" class="btn btn-primary" href="https://github.com/cuongqd85/Music-C/releases/latest">⬇️ Tải APK mới nhất (Android 8+)</a>
+          <a class="btn btn-secondary" href="./companion.html">💻 Mở Web Companion (PC)</a>
+          <a class="btn btn-secondary" href="./privacy-policy.html">🔒 Chính sách quyền riêng tư</a>
+        </div>
+        <div id="releaseMeta" class="meta-row">Phát hành miễn phí qua GitHub Releases • Tự cập nhật OTA trong app kèm xác thực SHA-256</div>
+      </div>
+    </section>
+
+    <section class="grid">
+      <div class="card">
+        <h3>☁️ 6 Kho Nhạc Cloud Phổ Biến</h3>
+        <p>Tự động quét đệ quy thư mục đa tầng (1 thư mục nhạc = 1 Album riêng) cho Google Drive, OneDrive, MEGA.nz (giải mã AES-128-CTR trực tiếp khi tua), MediaFire, Fshare VIP và file Dropbox.</p>
+      </div>
+      <div class="card">
+        <h3>🎚️ 10-band EQ &amp; Audio Pro</h3>
+        <p>Bộ xử lý DynamicsProcessing 10 dải tần, Bass/Treble, Limiter chống rè, Auto-EQ theo từng thiết bị Bluetooth/tai nghe, Skip Silence, Crossfade 0–5s và phát nguyên bản không nén lại.</p>
+      </div>
+      <div class="card">
+        <h3>🎤 Lời bài hát &amp; Nhận diện AI</h3>
+        <p>Tự đọc lời nhúng trong file FLAC/MP3, tìm lời đồng bộ .lrc trên LRCLIB, hỗ trợ nhận diện sóng âm Shazam-style (AudD / ACRCloud) và đa nhà cung cấp AI (Gemini, Groq Whisper, OpenRouter, OpenAI).</p>
+      </div>
+      <div class="card">
+        <h3>🔄 Đồng bộ Nhẹ &amp; Mã hóa E2E</h3>
+        <p>Đồng bộ danh sách nguồn, cài đặt &amp; API Keys từ PC sang điện thoại trong &lt; 1 giây. API Keys được mã hóa đầu cuối PBKDF2 + AES-256-GCM — không tải file nhạc lên máy chủ.</p>
+      </div>
+      <div class="card">
+        <h3>📥 Tải Offline &amp; Android Auto</h3>
+        <p>Tải từng bài hoặc cả Album nghe khi không có mạng (có dừng tải &amp; xóa nhanh), hỗ trợ Widget màn hình chính, Hàng đợi Up Next và duyệt thư viện trực tiếp trên màn hình xe hơi Android Auto.</p>
+      </div>
+      <div class="card">
+        <h3>🛡️ Riêng tư &amp; Mã nguồn mở</h3>
+        <p>Không quảng cáo, không theo dõi người dùng. OAuth token &amp; API Key chỉ lưu mã hóa AES-256-GCM cục bộ (Android Keystore) hoặc trong kho E2E của riêng bạn.</p>
+      </div>
+    </section>
+
+    <footer class="footer">
+      Music-C by Mr Cuong &amp; CloudPulse Team •
+      <a href="./companion.html">Web Companion</a>
+      <a href="./privacy-policy.html">Privacy Policy</a>
+      <a href="./auth-confirmed.html">Auth Status</a>
+    </footer>
+  </div>
+
+  <script>
+    // Auto-detect GitHub Pages owner/repo (`https://<owner>.github.io/<repo>/`) to fetch the latest APK link directly.
+    (async function detectLatestRelease() {
+      const host = window.location.hostname || '';
+      if (!host.endsWith('.github.io')) return;
+      const owner = host.replace(/\.github\.io$/i, '');
+      const segments = (window.location.pathname || '').split('/').filter(Boolean);
+      if (segments.length === 0) return;
+      const repo = segments[0];
+      const releasesUrl = `https://github.com/${owner}/${repo}/releases/latest`;
+      const btn = document.getElementById('downloadBtn');
+      btn.href = releasesUrl;
+
+      try {
+        const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases/latest`, {
+          headers: { 'Accept': 'application/vnd.github+json' }
+        });
+        if (!res.ok) return;
+        const rel = await res.json();
+        const apk = (rel.assets || []).find(a => /\.apk$/i.test(a.name || ''));
+        if (apk?.browser_download_url) {
+          btn.href = apk.browser_download_url;
+          const sizeMb = apk.size ? ` (${(apk.size / (1024 * 1024)).toFixed(1)} MB)` : '';
+          btn.textContent = `⬇️ Tải Music-C ${rel.tag_name || ''}${sizeMb}`;
+          document.getElementById('releaseMeta').textContent =
+            `Phiên bản mới nhất: ${rel.tag_name || ''} • Phát hành trực tiếp từ GitHub Releases`;
+        }
+      } catch (_) {}
+    })();
+  </script>
+</body>
+</html>
