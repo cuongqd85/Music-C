@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chính sách Quyền riêng tư / Privacy Policy — Music-C</title>
+  <style>
+    :root {
+      --bg: #080e0d;
+      --surface: #111b19;
+      --border: #243732;
+      --text: #edf6f3;
+      --muted: #9db4ad;
+      --primary: #4de0b2;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    .wrap {
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 32px 20px 64px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 26px;
+      margin-bottom: 20px;
+    }
+    h1 { margin: 0 0 6px; font-size: 24px; color: var(--primary); }
+    h2 { margin: 22px 0 8px; font-size: 17px; color: var(--text); }
+    p, li { color: var(--muted); font-size: 14px; }
+    ul { padding-left: 20px; }
+    a { color: var(--primary); }
+    .top-links { margin-bottom: 16px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top-links">
+      <a href="./index.html">← Trang chủ Music-C</a> ·
+      <a href="./companion.html">Web Companion</a>
+    </div>
+
+    <article class="card">
+      <h1>Chính sách Quyền riêng tư (Tiếng Việt)</h1>
+      <p><b>Ứng dụng:</b> Music-C (<code>com.cloudpulse.music</code>) · <b>Cập nhật lần cuối:</b> 10/12/2026</p>
+
+      <h2>1. Cam kết cốt lõi</h2>
+      <p>Music-C là trình phát nhạc cá nhân ưu tiên lưu trữ cục bộ (Local-first). Ứng dụng <b>không gắn quảng cáo, không bán dữ liệu và không nhúng bất kỳ SDK theo dõi hành vi nào</b>.</p>
+
+      <h2>2. Dữ liệu lưu trên thiết bị của bạn</h2>
+      <ul>
+        <li>Danh mục bài hát, Album, Playlist, Lời bài hát, Preset EQ và file tải Offline được lưu cục bộ trong Room Database và bộ nhớ riêng của ứng dụng.</li>
+        <li>OAuth token Google Drive, tài khoản Fshare VIP và các API Key do bạn tự nhập (Gemini, Groq, OpenRouter, OpenAI, AudD, ACRCloud) được mã hóa bằng <b>Android Keystore (AES-256-GCM)</b>.</li>
+      </ul>
+
+      <h2>3. Đồng bộ Đám mây (Tùy chọn) &amp; Mã hóa Đầu cuối (E2E)</h2>
+      <ul>
+        <li>Tính năng đăng nhập đồng bộ qua Supabase là hoàn toàn <b>tùy chọn</b>. Khi bật, ứng dụng chỉ đồng bộ danh sách liên kết nguồn nhạc, cài đặt giao diện/EQ (và tùy chọn metadata bài hát) dưới sự bảo vệ của Row Level Security (<code>auth.uid() = user_id</code>).</li>
+        <li><b>Ứng dụng KHÔNG BAO GIỜ tải file nhạc hay Google Drive OAuth token lên máy chủ Supabase.</b></li>
+        <li>Nếu bạn chủ động bật đồng bộ API Keys &amp; Fshare VIP giữa PC và Điện thoại, toàn bộ khóa được mã hóa đầu cuối ngay trên thiết bị bằng <b>PBKDF2-HMAC-SHA256 (120.000 vòng) + AES-256-GCM</b> theo Mật khẩu đồng bộ (Sync Passphrase) chỉ riêng bạn biết.</li>
+      </ul>
+
+      <h2>4. Dịch vụ bên thứ ba khi bạn chủ động sử dụng</h2>
+      <ul>
+        <li><b>Kho lưu trữ của bạn</b> (Google Drive, OneDrive, MEGA, MediaFire, Fshare, Dropbox): chỉ truy cập khi bạn tự dán liên kết hoặc cấp quyền đọc (<code>drive.readonly</code>) để quét và phát nhạc trực tiếp.</li>
+        <li><b>LRCLIB &amp; iTunes Search API</b>: gửi tên bài hát/nghệ sĩ để tải lời bài hát đồng bộ và ảnh bìa Album.</li>
+        <li><b>AI &amp; Fingerprint (tùy chọn)</b>: chỉ gửi truy vấn/đoạn âm thanh ngắn 8–12 giây tới nhà cung cấp do bạn tự nạp API Key (Gemini, Groq, OpenRouter, OpenAI, AudD, ACRCloud) khi bạn bấm nút tìm lời.</li>
+      </ul>
+
+      <h2>5. Xóa dữ liệu &amp; Liên hệ</h2>
+      <p>Bạn có thể xóa toàn bộ dữ liệu cục bộ bằng cách gỡ ứng dụng hoặc xóa từng nguồn/album trong app. Để xóa toàn bộ dữ liệu tài khoản đồng bộ trên đám mây, hãy xóa các nguồn trong Web Companion/App hoặc gửi yêu cầu qua trang GitHub của dự án.</p>
+    </article>
+
+    <article class="card">
+      <h1>Privacy Policy (English Summary)</h1>
+      <p><b>App:</b> Music-C (<code>com.cloudpulse.music</code>) · <b>Last Updated:</b> December 10, 2026</p>
+      <ul>
+        <li><b>No Ads &amp; No Tracking:</b> Music-C contains zero advertising SDKs and zero analytics trackers, and never sells or shares personal data.</li>
+        <li><b>Local-First &amp; Encrypted Credentials:</b> Your library index, playlists, lyrics, and offline downloads stay on your device. Google Drive OAuth tokens, Fshare VIP credentials, and user-provided AI/Fingerprint API keys are encrypted locally using Android Keystore AES-256-GCM.</li>
+        <li><b>Optional Cloud Sync &amp; E2E Vault:</b> Optional Supabase sync is isolated per user via strict Row Level Security. Audio files and Google OAuth tokens are never uploaded. Optional cross-device API key sync is End-to-End Encrypted client-side using PBKDF2-HMAC-SHA256 (120,000 iterations) + AES-256-GCM with your own passphrase.</li>
+        <li><b>Third-Party Services:</b> Cloud storage providers (Google Drive read-only, OneDrive, MEGA, MediaFire, Fshare, Dropbox), LRCLIB, iTunes Search, and user-configured AI/Fingerprint providers are contacted strictly on your direct action.</li>
+      </ul>
+    </article>
+  </div>
+</body>
+</html>
