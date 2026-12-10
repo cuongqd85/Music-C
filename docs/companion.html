@@ -233,6 +233,7 @@
 
     <!-- LOGIN CARD -->
     <div id="authSection" class="card">
+      <div id="tvPairPendingBanner" class="notice hidden"></div>
       <h2>Đăng nhập tài khoản đồng bộ Music-C</h2>
       <p class="sub" style="margin-bottom: 14px;">Dùng đúng Email & Mật khẩu bạn đã đăng ký trong app Music-C (Cài đặt → Đồng bộ tài khoản đám mây).</p>
       <div class="grid-2">
@@ -256,6 +257,7 @@
       <div class="tabs">
         <button class="tab-btn active" id="tabSourcesBtn" onclick="switchTab('sources')">☁️ Nguồn nhạc (<span id="sourcesCount">0</span>)</button>
         <button class="tab-btn" id="tabKeysBtn" onclick="switchTab('keys')">🔑 API Keys & Fshare VIP (E2E)</button>
+        <button class="tab-btn" id="tabTvBtn" onclick="switchTab('tv')">📺 Liên kết Android TV</button>
         <button class="tab-btn" id="tabSettingsBtn" onclick="switchTab('settings')">⚙️ Cài đặt App</button>
       </div>
 
@@ -397,7 +399,36 @@
         </div>
       </div>
 
-      <!-- TAB 3: SETTINGS -->
+      <!-- TAB 3: LINK ANDROID TV -->
+      <div id="tabTv" class="hidden">
+        <div class="card">
+          <h2>📺 Liên kết nhanh Android TV / Google TV (Không cần gõ Remote)</h2>
+          <p class="sub" style="margin-bottom: 14px;">
+            Mở <b>Music-C</b> trên Android TV → <b>Đồng bộ &amp; Cài đặt</b> → <b>Liên kết bằng Điện thoại / QR</b>.
+            Quét mã QR trên màn hình TV (mã sẽ tự động điền vào đây) hoặc nhập mã 8 ký tự dạng <code>XXXX-YYYY</code> bên dưới.
+          </p>
+          <div class="grid-2" style="margin-bottom: 12px;">
+            <div>
+              <label for="tvPairCode">Mã ghép đôi hiển thị trên Android TV</label>
+              <input id="tvPairCode" type="text" placeholder="Ví dụ: H7K2-M9P4" maxlength="16" style="font-family: monospace; font-size: 18px; letter-spacing: 2px; text-transform: uppercase;" onkeydown="if(event.key==='Enter') approveTvPairing()" />
+            </div>
+            <div style="display: flex; align-items: flex-end;">
+              <button id="btnApproveTv" onclick="approveTvPairing()" style="width: 100%; padding: 12px 16px;">📺 Xác nhận liên kết Android TV</button>
+            </div>
+          </div>
+          <div class="row" style="gap: 8px; margin-bottom: 10px;">
+            <input id="tvIncludePassphrase" type="checkbox" checked />
+            <label for="tvIncludePassphrase" style="margin: 0; cursor: pointer;">
+              Gửi kèm <b>Mật khẩu đồng bộ E2E API Keys</b> sang TV (nếu bạn đã nhập ở tab <i>API Keys</i> — TV sẽ tự giải mã AI Keys &amp; Fshare VIP ngay).
+            </label>
+          </div>
+          <div id="tvPairStatus" class="sub">
+            🔐 Bảo mật E2E (PBKDF2-SHA256 + AES-256-GCM): Phiên đăng nhập được mã hóa ngay trên trình duyệt bằng mã trên TV và tự hủy trên máy chủ ngay sau khi TV nhận xong.
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 4: SETTINGS -->
       <div id="tabSettings" class="hidden">
         <div class="card">
           <h2>⚙️ Thông số Cài đặt ứng dụng</h2>
@@ -495,7 +526,7 @@
     }
 
     function switchTab(tab) {
-      ['sources', 'keys', 'settings'].forEach(t => {
+      ['sources', 'keys', 'tv', 'settings'].forEach(t => {
         document.getElementById('tab' + t.charAt(0).toUpperCase() + t.slice(1)).classList.toggle('hidden', t !== tab);
         document.getElementById('tab' + t.charAt(0).toUpperCase() + t.slice(1) + 'Btn').classList.toggle('active', t === tab);
       });
@@ -584,6 +615,7 @@
         localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(session));
         enterApp();
         await refreshAll();
+        applyPendingTvPairUi();
         showToast('Đăng nhập thành công!');
       } catch (e) {
         showToast('Đăng nhập thất bại: ' + e.message, true);
@@ -792,6 +824,7 @@
         eq_settings: currentSettingsRow?.eq_settings || {},
         encrypted_secrets_vault: vaultOverride !== undefined ? vaultOverride : (currentSettingsRow?.encrypted_secrets_vault || null),
         secrets_updated_at: vaultOverride !== undefined ? nowIso : (currentSettingsRow?.secrets_updated_at || null),
+        last_handoff: currentSettingsRow?.last_handoff || null,
         updated_at: nowIso
       };
       try {
@@ -1021,12 +1054,130 @@
       }
     }
 
+    // ===================== ANDROID TV PAIRING (E2E PBKDF2-SHA256 + AES-256-GCM) =====================
+    const TV_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let pendingTvPairCode = null;
+
+    function normalizeTvCode(raw) {
+      return String(raw || '')
+        .trim()
+        .toUpperCase()
+        .split('')
+        .filter(ch => TV_CODE_ALPHABET.includes(ch))
+        .join('');
+    }
+
+    function formatTvCode(raw) {
+      const clean = normalizeTvCode(raw);
+      return clean.length === 8 ? (clean.slice(0, 4) + '-' + clean.slice(4, 8)) : clean;
+    }
+
+    async function encryptTvPairingPayloadJs(payloadObj, normalized8CharCode) {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const iterations = 100000;
+      const secretInput = normalized8CharCode + ':music-c-tv-pair-v1';
+      const key = await deriveAesGcmKey(secretInput, salt, iterations);
+      const plainBytes = new TextEncoder().encode(JSON.stringify(payloadObj));
+      const ctBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, plainBytes);
+      return JSON.stringify({
+        v: 1,
+        kdf: 'PBKDF2-SHA256',
+        iter: iterations,
+        salt: bytesToB64(salt),
+        iv: bytesToB64(iv),
+        ct: bytesToB64(new Uint8Array(ctBuf))
+      });
+    }
+
+    async function approveTvPairing() {
+      if (!session?.refresh_token) {
+        return showToast('Phiên đăng nhập không có refresh token. Hãy đăng xuất rồi đăng nhập lại.', true);
+      }
+      const rawInput = document.getElementById('tvPairCode').value;
+      const cleanCode = normalizeTvCode(rawInput);
+      if (cleanCode.length !== 8) {
+        return showToast('Mã ghép đôi TV phải gồm đúng 8 ký tự hợp lệ (dạng XXXX-YYYY).', true);
+      }
+
+      const includePass = document.getElementById('tvIncludePassphrase').checked;
+      const currentPass = (document.getElementById('syncPassphrase')?.value || sessionStorage.getItem(SESSION_PASS_KEY) || '').trim();
+      const syncPassphrase = (includePass && currentPass.length >= 4) ? currentPass : null;
+
+      const btn = document.getElementById('btnApproveTv');
+      const statusEl = document.getElementById('tvPairStatus');
+      btn.disabled = true;
+      statusEl.innerHTML = '⏳ Đang mã hóa E2E &amp; gửi xác nhận lên Android TV...';
+
+      try {
+        const sessionId = cleanCode.slice(0, 6);
+        const payload = {
+          refreshToken: session.refresh_token,
+          email: session.user?.email || null,
+          syncPassphrase,
+          issuedAtEpochMs: Date.now()
+        };
+        const encryptedPayload = await encryptTvPairingPayloadJs(payload, cleanCode);
+        const result = await supaFetch('/rest/v1/rpc/approve_tv_pairing_session', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({
+            p_code: sessionId,
+            p_encrypted_payload: encryptedPayload
+          })
+        });
+
+        if (result && result.ok) {
+          document.getElementById('tvPairCode').value = '';
+          pendingTvPairCode = null;
+          statusEl.innerHTML = '<span style="color: var(--primary);">✓ Liên kết Android TV thành công! Màn hình TV sẽ tự đăng nhập và đồng bộ kho nhạc trong 2–3 giây.</span>';
+          showToast('Đã liên kết Android TV thành công!' + (syncPassphrase ? ' (Kèm khóa E2E)' : ''));
+        } else {
+          const reason = result?.reason === 'not_found_or_expired'
+            ? 'Mã ghép đôi không tồn tại hoặc đã hết hạn (5 phút). Hãy bấm "Tạo mã mới" trên TV.'
+            : ('Không thể xác nhận liên kết TV (' + (result?.reason || 'unknown') + ').');
+          statusEl.innerHTML = '<span style="color: var(--danger);">⚠ ' + escapeHtml(reason) + '</span>';
+          showToast(reason, true);
+        }
+      } catch (e) {
+        statusEl.innerHTML = '<span style="color: var(--danger);">⚠ Lỗi liên kết TV: ' + escapeHtml(e.message) + '</span>';
+        showToast('Lỗi liên kết TV: ' + e.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function applyPendingTvPairUi() {
+      if (!pendingTvPairCode) return;
+      const input = document.getElementById('tvPairCode');
+      if (input) input.value = pendingTvPairCode;
+      if (session?.access_token) {
+        switchTab('tv');
+        const banner = document.getElementById('tvPairPendingBanner');
+        if (banner) banner.classList.add('hidden');
+      } else {
+        const banner = document.getElementById('tvPairPendingBanner');
+        if (banner) {
+          banner.innerHTML = '📺 Đã nhận mã liên kết Android TV <b>' + escapeHtml(pendingTvPairCode) + '</b> từ mã QR! Hãy đăng nhập bên dưới để xác nhận liên kết TV trong 1 chạm.';
+          banner.classList.remove('hidden');
+        }
+      }
+    }
+
     // Boot
     (async function init() {
       if (!window.crypto || !window.crypto.subtle) {
         document.getElementById('cryptoWarning').classList.remove('hidden');
       }
       try {
+        const urlParams = new URLSearchParams(window.location.search || '');
+        const qrPairRaw = urlParams.get('tvPair') || urlParams.get('tvpair');
+        if (qrPairRaw) {
+          const formatted = formatTvCode(qrPairRaw);
+          if (normalizeTvCode(formatted).length === 8) {
+            pendingTvPairCode = formatted;
+          }
+        }
         const savedPass = sessionStorage.getItem(SESSION_PASS_KEY);
         if (savedPass) {
           document.getElementById('syncPassphrase').value = savedPass;
@@ -1042,6 +1193,7 @@
             }
           }
         }
+        applyPendingTvPairUi();
       } catch (_) {}
     })();
   </script>
