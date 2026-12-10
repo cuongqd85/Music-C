@@ -1,0 +1,1038 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Music-C • Quản lý Nguồn & Khóa API trên Máy tính</title>
+  <style>
+    :root {
+      --bg: #0b1110;
+      --surface: #131c1a;
+      --surface-2: #1a2623;
+      --border: #263632;
+      --text: #e9f2ef;
+      --muted: #93aba4;
+      --primary: #4de0b2;
+      --primary-ink: #07261d;
+      --danger: #ff7b7b;
+      --warn: #ffd166;
+      --radius: 14px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at top right, #112620 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 24px 18px 64px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 22px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-badge {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #25b88f, #0d5c46);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 18px;
+      color: #fff;
+      box-shadow: 0 6px 20px rgba(77, 224, 178, 0.2);
+    }
+    h1 { margin: 0; font-size: 20px; }
+    .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    .card h2 {
+      margin: 0 0 8px;
+      font-size: 16px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .col { flex: 1; min-width: 220px; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+    input, select, textarea {
+      width: 100%;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 14px;
+      font-family: inherit;
+      outline: none;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--primary); }
+    textarea { resize: vertical; min-height: 92px; }
+    button {
+      background: var(--primary);
+      color: var(--primary-ink);
+      border: none;
+      border-radius: 10px;
+      padding: 10px 16px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.15s, transform 0.08s;
+    }
+    button:hover { opacity: 0.92; }
+    button:active { transform: scale(0.98); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    button.danger {
+      background: rgba(255, 123, 123, 0.14);
+      color: var(--danger);
+      border: 1px solid rgba(255, 123, 123, 0.35);
+    }
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+    .tab-btn {
+      background: var(--surface);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 10px 16px;
+    }
+    .tab-btn.active {
+      background: rgba(77, 224, 178, 0.15);
+      color: var(--primary);
+      border-color: var(--primary);
+    }
+    .list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+    .item {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .item-main { min-width: 0; flex: 1; }
+    .item-title {
+      font-weight: 600;
+      font-size: 14px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .item-sub {
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 2px;
+    }
+    .pill {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(77, 224, 178, 0.14);
+      color: var(--primary);
+      margin-right: 6px;
+    }
+    .pill.warn { background: rgba(255, 209, 102, 0.14); color: var(--warn); }
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      max-width: 420px;
+      background: #172723;
+      border: 1px solid var(--primary);
+      color: var(--text);
+      padding: 12px 16px;
+      border-radius: 12px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+      font-size: 13px;
+      display: none;
+      z-index: 999;
+    }
+    .toast.error { border-color: var(--danger); color: #ffd4d4; }
+    .hidden { display: none !important; }
+    .notice {
+      background: rgba(255, 209, 102, 0.1);
+      border: 1px solid rgba(255, 209, 102, 0.35);
+      color: var(--warn);
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      margin-bottom: 12px;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 12px;
+    }
+    .switch-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .switch-row:last-child { border-bottom: none; }
+    input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--primary); cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="brand-badge">M-C</div>
+        <div>
+          <h1>Music-C • Web Companion (PC)</h1>
+          <div class="sub">Thêm nguồn nhạc, cấu hình API Keys (E2E) & Cài đặt nhanh trên máy tính — đồng bộ nhẹ &lt; 1 giây sang điện thoại</div>
+        </div>
+      </div>
+      <div id="userBar" class="row hidden">
+        <span id="userEmailLabel" class="pill"></span>
+        <button class="secondary" onclick="refreshAll()">↻ Tải lại</button>
+        <button class="danger" onclick="signOut()">Đăng xuất</button>
+      </div>
+    </header>
+
+    <div id="cryptoWarning" class="notice hidden">
+      ⚠ Bạn đang mở trực tiếp file HTML (<code>file://</code>) nên trình duyệt có thể khóa <code>Web Crypto API</code> cho phần mã hóa E2E API Keys.
+      Hãy nhấp đúp file <b>Mo_Web_MusicC.bat</b> trong cùng thư mục để mở qua <code>http://localhost:8765</code> (hỗ trợ mã hóa E2E đầy đủ!).
+    </div>
+
+    <!-- LOGIN CARD -->
+    <div id="authSection" class="card">
+      <h2>Đăng nhập tài khoản đồng bộ Music-C</h2>
+      <p class="sub" style="margin-bottom: 14px;">Dùng đúng Email & Mật khẩu bạn đã đăng ký trong app Music-C (Cài đặt → Đồng bộ tài khoản đám mây).</p>
+      <div class="grid-2">
+        <div>
+          <label for="loginEmail">Email</label>
+          <input id="loginEmail" type="email" placeholder="tenban@gmail.com" />
+        </div>
+        <div>
+          <label for="loginPassword">Mật khẩu</label>
+          <input id="loginPassword" type="password" placeholder="Tối thiểu 6 ký tự" onkeydown="if(event.key==='Enter') signIn()" />
+        </div>
+      </div>
+      <div class="row" style="margin-top: 14px;">
+        <button id="btnLogin" onclick="signIn()">Đăng nhập</button>
+        <span class="sub">Kết nối trực tiếp Supabase RLS • Không gửi file nhạc, chỉ đồng bộ danh sách nguồn & cấu hình.</span>
+      </div>
+    </div>
+
+    <!-- MAIN APP -->
+    <div id="appSection" class="hidden">
+      <div class="tabs">
+        <button class="tab-btn active" id="tabSourcesBtn" onclick="switchTab('sources')">☁️ Nguồn nhạc (<span id="sourcesCount">0</span>)</button>
+        <button class="tab-btn" id="tabKeysBtn" onclick="switchTab('keys')">🔑 API Keys & Fshare VIP (E2E)</button>
+        <button class="tab-btn" id="tabSettingsBtn" onclick="switchTab('settings')">⚙️ Cài đặt App</button>
+      </div>
+
+      <!-- TAB 1: SOURCES -->
+      <div id="tabSources">
+        <div class="card">
+          <h2>Thêm 1 hoặc hàng loạt Link nhạc / Thư mục Cloud</h2>
+          <p class="sub" style="margin-bottom: 10px;">
+            Hỗ trợ: <b>Google Drive</b> • <b>OneDrive</b> • <b>MEGA.nz</b> • <b>MediaFire</b> • <b>Fshare</b> • <b>Dropbox</b> • <b>HTTPS</b>.
+            Dán mỗi dòng 1 đường dẫn — điện thoại bấm <b>Đồng bộ ngay</b> sẽ tự nhận và quét thành từng Album riêng!
+          </p>
+          <div style="margin-bottom: 10px;">
+            <label for="bulkUrls">Danh sách đường dẫn (mỗi dòng 1 link)</label>
+            <textarea id="bulkUrls" placeholder="https://drive.google.com/drive/folders/...&#10;https://mega.nz/folder/...#key&#10;https://1drv.ms/f/s!...&#10;https://www.fshare.vn/folder/..."></textarea>
+          </div>
+          <div class="row">
+            <div class="col">
+              <label for="customSourceName">Tên gợi nhớ (chỉ dùng khi dán 1 link, để trống tự lấy tên thư mục)</label>
+              <input id="customSourceName" type="text" placeholder="Ví dụ: Tuyển tập Nhạc Vàng Lossless" />
+            </div>
+            <div style="align-self: flex-end;">
+              <button onclick="addBulkSources()">+ Lưu lên Đám mây</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row" style="justify-content: space-between;">
+            <h2 style="margin: 0;">Danh sách nguồn đã đồng bộ</h2>
+            <span class="sub">Đồng bộ 2 chiều với tab Nguồn Cloud trên điện thoại</span>
+          </div>
+          <div id="sourcesList" class="list"></div>
+        </div>
+      </div>
+
+      <!-- TAB 2: E2E API KEYS VAULT -->
+      <div id="tabKeys" class="hidden">
+        <div class="card">
+          <h2>🔐 Mật khẩu đồng bộ khóa (Mã hóa đầu cuối AES-256-GCM)</h2>
+          <p class="sub" style="margin-bottom: 12px;">
+            Nhập cùng <b>Mật khẩu đồng bộ (Sync Passphrase)</b> bạn đặt trên điện thoại.
+            Toàn bộ API Key & Fshare VIP được mã hóa ngay trên trình duyệt trước khi lưu lên Supabase — không ai đọc được ngoài thiết bị có mật khẩu của bạn.
+          </p>
+          <div class="row">
+            <div class="col">
+              <label for="syncPassphrase">Mật khẩu đồng bộ E2E (tối thiểu 4 ký tự)</label>
+              <input id="syncPassphrase" type="password" placeholder="Nhập mật khẩu đồng bộ của bạn..." onkeydown="if(event.key==='Enter') unlockVault()" />
+            </div>
+            <div style="align-self: flex-end;" class="row">
+              <button onclick="unlockVault()">🔓 Mở khóa / Giải mã</button>
+              <button class="secondary" onclick="saveVaultToCloud()">💾 Mã hóa & Lưu lên Cloud</button>
+            </div>
+          </div>
+          <div class="row" style="margin-top: 8px; gap: 8px;">
+            <input id="rememberPassSession" type="checkbox" checked onchange="onToggleRememberPass()" />
+            <label for="rememberPassSession" style="margin: 0; cursor: pointer;">Nhớ tạm Mật khẩu E2E trong phiên tab này (<code>sessionStorage</code> — tự xóa ngay khi đóng trình duyệt)</label>
+          </div>
+          <div id="vaultStatus" class="sub" style="margin-top: 8px;"></div>
+        </div>
+
+        <div id="vaultEditor" class="hidden">
+          <div class="card">
+            <h2>✨ AI Lyrics API Keys (Gemini / Groq / OpenRouter / OpenAI)</h2>
+            <div class="grid-2" style="margin-bottom: 10px;">
+              <div>
+                <label for="newAiProvider">Nhà cung cấp</label>
+                <select id="newAiProvider">
+                  <option value="GEMINI">Google Gemini (auto Flash)</option>
+                  <option value="GROQ">Groq (Whisper + Llama siêu nhanh)</option>
+                  <option value="OPENROUTER">OpenRouter</option>
+                  <option value="OPENAI">OpenAI</option>
+                  <option value="OPENAI_COMPATIBLE">OpenAI-Compatible</option>
+                </select>
+              </div>
+              <div>
+                <label for="newAiLabel">Tên gợi nhớ (tùy chọn)</label>
+                <input id="newAiLabel" type="text" placeholder="Ví dụ: Gemini chính / Groq Whisper" />
+              </div>
+            </div>
+            <div class="grid-2" style="margin-bottom: 10px;">
+              <div>
+                <label for="newAiKey">API Key (có thể dán nhiều key, mỗi dòng 1 key)</label>
+                <textarea id="newAiKey" style="min-height: 62px;" placeholder="AIza... hoặc gsk_..."></textarea>
+              </div>
+              <div>
+                <label for="newAiModel">Model (để "auto" tự chọn mới nhất)</label>
+                <input id="newAiModel" type="text" value="auto" />
+                <label for="newAiBaseUrl" style="margin-top: 8px;">Base URL (để trống dùng mặc định)</label>
+                <input id="newAiBaseUrl" type="text" placeholder="Tự động theo nhà cung cấp" />
+              </div>
+            </div>
+            <button onclick="addAiKeysFromForm()">+ Thêm vào danh sách Key</button>
+            <div id="aiKeysList" class="list"></div>
+          </div>
+
+          <div class="card">
+            <h2>🎵 Nhận diện sóng âm Shazam-style (AudD & ACRCloud)</h2>
+            <div class="grid-2">
+              <div>
+                <label for="fpAudd">AudD API Token</label>
+                <input id="fpAudd" type="text" placeholder="Token từ dashboard.audd.io" />
+              </div>
+              <div>
+                <label for="fpAcrHost">ACRCloud Host</label>
+                <input id="fpAcrHost" type="text" placeholder="identify-ap-southeast-1.acrcloud.com" />
+              </div>
+              <div>
+                <label for="fpAcrKey">ACRCloud Access Key</label>
+                <input id="fpAcrKey" type="text" placeholder="Access Key" />
+              </div>
+              <div>
+                <label for="fpAcrSecret">ACRCloud Access Secret</label>
+                <input id="fpAcrSecret" type="password" placeholder="Access Secret" />
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>🚀 Tài khoản Fshare VIP (Phát & tải thư mục fshare.vn)</h2>
+            <div class="grid-2">
+              <div>
+                <label for="fsEmail">Email Fshare VIP</label>
+                <input id="fsEmail" type="email" placeholder="email@example.com" />
+              </div>
+              <div>
+                <label for="fsPass">Mật khẩu Fshare</label>
+                <input id="fsPass" type="password" placeholder="Mật khẩu Fshare" />
+              </div>
+              <div>
+                <label for="fsAppKey">Fshare App Key (để mặc định nếu không có riêng)</label>
+                <input id="fsAppKey" type="text" value="dMnqMMMeMpNctkG342970096" />
+              </div>
+            </div>
+          </div>
+
+          <div class="row" style="justify-content: flex-end;">
+            <button onclick="saveVaultToCloud()">💾 Mã hóa E2E & Đẩy toàn bộ Keys lên Đám mây</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: SETTINGS -->
+      <div id="tabSettings" class="hidden">
+        <div class="card">
+          <h2>⚙️ Thông số Cài đặt ứng dụng</h2>
+          <p class="sub" style="margin-bottom: 12px;">Thay đổi ở đây sẽ tự đồng bộ về điện thoại khi bạn nhấn <b>Đồng bộ ngay</b>.</p>
+          <div class="grid-2" style="margin-bottom: 12px;">
+            <div>
+              <label for="setTheme">Chế độ giao diện</label>
+              <select id="setTheme">
+                <option value="system">Theo hệ thống</option>
+                <option value="light">Sáng</option>
+                <option value="dark">Tối</option>
+                <option value="amoled">AMOLED Đen thuần</option>
+              </select>
+            </div>
+            <div>
+              <label for="setCrossfade">Chuyển bài êm (Crossfade)</label>
+              <select id="setCrossfade">
+                <option value="0">Gapless (0 giây)</option>
+                <option value="1000">1 giây</option>
+                <option value="2000">2 giây</option>
+                <option value="3000">3 giây</option>
+                <option value="4000">4 giây</option>
+                <option value="5000">5 giây</option>
+              </select>
+            </div>
+            <div>
+              <label for="setSpeed">Tốc độ phát ưa thích</label>
+              <input id="setSpeed" type="number" step="0.05" min="0.5" max="2.0" value="1.0" />
+            </div>
+          </div>
+          <div class="switch-row">
+            <div>
+              <div><b>Màu động Material You</b></div>
+              <div class="sub">Hòa màu theo hình nền Android 12+</div>
+            </div>
+            <input id="setDynamicColor" type="checkbox" checked />
+          </div>
+          <div class="switch-row">
+            <div>
+              <div><b>Bỏ qua khoảng lặng (Skip Silence)</b></div>
+              <div class="sub">Tự rút gọn đoạn im lặng thừa</div>
+            </div>
+            <input id="setSkipSilence" type="checkbox" />
+          </div>
+          <div class="switch-row">
+            <div>
+              <div><b>Đồng bộ cả danh sách từng bài & Playlist</b></div>
+              <div class="sub">Tắt (khuyên dùng) để đồng bộ siêu nhẹ & nhanh — chỉ đồng bộ Nguồn + Cài đặt + API Keys</div>
+            </div>
+            <input id="setSyncTracks" type="checkbox" />
+          </div>
+          <div style="margin-top: 14px;">
+            <button onclick="saveSettingsToCloud()">💾 Lưu Cài đặt lên Đám mây</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const SUPABASE_URL = 'https://ukyqmabaqqlbumqevofg.supabase.co';
+    const SUPABASE_KEY = 'sb_publishable_GcDqKvFcCMr4Czhemmpfnw_gYroRMkU';
+    const STORAGE_SESSION_KEY = 'music_c_companion_session_v1';
+    const SESSION_PASS_KEY = 'music_c_e2e_passphrase_tab_v1';
+
+    const PROVIDER_DEFAULTS = {
+      GEMINI: { model: 'auto', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', label: 'Google Gemini' },
+      GROQ: { model: 'auto', baseUrl: 'https://api.groq.com/openai/v1', label: 'Groq' },
+      OPENROUTER: { model: 'google/gemini-2.5-flash', baseUrl: 'https://openrouter.ai/api/v1', label: 'OpenRouter' },
+      OPENAI: { model: 'gpt-4o-mini', baseUrl: 'https://api.openai.com/v1', label: 'OpenAI' },
+      OPENAI_COMPATIBLE: { model: 'gpt-4o-mini', baseUrl: '', label: 'OpenAI-Compatible' }
+    };
+
+    let session = null;
+    let activeRefreshPromise = null;
+    let currentSources = [];
+    let currentSettingsRow = null;
+    let unlockedVault = {
+      aiKeys: [],
+      fingerprintConfig: { auddApiToken: '', acrHost: '', acrAccessKey: '', acrAccessSecret: '' },
+      fshareVip: null,
+      updatedAtEpochMs: 0
+    };
+    let isVaultUnlocked = false;
+
+    function showToast(msg, isError = false) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.className = 'toast' + (isError ? ' error' : '');
+      el.style.display = 'block';
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => { el.style.display = 'none'; }, 4200);
+    }
+
+    function switchTab(tab) {
+      ['sources', 'keys', 'settings'].forEach(t => {
+        document.getElementById('tab' + t.charAt(0).toUpperCase() + t.slice(1)).classList.toggle('hidden', t !== tab);
+        document.getElementById('tab' + t.charAt(0).toUpperCase() + t.slice(1) + 'Btn').classList.toggle('active', t === tab);
+      });
+    }
+
+    function authHeaders(extra = {}) {
+      return {
+        'apikey': SUPABASE_KEY,
+        'Authorization': 'Bearer ' + session.access_token,
+        'Content-Type': 'application/json',
+        ...extra
+      };
+    }
+
+    async function refreshAccessToken() {
+      if (!session?.refresh_token) return false;
+      if (activeRefreshPromise) return activeRefreshPromise;
+
+      activeRefreshPromise = (async () => {
+        try {
+          const res = await fetch(SUPABASE_URL + '/auth/v1/token?grant_type=refresh_token', {
+            method: 'POST',
+            headers: { 'apikey': SUPABASE_KEY, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ refresh_token: session.refresh_token })
+          });
+          if (!res.ok) return false;
+          const data = await res.json();
+          if (!data?.access_token) return false;
+          session = {
+            access_token: data.access_token,
+            refresh_token: data.refresh_token || session.refresh_token,
+            user: data.user || session.user
+          };
+          localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(session));
+          return true;
+        } catch (_) {
+          return false;
+        } finally {
+          activeRefreshPromise = null;
+        }
+      })();
+      return activeRefreshPromise;
+    }
+
+    async function supaFetch(path, options = {}, allowAutoRefresh = true) {
+      const res = await fetch(SUPABASE_URL + path, options);
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch (_) {}
+
+      const errMsg = data?.msg || data?.message || data?.error_description || ('HTTP ' + res.status);
+      const isAuthExpired = res.status === 401 || /jwt\s*expired|invalid\s*jwt/i.test(String(errMsg));
+
+      if (!res.ok && isAuthExpired && allowAutoRefresh && session?.refresh_token && !path.startsWith('/auth/v1/token')) {
+        const refreshed = await refreshAccessToken();
+        if (refreshed) {
+          const retryHeaders = { ...(options.headers || {}), 'Authorization': 'Bearer ' + session.access_token };
+          return supaFetch(path, { ...options, headers: retryHeaders }, false);
+        }
+      }
+
+      if (!res.ok) {
+        throw new Error(errMsg);
+      }
+      return data;
+    }
+
+    async function signIn() {
+      const email = document.getElementById('loginEmail').value.trim();
+      const password = document.getElementById('loginPassword').value;
+      if (!email || password.length < 6) return showToast('Vui lòng nhập Email và Mật khẩu (>= 6 ký tự).', true);
+
+      const btn = document.getElementById('btnLogin');
+      btn.disabled = true;
+      try {
+        const data = await supaFetch('/auth/v1/token?grant_type=password', {
+          method: 'POST',
+          headers: { 'apikey': SUPABASE_KEY, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password })
+        });
+        session = {
+          access_token: data.access_token,
+          refresh_token: data.refresh_token,
+          user: data.user
+        };
+        localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(session));
+        enterApp();
+        await refreshAll();
+        showToast('Đăng nhập thành công!');
+      } catch (e) {
+        showToast('Đăng nhập thất bại: ' + e.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function signOut() {
+      session = null;
+      localStorage.removeItem(STORAGE_SESSION_KEY);
+      sessionStorage.removeItem(SESSION_PASS_KEY);
+      document.getElementById('syncPassphrase').value = '';
+      document.getElementById('authSection').classList.remove('hidden');
+      document.getElementById('appSection').classList.add('hidden');
+      document.getElementById('userBar').classList.add('hidden');
+      isVaultUnlocked = false;
+      document.getElementById('vaultEditor').classList.add('hidden');
+      showToast('Đã đăng xuất.');
+    }
+
+    function onToggleRememberPass() {
+      const checked = document.getElementById('rememberPassSession').checked;
+      if (!checked) {
+        sessionStorage.removeItem(SESSION_PASS_KEY);
+      } else {
+        const pass = document.getElementById('syncPassphrase').value.trim();
+        if (pass.length >= 4 && isVaultUnlocked) {
+          sessionStorage.setItem(SESSION_PASS_KEY, pass);
+        }
+      }
+    }
+
+    function enterApp() {
+      document.getElementById('authSection').classList.add('hidden');
+      document.getElementById('appSection').classList.remove('hidden');
+      document.getElementById('userBar').classList.remove('hidden');
+      document.getElementById('userEmailLabel').textContent = session.user.email || 'Music-C User';
+    }
+
+    async function refreshAll() {
+      if (!session) return;
+      try {
+        const [sources, settingsRows] = await Promise.all([
+          supaFetch('/rest/v1/saved_sources?deleted_at=is.null&order=updated_at.desc', { headers: authHeaders() }),
+          supaFetch('/rest/v1/user_settings?user_id=eq.' + encodeURIComponent(session.user.id), { headers: authHeaders() })
+        ]);
+        currentSources = Array.isArray(sources) ? sources : [];
+        currentSettingsRow = Array.isArray(settingsRows) && settingsRows.length > 0 ? settingsRows[0] : null;
+        renderSources();
+        renderSettingsForm();
+        updateVaultStatusBanner();
+      } catch (e) {
+        if (String(e.message).includes('JWT') || String(e.message).includes('401')) {
+          showToast('Phiên đăng nhập hết hạn, vui lòng đăng nhập lại.', true);
+          signOut();
+        } else {
+          showToast('Lỗi tải dữ liệu: ' + e.message, true);
+        }
+      }
+    }
+
+    function classifyLink(rawUrl) {
+      const u = rawUrl.trim();
+      const low = u.toLowerCase();
+      if (low.includes('drive.google.com')) {
+        const isFolder = low.includes('/folders/') || low.includes('folderview');
+        return { host: 'Google Drive', isFolder, sourceType: isFolder ? 'folder' : 'direct_url' };
+      }
+      if (low.includes('1drv.ms') || low.includes('onedrive.live.com') || low.includes('sharepoint.com')) {
+        const isFolder = low.includes('/f/') || low.includes('/:f:/');
+        return { host: 'OneDrive', isFolder, sourceType: isFolder ? 'folder' : 'direct_url' };
+      }
+      if (low.includes('mega.nz') || low.includes('mega.co.nz')) {
+        const isFolder = low.includes('/folder/') || low.includes('#f!');
+        return { host: 'MEGA', isFolder, sourceType: isFolder ? 'folder' : 'direct_url' };
+      }
+      if (low.includes('mediafire.com')) {
+        const isFolder = low.includes('/folder/');
+        return { host: 'MediaFire', isFolder, sourceType: isFolder ? 'folder' : 'direct_url' };
+      }
+      if (low.includes('fshare.vn')) {
+        const isFolder = low.includes('/folder/');
+        return { host: 'Fshare', isFolder, sourceType: isFolder ? 'folder' : 'direct_url' };
+      }
+      if (low.includes('dropbox.com') || low.includes('dropboxusercontent.com')) {
+        return { host: 'Dropbox', isFolder: false, sourceType: 'direct_url' };
+      }
+      return { host: 'HTTPS', isFolder: false, sourceType: 'direct_url' };
+    }
+
+    function makeUuid() {
+      if (crypto && crypto.randomUUID) return crypto.randomUUID();
+      return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+        const r = Math.random() * 16 | 0;
+        return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+      });
+    }
+
+    async function addBulkSources() {
+      const raw = document.getElementById('bulkUrls').value;
+      const customName = document.getElementById('customSourceName').value.trim();
+      const lines = raw.split(/\r?\n/).map(s => s.trim()).filter(s => /^https?:\/\//i.test(s));
+      if (lines.length === 0) return showToast('Vui lòng dán ít nhất 1 đường dẫn bắt đầu bằng http:// hoặc https://', true);
+
+      const nowIso = new Date().toISOString();
+      const rows = lines.map((url, idx) => {
+        const info = classifyLink(url);
+        const displayName = (lines.length === 1 && customName)
+          ? customName
+          : `Nguồn ${info.host} (${new Date().toLocaleDateString('vi-VN')}${lines.length > 1 ? ' #' + (idx + 1) : ''})`;
+        return {
+          id: makeUuid(),
+          user_id: session.user.id,
+          source_type: info.sourceType,
+          display_name: displayName,
+          remote_path: `${info.host} (Từ PC)`,
+          stream_url: url,
+          auto_sync: true,
+          last_scanned_at: null,
+          updated_at: nowIso,
+          deleted_at: null
+        };
+      });
+
+      try {
+        await supaFetch('/rest/v1/saved_sources', {
+          method: 'POST',
+          headers: authHeaders({ 'Prefer': 'resolution=merge-duplicates' }),
+          body: JSON.stringify(rows)
+        });
+        document.getElementById('bulkUrls').value = '';
+        document.getElementById('customSourceName').value = '';
+        await refreshAll();
+        showToast(`Đã lưu ${rows.length} nguồn lên Đám mây! Bấm "Đồng bộ ngay" trên điện thoại để tự quét Album.`);
+      } catch (e) {
+        showToast('Không lưu được nguồn: ' + e.message, true);
+      }
+    }
+
+    async function deleteSource(id, name) {
+      if (!confirm(`Xóa nguồn "${name}" khỏi danh sách đồng bộ?`)) return;
+      try {
+        const nowIso = new Date().toISOString();
+        await supaFetch('/rest/v1/saved_sources?id=eq.' + encodeURIComponent(id), {
+          method: 'PATCH',
+          headers: authHeaders(),
+          body: JSON.stringify({ deleted_at: nowIso, updated_at: nowIso })
+        });
+        await refreshAll();
+        showToast('Đã xóa nguồn "' + name + '"');
+      } catch (e) {
+        showToast('Lỗi xóa nguồn: ' + e.message, true);
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+    }
+
+    function renderSources() {
+      document.getElementById('sourcesCount').textContent = currentSources.length;
+      const list = document.getElementById('sourcesList');
+      if (currentSources.length === 0) {
+        list.innerHTML = '<div class="sub">Chưa có nguồn nào. Dán link nhạc ở khung trên để đồng bộ sang điện thoại!</div>';
+        return;
+      }
+      list.innerHTML = currentSources.map(src => {
+        const scannedBadge = src.last_scanned_at
+          ? '<span class="pill">✓ Đã quét trên app</span>'
+          : '<span class="pill warn">⏳ Chờ điện thoại đồng bộ & quét</span>';
+        const typeBadge = src.source_type === 'folder' ? 'Thư mục Album' : 'Link nhạc';
+        return `
+          <div class="item">
+            <div class="item-main">
+              <div class="item-title">${scannedBadge}${escapeHtml(src.display_name)}</div>
+              <div class="item-sub">${typeBadge} • ${escapeHtml(src.stream_url || src.remote_path || '')}</div>
+            </div>
+            <button class="danger" onclick="deleteSource('${escapeHtml(src.id)}', '${escapeHtml(src.display_name).replace(/'/g, '')}')">Xóa</button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderSettingsForm() {
+      const s = currentSettingsRow || {};
+      document.getElementById('setTheme').value = s.theme_mode || 'system';
+      document.getElementById('setCrossfade').value = String(s.crossfade_ms || 0);
+      document.getElementById('setSpeed').value = String(s.playback_speed || 1.0);
+      document.getElementById('setDynamicColor').checked = s.dynamic_color !== false;
+      document.getElementById('setSkipSilence').checked = Boolean(s.skip_silence_enabled);
+      document.getElementById('setSyncTracks').checked = Boolean(s.sync_tracks_metadata);
+    }
+
+    async function saveSettingsToCloud(vaultOverride = undefined) {
+      const nowIso = new Date().toISOString();
+      const speedVal = Math.min(2.0, Math.max(0.5, parseFloat(document.getElementById('setSpeed').value) || 1.0));
+      const payload = {
+        user_id: session.user.id,
+        theme_mode: document.getElementById('setTheme').value,
+        dynamic_color: document.getElementById('setDynamicColor').checked,
+        crossfade_ms: parseInt(document.getElementById('setCrossfade').value, 10) || 0,
+        skip_silence_enabled: document.getElementById('setSkipSilence').checked,
+        playback_speed: Number(speedVal.toFixed(2)),
+        sync_tracks_metadata: document.getElementById('setSyncTracks').checked,
+        eq_settings: currentSettingsRow?.eq_settings || {},
+        encrypted_secrets_vault: vaultOverride !== undefined ? vaultOverride : (currentSettingsRow?.encrypted_secrets_vault || null),
+        secrets_updated_at: vaultOverride !== undefined ? nowIso : (currentSettingsRow?.secrets_updated_at || null),
+        updated_at: nowIso
+      };
+      try {
+        await supaFetch('/rest/v1/user_settings', {
+          method: 'POST',
+          headers: authHeaders({ 'Prefer': 'resolution=merge-duplicates' }),
+          body: JSON.stringify(payload)
+        });
+        currentSettingsRow = payload;
+        updateVaultStatusBanner();
+        showToast(vaultOverride !== undefined
+          ? 'Đã mã hóa E2E & lưu toàn bộ API Keys lên Đám mây! Bấm "Đồng bộ ngay" trên điện thoại.'
+          : 'Đã lưu Cài đặt lên Đám mây!');
+      } catch (e) {
+        showToast('Lỗi lưu cài đặt: ' + e.message, true);
+      }
+    }
+
+    // ===================== WEB CRYPTO E2E VAULT (100% COMPATIBLE WITH ANDROID) =====================
+    function bytesToB64(bytes) {
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    }
+    function b64ToBytes(b64) {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+
+    async function deriveAesGcmKey(passphrase, saltBytes, iterations) {
+      if (!window.crypto || !window.crypto.subtle) {
+        throw new Error('Trình duyệt khóa Web Crypto trên file://. Hãy mở bằng file Mo_Web_MusicC.bat (localhost)!');
+      }
+      const enc = new TextEncoder();
+      const baseKey = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+      return crypto.subtle.deriveKey(
+        { name: 'PBKDF2', salt: saltBytes, iterations, hash: 'SHA-256' },
+        baseKey,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['encrypt', 'decrypt']
+      );
+    }
+
+    async function encryptVaultJs(bundle, passphrase) {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const iterations = 120000;
+      const key = await deriveAesGcmKey(passphrase, salt, iterations);
+      const plainBytes = new TextEncoder().encode(JSON.stringify(bundle));
+      const ctBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, plainBytes);
+      return JSON.stringify({
+        v: 1,
+        kdf: 'PBKDF2-SHA256',
+        iter: iterations,
+        salt: bytesToB64(salt),
+        iv: bytesToB64(iv),
+        ct: bytesToB64(new Uint8Array(ctBuf))
+      });
+    }
+
+    async function decryptVaultJs(envelopeStr, passphrase) {
+      const env = JSON.parse(envelopeStr);
+      const salt = b64ToBytes(env.salt);
+      const iv = b64ToBytes(env.iv);
+      const ct = b64ToBytes(env.ct);
+      const key = await deriveAesGcmKey(passphrase, salt, env.iter || 120000);
+      const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, ct);
+      return JSON.parse(new TextDecoder().decode(plainBuf));
+    }
+
+    function updateVaultStatusBanner() {
+      const el = document.getElementById('vaultStatus');
+      if (currentSettingsRow?.encrypted_secrets_vault) {
+        el.innerHTML = isVaultUnlocked
+          ? '<span style="color: var(--primary);">✓ Kho mã hóa E2E đã mở khóa — sẵn sàng chỉnh sửa & đồng bộ.</span>'
+          : '<span style="color: var(--warn);">🔒 Đã có kho API Keys mã hóa trên Đám mây. Nhập Mật khẩu đồng bộ rồi bấm "Mở khóa / Giải mã".</span>';
+      } else {
+        el.textContent = 'Chưa có kho API Keys trên Đám mây. Nhập mật khẩu mới rồi bấm "Mở khóa / Giải mã" để khởi tạo.';
+      }
+    }
+
+    async function unlockVault() {
+      const pass = document.getElementById('syncPassphrase').value.trim();
+      if (pass.length < 4) return showToast('Mật khẩu đồng bộ cần ít nhất 4 ký tự.', true);
+
+      try {
+        if (currentSettingsRow?.encrypted_secrets_vault) {
+          const decoded = await decryptVaultJs(currentSettingsRow.encrypted_secrets_vault, pass);
+          unlockedVault = {
+            aiKeys: Array.isArray(decoded.aiKeys) ? decoded.aiKeys : [],
+            fingerprintConfig: decoded.fingerprintConfig || { auddApiToken: '', acrHost: '', acrAccessKey: '', acrAccessSecret: '' },
+            fshareVip: decoded.fshareVip || null,
+            updatedAtEpochMs: decoded.updatedAtEpochMs || Date.now()
+          };
+          showToast(`Giải mã thành công (${unlockedVault.aiKeys.length} AI Key)!`);
+        } else {
+          unlockedVault = {
+            aiKeys: [],
+            fingerprintConfig: { auddApiToken: '', acrHost: '', acrAccessKey: '', acrAccessSecret: '' },
+            fshareVip: null,
+            updatedAtEpochMs: Date.now()
+          };
+          showToast('Đã khởi tạo kho mã hóa E2E mới!');
+        }
+        isVaultUnlocked = true;
+        if (document.getElementById('rememberPassSession')?.checked) {
+          sessionStorage.setItem(SESSION_PASS_KEY, pass);
+        }
+        document.getElementById('vaultEditor').classList.remove('hidden');
+        renderVaultEditor();
+        updateVaultStatusBanner();
+      } catch (e) {
+        showToast('Giải mã thất bại (kiểm tra lại Mật khẩu đồng bộ): ' + e.message, true);
+      }
+    }
+
+    function renderVaultEditor() {
+      const list = document.getElementById('aiKeysList');
+      if (unlockedVault.aiKeys.length === 0) {
+        list.innerHTML = '<div class="sub">Chưa có AI API Key nào. Thêm nhanh ở khung trên!</div>';
+      } else {
+        list.innerHTML = unlockedVault.aiKeys.map((k, idx) => {
+          const masked = k.apiKey.length > 8 ? k.apiKey.slice(0, 4) + '••••••' + k.apiKey.slice(-4) : '••••••';
+          return `
+            <div class="item">
+              <div class="item-main">
+                <div class="item-title"><span class="pill">${escapeHtml(k.provider)}</span>${escapeHtml(k.label || k.provider)}</div>
+                <div class="item-sub">${escapeHtml(masked)} • Model: ${escapeHtml(k.model || 'auto')}</div>
+              </div>
+              <button class="danger" onclick="removeAiKey(${idx})">Xóa</button>
+            </div>
+          `;
+        }).join('');
+      }
+      const fp = unlockedVault.fingerprintConfig || {};
+      document.getElementById('fpAudd').value = fp.auddApiToken || '';
+      document.getElementById('fpAcrHost').value = fp.acrHost || '';
+      document.getElementById('fpAcrKey').value = fp.acrAccessKey || '';
+      document.getElementById('fpAcrSecret').value = fp.acrAccessSecret || '';
+
+      const fs = unlockedVault.fshareVip || {};
+      document.getElementById('fsEmail').value = fs.email || '';
+      document.getElementById('fsPass').value = fs.password || '';
+      document.getElementById('fsAppKey').value = fs.appKey || 'dMnqMMMeMpNctkG342970096';
+    }
+
+    function addAiKeysFromForm() {
+      const provider = document.getElementById('newAiProvider').value;
+      const defaults = PROVIDER_DEFAULTS[provider] || PROVIDER_DEFAULTS.GEMINI;
+      const label = document.getElementById('newAiLabel').value.trim();
+      const model = document.getElementById('newAiModel').value.trim() || defaults.model;
+      const baseUrl = document.getElementById('newAiBaseUrl').value.trim() || defaults.baseUrl;
+      const rawKeys = document.getElementById('newAiKey').value.split(/[\r\n,;]+/).map(s => s.trim()).filter(Boolean);
+      if (rawKeys.length === 0) return showToast('Vui lòng dán ít nhất 1 API Key.', true);
+
+      rawKeys.forEach((key, i) => {
+        const existsIdx = unlockedVault.aiKeys.findIndex(e => e.provider === provider && e.apiKey === key);
+        const entry = {
+          id: makeUuid(),
+          label: label ? (rawKeys.length === 1 ? label : `${label} #${i + 1}`) : `${defaults.label} #${unlockedVault.aiKeys.length + 1}`,
+          provider,
+          apiKey: key,
+          model,
+          baseUrl,
+          enabled: true,
+          resolvedModel: null
+        };
+        if (existsIdx >= 0) unlockedVault.aiKeys[existsIdx] = { ...unlockedVault.aiKeys[existsIdx], ...entry, id: unlockedVault.aiKeys[existsIdx].id };
+        else unlockedVault.aiKeys.push(entry);
+      });
+      document.getElementById('newAiKey').value = '';
+      document.getElementById('newAiLabel').value = '';
+      renderVaultEditor();
+      showToast(`Đã thêm ${rawKeys.length} Key (bấm "Mã hóa E2E & Lưu lên Đám mây" để đồng bộ!).`);
+    }
+
+    function removeAiKey(idx) {
+      unlockedVault.aiKeys.splice(idx, 1);
+      renderVaultEditor();
+    }
+
+    async function saveVaultToCloud() {
+      const pass = document.getElementById('syncPassphrase').value.trim();
+      if (pass.length < 4) return showToast('Cần nhập Mật khẩu đồng bộ (>= 4 ký tự) trước khi mã hóa.', true);
+      if (!isVaultUnlocked) return showToast('Hãy bấm "Mở khóa / Giải mã" trước để tránh ghi đè mất khóa cũ trên Cloud.', true);
+
+      const fsEmail = document.getElementById('fsEmail').value.trim();
+      const fsPass = document.getElementById('fsPass').value;
+      const fsAppKey = document.getElementById('fsAppKey').value.trim() || 'dMnqMMMeMpNctkG342970096';
+
+      const bundle = {
+        aiKeys: unlockedVault.aiKeys,
+        fingerprintConfig: {
+          auddApiToken: document.getElementById('fpAudd').value.trim(),
+          acrHost: document.getElementById('fpAcrHost').value.trim(),
+          acrAccessKey: document.getElementById('fpAcrKey').value.trim(),
+          acrAccessSecret: document.getElementById('fpAcrSecret').value.trim()
+        },
+        fshareVip: (fsEmail && fsPass) ? {
+          email: fsEmail,
+          password: fsPass,
+          appKey: fsAppKey,
+          userAgent: 'MusicC-Fshare-1.2'
+        } : null,
+        updatedAtEpochMs: Date.now()
+      };
+
+      try {
+        const envelopeJson = await encryptVaultJs(bundle, pass);
+        await saveSettingsToCloud(envelopeJson);
+      } catch (e) {
+        showToast('Lỗi mã hóa E2E: ' + e.message, true);
+      }
+    }
+
+    // Boot
+    (async function init() {
+      if (!window.crypto || !window.crypto.subtle) {
+        document.getElementById('cryptoWarning').classList.remove('hidden');
+      }
+      try {
+        const savedPass = sessionStorage.getItem(SESSION_PASS_KEY);
+        if (savedPass) {
+          document.getElementById('syncPassphrase').value = savedPass;
+        }
+        const saved = localStorage.getItem(STORAGE_SESSION_KEY);
+        if (saved) {
+          session = JSON.parse(saved);
+          if (session?.access_token && session?.user?.id) {
+            enterApp();
+            await refreshAll();
+            if (savedPass && savedPass.length >= 4 && currentSettingsRow?.encrypted_secrets_vault) {
+              await unlockVault();
+            }
+          }
+        }
+      } catch (_) {}
+    })();
+  </script>
+</body>
+</html>
