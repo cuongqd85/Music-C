@@ -2,7 +2,7 @@
   <img src="./icons/music_c_active.jpg" alt="Music-C Icon" width="110" />
 </p>
 
-# Hướng Dẫn Sử Dụng Music-C (v2.0.0) — Điện Thoại Android & Android TV
+# Hướng Dẫn Sử Dụng Music-C (v2.1.0) — Điện Thoại Android & Android TV
 
 > **Lưu ý:** Trọng tâm ổn định hàng ngày là ứng dụng **Music-C trên điện thoại Android (Android 8.0+)**. Phiên bản dành cho **Android TV / Google TV** tiếp tục được nâng cấp mạnh trong bản `v2.0.0` (Âm thanh Hi-Fi, Karaoke toàn màn hình, AI tự rà Lyric) và vẫn đang được rà soát hoàn thiện thêm theo thực tế sử dụng.
 
@@ -12,7 +12,7 @@
 
 1. Truy cập trang tải chính thức: **https://cuongqd85.github.io/Music-C/**  
    *(Hoặc tải trực tiếp từ GitHub Releases: https://github.com/cuongqd85/Music-C/releases/latest)*
-2. Tải file **`Music-C-v2.0.0.apk`** (đã tích hợp sẵn bộ giải mã FFmpeg Hi-Res).
+2. Tải file **`Music-C-v2.1.0.apk`** (~29 MB — bản ARM tối ưu, đã tích hợp sẵn bộ giải mã FFmpeg Hi-Res).
 3. Mở file APK trên điện thoại để cài đặt (nếu Android hỏi quyền *"Cài đặt ứng dụng không xác định"*, hãy cho phép).
 4. **Cập nhật các bản sau:** Mở app → vào **Cài đặt → Kiểm tra cập nhật** để tự động tải bản mới, xác thực SHA-256 và cài đè giữ nguyên toàn bộ thư viện.
 
@@ -39,9 +39,10 @@
    - **Dropbox**
    *(Ngoài ra có thể thêm link HTTPS trực tiếp hoặc quét thư mục nhạc trong bộ nhớ máy.)*
 3. App tự động quét đệ quy đa tầng — **mỗi thư mục con chứa nhạc tự động thành 1 Album riêng**.
-4. **Quét lại tất cả & xử lý link mất bài:**
-   - Bấm nút **Quét lại tất cả** ngay đầu mục *Địa chỉ nguồn đã lưu* để rà soát toàn bộ nguồn Cloud cùng lúc (vẫn giữ nguyên Yêu thích, lượt nghe, ảnh bìa và file Offline).
-   - Nếu có link bị **mất hết bài (0 bài)** hoặc **lỗi truy cập**, app sẽ bật hộp thoại cảnh báo liệt kê từng link để bạn **Cập nhật link** mới hoặc **Xóa** gọn ngay lập tức.
+4. **Quét lại tất cả, Chép về Drive tôi & Quản lý xóa hàng loạt (Mới ở v2.1.0):**
+   - **Quét lại tất cả:** Bấm nút **Quét tất cả** ngay đầu mục *Địa chỉ nguồn đã lưu* để rà soát toàn bộ nguồn Cloud cùng lúc (giữ nguyên Yêu thích, lượt nghe, ảnh bìa và file Offline); link nào bị **mất hết bài (0 bài)** hoặc **lỗi truy cập** sẽ tự bật hộp thoại cảnh báo để bạn **Cập nhật link** hoặc **Xóa** ngay.
+   - **Chép về Drive tôi (server-side):** Trên các nguồn Google Drive chia sẻ dễ bị giới hạn lượt tải 24h (`downloadQuotaExceeded`), bấm **Chép về Drive tôi** để sao chép thẳng cả Album vào `Music-C Personal` trên Google Drive cá nhân của bạn (chạy ngay trên máy chủ Google, không tốn mạng điện thoại) và **tự động xóa nguồn link cũ** sau khi xong. *(Yêu cầu bật quyền ghi Google Drive trong Cài đặt → Vượt giới hạn lượt tải Google Drive và đăng nhập lại Google Drive.)*
+   - **Lịch sử nguồn gốc & Xóa hàng loạt:** Hiển thị rõ mỗi Album được trích từ nguồn gốc nào kèm nút **Xóa cả nhóm** (xóa 1 phát mọi Album con của cùng 1 link cha). Cả tab **Nguồn Cloud** và **Thư viện → Album** đều có chế độ **Chọn nhiều (tick checkbox)** — riêng mục Album có thêm nút chọn nhanh **Album ≤ 2 bài** để dọn các album lẻ chỉ trong 1 chạm.
 
 ---
 

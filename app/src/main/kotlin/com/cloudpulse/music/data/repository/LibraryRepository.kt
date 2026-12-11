@@ -8,6 +8,7 @@ import androidx.room.withTransaction
 import com.cloudpulse.music.cloud.CloudItem
 import com.cloudpulse.music.cloud.FolderAlbumPlanner
 import com.cloudpulse.music.cloud.GoogleDriveProvider
+import com.cloudpulse.music.cloud.GoogleDriveStreamHelper
 import com.cloudpulse.music.cloud.MegaPublicProvider
 import com.cloudpulse.music.cloud.MultiHostCloudProvider
 import com.cloudpulse.music.cloud.OneDriveShareInspection
@@ -67,6 +68,64 @@ data class RescanAllSummary(
 ) {
   val problematicItems: List<RescanAllItemResult>
     get() = items.filter { it.status != RescanSourceStatus.OK }
+}
+
+data class CopyToPersonalDriveOutcome(
+  val newFolderName: String,
+  val copiedTracksCount: Int,
+  val failedTracksCount: Int,
+  val removedOldTrackIds: Set<String>
+)
+
+data class SourceOriginGroup(
+  val originKey: String,
+  val originLabel: String,
+  val sources: List<SavedSourceEntity>
+)
+
+/**
+ * Pure-Kotlin helper that groups saved sources by their root folder/link origin (`remotePath` prefix)
+ * so users can see which Albums came from the same parent link and delete the entire group at once.
+ */
+object SourceOriginGrouper {
+  fun resolveRootOriginLabel(source: SavedSourceEntity): String? {
+    val path = source.remotePath?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    val segments = path.split('/').map { it.trim() }.filter { it.isNotBlank() }
+    return when {
+      segments.size >= 3 -> "${segments[0]} / ${segments[1]}"
+      segments.size == 2 -> segments[0]
+      else -> null
+    }
+  }
+
+  fun groupByRootOrigin(sources: List<SavedSourceEntity>): Map<String, SourceOriginGroup> {
+    val grouped = LinkedHashMap<String, MutableList<SavedSourceEntity>>()
+    for (src in sources) {
+      val label = resolveRootOriginLabel(src) ?: continue
+      val key = label.lowercase()
+      grouped.getOrPut(key) { mutableListOf() }.add(src)
+    }
+    return grouped
+      .filterValues { it.size >= 2 }
+      .mapValues { (key, list) ->
+        SourceOriginGroup(
+          originKey = key,
+          originLabel = resolveRootOriginLabel(list.first()) ?: key,
+          sources = list
+        )
+      }
+  }
+
+  fun isGoogleDriveCopyCandidate(source: SavedSourceEntity): Boolean {
+    if (source.sourceType == SourceType.LOCAL_FOLDER.name) return false
+    val path = source.remotePath.orEmpty()
+    if (path.contains("Music-C Personal", ignoreCase = true)) return false
+    val url = source.streamUrl.orEmpty()
+    return url.contains("drive.google.com", ignoreCase = true) ||
+      url.contains("drive.usercontent.google.com", ignoreCase = true) ||
+      path.contains("Google Drive", ignoreCase = true) ||
+      !source.cloudAccountId.isNullOrBlank()
+  }
 }
 
 /**
@@ -1291,6 +1350,101 @@ class LibraryRepository(
       }
     }
     trackIds.toSet()
+  }
+
+  /**
+   * Atomically deletes multiple saved cloud sources and all their linked tracks + offline files.
+   */
+  suspend fun deleteSourcesBatch(sourceIds: Collection<String>): Set<String> = withContext(Dispatchers.IO) {
+    val removed = mutableSetOf<String>()
+    sourceIds.distinct().forEach { srcId ->
+      removed += deleteSource(srcId)
+    }
+    removed
+  }
+
+  /**
+   * Atomically deletes multiple Albums, their tracks, linked folder sources, and local offline cache files.
+   */
+  suspend fun deleteAlbumsBatch(albums: Collection<AlbumGroup>): Set<String> = withContext(Dispatchers.IO) {
+    val removed = mutableSetOf<String>()
+    albums.forEach { album ->
+      removed += deleteAlbum(album)
+    }
+    removed
+  }
+
+  /**
+   * Server-side copies all Google Drive tracks belonging to [source] into `Music-C Personal/<source.displayName>`
+   * on the user's own Google Drive, saves the new personal album source, and deletes the old shared link source.
+   */
+  suspend fun copyGoogleDriveSourceToPersonalDrive(
+    source: SavedSourceEntity,
+    googleDriveProvider: GoogleDriveProvider,
+    onProgress: suspend (copied: Int, total: Int, fileName: String) -> Unit = { _, _, _ -> }
+  ): Result<CopyToPersonalDriveOutcome> = withContext(Dispatchers.IO) {
+    runCatching {
+      val tracks = database.trackDao().getBySourceId(source.id)
+        .filter { it.deletedAtEpochMs == null }
+      if (tracks.isEmpty()) {
+        throw IllegalStateException("Nguồn \"${source.displayName}\" không có bài hát nào để sao chép.")
+      }
+
+      val filesToCopy = tracks.mapNotNull { track ->
+        val raw = track.remoteFileId.trim()
+        val fileId = GoogleDriveStreamHelper.extractPublicDriveFileId(raw)
+          ?: if (track.provider == CloudProviderType.GOOGLE_DRIVE.dbValue && !raw.startsWith("http", ignoreCase = true)) {
+            raw
+          } else {
+            null
+          }
+        if (fileId.isNullOrBlank()) return@mapNotNull null
+        val ext = track.mimeType?.substringAfter('/')?.lowercase()?.let { sub ->
+          when {
+            sub.contains("flac") -> "flac"
+            sub.contains("mpeg") || sub.contains("mp3") -> "mp3"
+            sub.contains("wav") -> "wav"
+            sub.contains("mp4") || sub.contains("aac") || sub.contains("m4a") -> "m4a"
+            sub.contains("ogg") -> "ogg"
+            sub.contains("opus") -> "opus"
+            else -> null
+          }
+        }
+        val baseTitle = track.title.ifBlank { "Track" }
+        val fileName = if (ext != null && !baseTitle.endsWith(".$ext", ignoreCase = true)) "$baseTitle.$ext" else baseTitle
+        fileId to fileName
+      }
+
+      if (filesToCopy.isEmpty()) {
+        throw IllegalStateException("Nguồn \"${source.displayName}\" không chứa file Google Drive để sao chép.")
+      }
+
+      val copyRes = googleDriveProvider.copyFilesToPersonalDrive(
+        targetFolderName = source.displayName,
+        sourceFiles = filesToCopy,
+        onProgress = onProgress
+      ).getOrThrow()
+
+      val account = database.cloudAccountDao().getById(copyRes.accountId)
+        ?: throw IllegalStateException("Không tìm thấy tài khoản Google Drive đã kết nối.")
+
+      val newAlbum = ScannedFolderAlbum(
+        folderId = copyRes.folderId,
+        folderName = copyRes.folderName,
+        folderPath = copyRes.folderPath,
+        audioItems = copyRes.copiedItems
+      )
+      saveCloudFolderAlbums(account = account, folderAlbums = listOf(newAlbum)).getOrThrow()
+
+      val removedOldIds = deleteSource(source.id)
+
+      CopyToPersonalDriveOutcome(
+        newFolderName = copyRes.folderName,
+        copiedTracksCount = copyRes.copiedItems.size,
+        failedTracksCount = copyRes.failedCount,
+        removedOldTrackIds = removedOldIds
+      )
+    }
   }
 
   /**

@@ -34,9 +34,11 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AddLink
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
@@ -67,8 +69,10 @@ import androidx.compose.material.icons.rounded.VolunteerActivism
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -123,6 +127,8 @@ import com.cloudpulse.music.data.repository.PlaylistRepository
 import com.cloudpulse.music.data.repository.PlaylistSummary
 import com.cloudpulse.music.data.repository.RescanAllSummary
 import com.cloudpulse.music.data.repository.RescanSourceStatus
+import com.cloudpulse.music.data.repository.SourceOriginGroup
+import com.cloudpulse.music.data.repository.SourceOriginGrouper
 import com.cloudpulse.music.di.AppContainer
 import com.cloudpulse.music.domain.model.AlbumGroup
 import com.cloudpulse.music.domain.model.AlbumGrouper
@@ -266,7 +272,12 @@ fun CloudPulseApp(appContainer: AppContainer) {
   var selectedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
   var renameAlbumRequest by remember { mutableStateOf<RenameAlbumRequest?>(null) }
   var pendingDeleteAlbum by remember { mutableStateOf<AlbumGroup?>(null) }
+  var pendingDeleteAlbumsBatch by remember { mutableStateOf<List<AlbumGroup>>(emptyList()) }
   var pendingDeleteSource by remember { mutableStateOf<SavedSourceEntity?>(null) }
+  var pendingDeleteSourcesBatch by remember { mutableStateOf<List<SavedSourceEntity>>(emptyList()) }
+  var pendingDeleteOriginGroup by remember { mutableStateOf<SourceOriginGroup?>(null) }
+  var copyingDriveSource by remember { mutableStateOf<SavedSourceEntity?>(null) }
+  var copyingDriveProgressText by remember { mutableStateOf<String?>(null) }
   var offlineCacheStats by remember { mutableStateOf(OfflineCacheStats()) }
   var isBackupBusy by remember { mutableStateOf(false) }
   var editingTrack by remember { mutableStateOf<TrackEntity?>(null) }
@@ -764,6 +775,9 @@ fun CloudPulseApp(appContainer: AppContainer) {
           onDeleteAlbum = { album ->
             pendingDeleteAlbum = album
           },
+          onDeleteAlbumsBatch = { selectedAlbums ->
+            pendingDeleteAlbumsBatch = selectedAlbums
+          },
           onDownloadAlbum = { album ->
             scope.launch {
               val queued = offlineDownloadManager.enqueueAlbumDownload(album.tracks)
@@ -944,7 +958,35 @@ fun CloudPulseApp(appContainer: AppContainer) {
           },
           fshareVipEmail = fshareVipEmail,
           onOpenFshareVipConfig = { showFshareVipDialog = true },
-          onDeleteSource = { source -> pendingDeleteSource = source }
+          onDeleteSource = { source -> pendingDeleteSource = source },
+          onDeleteSourcesBatch = { selectedSources -> pendingDeleteSourcesBatch = selectedSources },
+          onDeleteOriginGroup = { group -> pendingDeleteOriginGroup = group },
+          onCopySourceToPersonalDrive = { source ->
+            if (copyingDriveSource == null) {
+              scope.launch {
+                copyingDriveSource = source
+                copyingDriveProgressText = "Đang tạo thư mục trên Google Drive cá nhân..."
+                libraryRepo.copyGoogleDriveSourceToPersonalDrive(
+                  source = source,
+                  googleDriveProvider = googleDriveProvider,
+                  onProgress = { copied, total, fileName ->
+                    copyingDriveProgressText = "Đang sao chép ($copied/$total): $fileName"
+                  }
+                ).onSuccess { outcome ->
+                  playbackController.removeTracksFromQueue(outcome.removedOldTrackIds)
+                  offlineCacheStats = offlineDownloadManager.calculateCacheStats()
+                  val failNote = if (outcome.failedTracksCount > 0) " (${outcome.failedTracksCount} bài lỗi)" else ""
+                  snackbarHostState.showSnackbar(
+                    "Đã chép ${outcome.copiedTracksCount} bài vào Drive cá nhân \"${outcome.newFolderName}\"$failNote và xóa nguồn link cũ!"
+                  )
+                }.onFailure { err ->
+                  snackbarHostState.showSnackbar(err.localizedMessage ?: "Không thể sao chép về Drive cá nhân")
+                }
+                copyingDriveSource = null
+                copyingDriveProgressText = null
+              }
+            }
+          }
         )
 
         AppTab.SETTINGS -> SettingsTab(
@@ -1492,6 +1534,137 @@ fun CloudPulseApp(appContainer: AppContainer) {
         dismissButton = {
           TextButton(onClick = { pendingDeleteSource = null }) { Text("Hủy") }
         }
+      )
+    }
+
+    if (pendingDeleteAlbumsBatch.isNotEmpty()) {
+      val albumsToDelete = pendingDeleteAlbumsBatch
+      val totalTracksCount = albumsToDelete.sumOf { it.trackCount }
+      AlertDialog(
+        onDismissRequest = { pendingDeleteAlbumsBatch = emptyList() },
+        title = { Text("Xóa ${albumsToDelete.size} Album đã chọn?") },
+        text = {
+          Text(
+            "Thao tác này sẽ xóa toàn bộ ${albumsToDelete.size} Album ($totalTracksCount bài hát), " +
+              "các nguồn thư mục con liên kết và file Offline của chúng."
+          )
+        },
+        confirmButton = {
+          Button(
+            onClick = {
+              pendingDeleteAlbumsBatch = emptyList()
+              scope.launch {
+                val removedIds = libraryRepo.deleteAlbumsBatch(albumsToDelete)
+                playbackController.removeTracksFromQueue(removedIds)
+                offlineCacheStats = offlineDownloadManager.calculateCacheStats()
+                snackbarHostState.showSnackbar("Đã xóa ${albumsToDelete.size} Album (${removedIds.size} bài hát)")
+              }
+            },
+            colors = ButtonDefaults.buttonColors(
+              containerColor = MaterialTheme.colorScheme.error,
+              contentColor = MaterialTheme.colorScheme.onError
+            )
+          ) { Text("Xóa ${albumsToDelete.size} Album") }
+        },
+        dismissButton = {
+          TextButton(onClick = { pendingDeleteAlbumsBatch = emptyList() }) { Text("Hủy") }
+        }
+      )
+    }
+
+    if (pendingDeleteSourcesBatch.isNotEmpty()) {
+      val sourcesToDelete = pendingDeleteSourcesBatch
+      AlertDialog(
+        onDismissRequest = { pendingDeleteSourcesBatch = emptyList() },
+        title = { Text("Xóa ${sourcesToDelete.size} nguồn đã chọn?") },
+        text = {
+          Text(
+            "Xóa ${sourcesToDelete.size} nguồn này sẽ tự động xóa toàn bộ bài hát, Album và file Offline thuộc các nguồn đó."
+          )
+        },
+        confirmButton = {
+          Button(
+            onClick = {
+              pendingDeleteSourcesBatch = emptyList()
+              scope.launch {
+                val removedIds = libraryRepo.deleteSourcesBatch(sourcesToDelete.map { it.id })
+                playbackController.removeTracksFromQueue(removedIds)
+                offlineCacheStats = offlineDownloadManager.calculateCacheStats()
+                snackbarHostState.showSnackbar("Đã xóa ${sourcesToDelete.size} nguồn (${removedIds.size} bài hát)")
+              }
+            },
+            colors = ButtonDefaults.buttonColors(
+              containerColor = MaterialTheme.colorScheme.error,
+              contentColor = MaterialTheme.colorScheme.onError
+            )
+          ) { Text("Xóa ${sourcesToDelete.size} nguồn") }
+        },
+        dismissButton = {
+          TextButton(onClick = { pendingDeleteSourcesBatch = emptyList() }) { Text("Hủy") }
+        }
+      )
+    }
+
+    pendingDeleteOriginGroup?.let { group ->
+      AlertDialog(
+        onDismissRequest = { pendingDeleteOriginGroup = null },
+        title = { Text("Xóa cả nhóm nguồn gốc?") },
+        text = {
+          Text(
+            "Nguồn gốc \"${group.originLabel}\" hiện có ${group.sources.size} Album/thư mục con được trích ra.\n\n" +
+              "Xóa cả nhóm sẽ dọn sạch toàn bộ ${group.sources.size} nguồn con này cùng tất cả bài hát & file Offline liên quan."
+          )
+        },
+        confirmButton = {
+          Button(
+            onClick = {
+              pendingDeleteOriginGroup = null
+              scope.launch {
+                val removedIds = libraryRepo.deleteSourcesBatch(group.sources.map { it.id })
+                playbackController.removeTracksFromQueue(removedIds)
+                offlineCacheStats = offlineDownloadManager.calculateCacheStats()
+                snackbarHostState.showSnackbar(
+                  "Đã xóa nhóm \"${group.originLabel}\" (${group.sources.size} nguồn, ${removedIds.size} bài hát)"
+                )
+              }
+            },
+            colors = ButtonDefaults.buttonColors(
+              containerColor = MaterialTheme.colorScheme.error,
+              contentColor = MaterialTheme.colorScheme.onError
+            )
+          ) { Text("Xóa cả ${group.sources.size} nguồn") }
+        },
+        dismissButton = {
+          TextButton(onClick = { pendingDeleteOriginGroup = null }) { Text("Hủy") }
+        }
+      )
+    }
+
+    copyingDriveSource?.let { src ->
+      AlertDialog(
+        onDismissRequest = {},
+        title = { Text("Đang sao chép về Drive cá nhân") },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+              text = "Nguồn: ${src.displayName}\nChạy trực tiếp trên máy chủ Google (không tốn mạng điện thoại). Xong sẽ tự động xóa link cũ.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+              CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+              Text(
+                text = copyingDriveProgressText ?: "Đang xử lý...",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+              )
+            }
+          }
+        },
+        confirmButton = {}
       )
     }
 
@@ -2189,6 +2362,7 @@ private fun LibraryTab(
   isRescanningAlbum: Boolean,
   onRescanAlbum: (AlbumGroup) -> Unit,
   onDeleteAlbum: (AlbumGroup) -> Unit,
+  onDeleteAlbumsBatch: (List<AlbumGroup>) -> Unit = {},
   onDownloadAlbum: (AlbumGroup) -> Unit,
   onCancelDownloadAlbum: (AlbumGroup) -> Unit,
   onRemoveOfflineAlbum: (AlbumGroup) -> Unit,
@@ -2439,7 +2613,8 @@ private fun LibraryTab(
             onDownloadAlbum = onDownloadAlbum,
             onCancelDownloadAlbum = onCancelDownloadAlbum,
             onRemoveOfflineAlbum = onRemoveOfflineAlbum,
-            onDeleteAlbum = onDeleteAlbum
+            onDeleteAlbum = onDeleteAlbum,
+            onDeleteAlbumsBatch = onDeleteAlbumsBatch
           )
         }
       }
@@ -2806,8 +2981,17 @@ private fun SourcesTab(
   onSeedDemoStreams: () -> Unit,
   fshareVipEmail: String?,
   onOpenFshareVipConfig: () -> Unit,
-  onDeleteSource: (SavedSourceEntity) -> Unit
+  onDeleteSource: (SavedSourceEntity) -> Unit,
+  onDeleteSourcesBatch: (List<SavedSourceEntity>) -> Unit = {},
+  onDeleteOriginGroup: (SourceOriginGroup) -> Unit = {},
+  onCopySourceToPersonalDrive: (SavedSourceEntity) -> Unit = {}
 ) {
+  var isSourceSelectionMode by remember { mutableStateOf(false) }
+  var selectedSourceIds by remember { mutableStateOf(emptySet<String>()) }
+  val originGroupsByKey = remember(sources) { SourceOriginGrouper.groupByRootOrigin(sources) }
+  val toggleSourceSelection: (SavedSourceEntity) -> Unit = { src ->
+    selectedSourceIds = if (src.id in selectedSourceIds) selectedSourceIds - src.id else selectedSourceIds + src.id
+  }
   LazyColumn(
     modifier = Modifier
       .fillMaxSize()
@@ -3017,19 +3201,82 @@ private fun SourcesTab(
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold
           )
-          if (hasCloudSources) {
-            FilledTonalButton(
-              onClick = onRescanAllSources,
-              enabled = !isRescanningAll && rescanningSourceId == null,
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            if (sources.size >= 2) {
+              IconButton(
+                onClick = {
+                  isSourceSelectionMode = !isSourceSelectionMode
+                  if (!isSourceSelectionMode) selectedSourceIds = emptySet()
+                },
+                modifier = Modifier.size(36.dp)
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.CheckBox,
+                  contentDescription = "Chọn nhiều nguồn để xóa",
+                  tint = if (isSourceSelectionMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+              }
+            }
+            if (hasCloudSources) {
+              FilledTonalButton(
+                onClick = onRescanAllSources,
+                enabled = !isRescanningAll && rescanningSourceId == null,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+              ) {
+                if (isRescanningAll) {
+                  CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                } else {
+                  Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                }
+                Spacer(Modifier.width(4.dp))
+                Text("Quét tất cả", style = MaterialTheme.typography.labelMedium)
+              }
+            }
+          }
+        }
+        if (isSourceSelectionMode) {
+          val selectedSources = sources.filter { it.id in selectedSourceIds }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              FilterChip(
+                selected = selectedSourceIds.size == sources.size && sources.isNotEmpty(),
+                onClick = {
+                  selectedSourceIds = if (selectedSourceIds.size == sources.size) emptySet()
+                  else sources.map { it.id }.toSet()
+                },
+                label = { Text("Chọn tất cả", style = MaterialTheme.typography.labelMedium) }
+              )
+              FilterChip(
+                selected = false,
+                onClick = { selectedSourceIds = emptySet() },
+                label = { Text("Bỏ chọn", style = MaterialTheme.typography.labelMedium) }
+              )
+            }
+            Button(
+              onClick = {
+                if (selectedSources.isNotEmpty()) {
+                  onDeleteSourcesBatch(selectedSources)
+                  selectedSourceIds = emptySet()
+                  isSourceSelectionMode = false
+                }
+              },
+              enabled = selectedSources.isNotEmpty(),
+              colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.error,
+                contentColor = MaterialTheme.colorScheme.onError
+              ),
               contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
             ) {
-              if (isRescanningAll) {
-                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-              } else {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-              }
-              Spacer(Modifier.width(6.dp))
-              Text("Quét lại tất cả", style = MaterialTheme.typography.labelMedium)
+              Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Xóa (${selectedSources.size})", style = MaterialTheme.typography.labelMedium)
             }
           }
         }
@@ -3053,10 +3300,23 @@ private fun SourcesTab(
     } else {
       itemsIndexed(sources, key = { _, s -> s.id }) { _, source ->
         val isFolderSource = SourceType.fromDb(source.sourceType) == SourceType.FOLDER
+        val isSelected = source.id in selectedSourceIds
+        val rootOriginLabel = SourceOriginGrouper.resolveRootOriginLabel(source)
+        val originGroup = rootOriginLabel?.lowercase()?.let { originGroupsByKey[it] }
+        val canCopyToPersonalDrive = SourceOriginGrouper.isGoogleDriveCopyCandidate(source)
         Card(
           modifier = Modifier
             .fillMaxWidth()
-            .then(if (isFolderSource) Modifier.clickable { onOpenFolderAlbum(source) } else Modifier)
+            .then(
+              if (isSourceSelectionMode) Modifier.clickable { toggleSourceSelection(source) }
+              else if (isFolderSource) Modifier.clickable { onOpenFolderAlbum(source) }
+              else Modifier
+            ),
+          colors = if (isSelected) {
+            CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
+          } else {
+            CardDefaults.cardColors()
+          }
         ) {
           Column(
             modifier = Modifier
@@ -3067,12 +3327,19 @@ private fun SourcesTab(
               modifier = Modifier.fillMaxWidth(),
               verticalAlignment = Alignment.CenterVertically
             ) {
-              Icon(
-                imageVector = if (isFolderSource) Icons.Rounded.Album else Icons.Rounded.Link,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-              )
-              Spacer(Modifier.width(12.dp))
+              if (isSourceSelectionMode) {
+                Checkbox(
+                  checked = isSelected,
+                  onCheckedChange = { toggleSourceSelection(source) }
+                )
+              } else {
+                Icon(
+                  imageVector = if (isFolderSource) Icons.Rounded.Album else Icons.Rounded.Link,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary
+                )
+              }
+              Spacer(Modifier.width(10.dp))
               Column(modifier = Modifier.weight(1f)) {
                 Text(
                   text = source.displayName,
@@ -3092,8 +3359,17 @@ private fun SourcesTab(
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis
                 )
+                if (originGroup != null) {
+                  Text(
+                    text = "Trích từ nguồn gốc: ${originGroup.originLabel} (${originGroup.sources.size} album)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                  )
+                }
               }
-              if (!isFolderSource) {
+              if (!isFolderSource && !isSourceSelectionMode) {
                 IconButton(
                   onClick = { onDeleteSource(source) },
                   modifier = Modifier.size(36.dp)
@@ -3106,19 +3382,31 @@ private fun SourcesTab(
                 }
               }
             }
-            if (isFolderSource) {
+            if (isFolderSource && !isSourceSelectionMode) {
               val isRescanningThis = rescanningSourceId == source.id
               Row(
                 modifier = Modifier
                   .fillMaxWidth()
+                  .horizontalScroll(rememberScrollState())
                   .padding(top = 4.dp),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
               ) {
+                if (canCopyToPersonalDrive) {
+                  TextButton(
+                    onClick = { onCopySourceToPersonalDrive(source) },
+                    enabled = rescanningSourceId == null && !isRescanningAll,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                  ) {
+                    Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Chép về Drive tôi", style = MaterialTheme.typography.labelMedium)
+                  }
+                }
                 TextButton(
                   onClick = { onRescanFolderSource(source) },
                   enabled = rescanningSourceId == null,
-                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                   if (isRescanningThis) {
                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
@@ -3130,15 +3418,34 @@ private fun SourcesTab(
                 }
                 TextButton(
                   onClick = { onRenameFolderSource(source) },
-                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                   Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(4.dp))
                   Text("Đổi tên", style = MaterialTheme.typography.labelMedium)
                 }
+                if (originGroup != null) {
+                  TextButton(
+                    onClick = { onDeleteOriginGroup(originGroup) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                  ) {
+                    Icon(
+                      Icons.Rounded.DeleteOutline,
+                      contentDescription = null,
+                      modifier = Modifier.size(16.dp),
+                      tint = MaterialTheme.colorScheme.error
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                      "Xóa cả nhóm (${originGroup.sources.size})",
+                      style = MaterialTheme.typography.labelMedium,
+                      color = MaterialTheme.colorScheme.error
+                    )
+                  }
+                }
                 TextButton(
                   onClick = { onDeleteSource(source) },
-                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                   Icon(
                     Icons.Rounded.DeleteOutline,

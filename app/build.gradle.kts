@@ -40,8 +40,8 @@ android {
     applicationId = "com.cloudpulse.music"
     minSdk = 26
     targetSdk = 36
-    versionCode = 39
-    versionName = "2.0.2"
+    versionCode = 40
+    versionName = "2.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     manifestPlaceholders["googleOAuthRedirectScheme"] = googleOAuthRedirectScheme

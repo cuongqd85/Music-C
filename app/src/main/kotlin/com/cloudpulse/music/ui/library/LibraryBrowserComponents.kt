@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
@@ -38,8 +39,10 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
@@ -88,10 +91,20 @@ fun AlbumCollectionView(
   onDownloadAlbum: (AlbumGroup) -> Unit,
   onCancelDownloadAlbum: (AlbumGroup) -> Unit = {},
   onRemoveOfflineAlbum: (AlbumGroup) -> Unit = {},
-  onDeleteAlbum: (AlbumGroup) -> Unit
+  onDeleteAlbum: (AlbumGroup) -> Unit,
+  onDeleteAlbumsBatch: (List<AlbumGroup>) -> Unit = {}
 ) {
   val listState = rememberLazyListState()
   val scope = rememberCoroutineScope()
+  var isSelectionMode by remember { mutableStateOf(false) }
+  var selectedAlbumKeys by remember { mutableStateOf(emptySet<String>()) }
+  val toggleAlbumSelection: (AlbumGroup) -> Unit = { album ->
+    selectedAlbumKeys = if (album.key in selectedAlbumKeys) {
+      selectedAlbumKeys - album.key
+    } else {
+      selectedAlbumKeys + album.key
+    }
+  }
 
   val isAlphabetSort = sortOption == AlbumSortOption.NAME_ASC || sortOption == AlbumSortOption.NAME_DESC
   val sortedAlbums = remember(albums, sortOption) { AlbumSorter.sort(albums, sortOption) }
@@ -141,11 +154,76 @@ fun AlbumCollectionView(
           )
         }
       }
+      IconButton(
+        onClick = {
+          isSelectionMode = !isSelectionMode
+          if (!isSelectionMode) selectedAlbumKeys = emptySet()
+        }
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.CheckBox,
+          contentDescription = if (isSelectionMode) "Thoát chọn nhiều" else "Chọn nhiều Album để xóa",
+          tint = if (isSelectionMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+      }
       IconButton(onClick = onToggleGridView) {
         Icon(
           imageVector = if (isGridView) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
           contentDescription = if (isGridView) "Chuyển sang danh sách" else "Chuyển sang lưới ảnh"
         )
+      }
+    }
+
+    if (isSelectionMode) {
+      val selectedList = remember(albums, selectedAlbumKeys) {
+        albums.filter { it.key in selectedAlbumKeys }
+      }
+      val tinyAlbumsCount = remember(albums) { albums.count { it.trackCount <= 2 } }
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Row(
+          modifier = Modifier
+            .weight(1f)
+            .horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+          FilterChip(
+            selected = false,
+            onClick = {
+              selectedAlbumKeys = albums.filter { it.trackCount <= 2 }.map { it.key }.toSet()
+            },
+            label = { Text("Album ≤ 2 bài ($tinyAlbumsCount)", style = MaterialTheme.typography.labelMedium) }
+          )
+          FilterChip(
+            selected = false,
+            onClick = { selectedAlbumKeys = emptySet() },
+            label = { Text("Bỏ chọn", style = MaterialTheme.typography.labelMedium) }
+          )
+        }
+        Button(
+          onClick = {
+            if (selectedList.isNotEmpty()) {
+              onDeleteAlbumsBatch(selectedList)
+              selectedAlbumKeys = emptySet()
+              isSelectionMode = false
+            }
+          },
+          enabled = selectedList.isNotEmpty(),
+          colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.error,
+            contentColor = MaterialTheme.colorScheme.onError
+          ),
+          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+          Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("Xóa (${selectedList.size})", style = MaterialTheme.typography.labelMedium)
+        }
       }
     }
 
@@ -167,6 +245,9 @@ fun AlbumCollectionView(
               itemsIndexed(rows, key = { idx, row -> "grid_${section.letter}_${idx}_${row.first().key}" }) { _, pair ->
                 AlbumGridRow(
                   pair = pair,
+                  isSelectionMode = isSelectionMode,
+                  selectedAlbumKeys = selectedAlbumKeys,
+                  onToggleSelectAlbum = toggleAlbumSelection,
                   onSelectAlbum = onSelectAlbum,
                   onPlayAlbum = onPlayAlbum,
                   onRenameAlbum = onRenameAlbum,
@@ -180,7 +261,9 @@ fun AlbumCollectionView(
               items(section.items, key = { "list_${it.key}" }) { album ->
                 AlbumListCard(
                   album = album,
-                  onClick = { onSelectAlbum(album) },
+                  isSelectionMode = isSelectionMode,
+                  isSelected = album.key in selectedAlbumKeys,
+                  onClick = { if (isSelectionMode) toggleAlbumSelection(album) else onSelectAlbum(album) },
                   onPlayAlbum = { onPlayAlbum(album) },
                   onRename = { onRenameAlbum(album) },
                   onDownload = { onDownloadAlbum(album) },
@@ -197,6 +280,9 @@ fun AlbumCollectionView(
             itemsIndexed(rows, key = { idx, row -> "flat_grid_${idx}_${row.first().key}" }) { _, pair ->
               AlbumGridRow(
                 pair = pair,
+                isSelectionMode = isSelectionMode,
+                selectedAlbumKeys = selectedAlbumKeys,
+                onToggleSelectAlbum = toggleAlbumSelection,
                 onSelectAlbum = onSelectAlbum,
                 onPlayAlbum = onPlayAlbum,
                 onRenameAlbum = onRenameAlbum,
@@ -210,7 +296,9 @@ fun AlbumCollectionView(
             items(sortedAlbums, key = { "flat_list_${it.key}" }) { album ->
               AlbumListCard(
                 album = album,
-                onClick = { onSelectAlbum(album) },
+                isSelectionMode = isSelectionMode,
+                isSelected = album.key in selectedAlbumKeys,
+                onClick = { if (isSelectionMode) toggleAlbumSelection(album) else onSelectAlbum(album) },
                 onPlayAlbum = { onPlayAlbum(album) },
                 onRename = { onRenameAlbum(album) },
                 onDownload = { onDownloadAlbum(album) },
@@ -243,6 +331,9 @@ fun AlbumCollectionView(
 @Composable
 private fun AlbumGridRow(
   pair: List<AlbumGroup>,
+  isSelectionMode: Boolean = false,
+  selectedAlbumKeys: Set<String> = emptySet(),
+  onToggleSelectAlbum: (AlbumGroup) -> Unit = {},
   onSelectAlbum: (AlbumGroup) -> Unit,
   onPlayAlbum: (AlbumGroup) -> Unit,
   onRenameAlbum: (AlbumGroup) -> Unit,
@@ -258,7 +349,9 @@ private fun AlbumGridRow(
     pair.forEach { album ->
       AlbumGridCard(
         album = album,
-        onClick = { onSelectAlbum(album) },
+        isSelectionMode = isSelectionMode,
+        isSelected = album.key in selectedAlbumKeys,
+        onClick = { if (isSelectionMode) onToggleSelectAlbum(album) else onSelectAlbum(album) },
         onPlayAlbum = { onPlayAlbum(album) },
         onRename = { onRenameAlbum(album) },
         onDownload = { onDownloadAlbum(album) },
@@ -277,6 +370,8 @@ private fun AlbumGridRow(
 @Composable
 private fun AlbumGridCard(
   album: AlbumGroup,
+  isSelectionMode: Boolean = false,
+  isSelected: Boolean = false,
   onClick: () -> Unit,
   onPlayAlbum: () -> Unit,
   onRename: () -> Unit,
@@ -291,7 +386,11 @@ private fun AlbumGridCard(
   Card(
     modifier = modifier.clickable(onClick = onClick),
     colors = CardDefaults.cardColors(
-      containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+      containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+      } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+      }
     )
   ) {
     Column(modifier = Modifier.padding(10.dp)) {
@@ -305,6 +404,15 @@ private fun AlbumGridCard(
           modifier = Modifier.fillMaxSize(),
           cornerRadiusDp = 14
         )
+        if (isSelectionMode) {
+          Checkbox(
+            checked = isSelected,
+            onCheckedChange = { onClick() },
+            modifier = Modifier
+              .align(Alignment.TopStart)
+              .padding(4.dp)
+          )
+        }
         FilledIconButton(
           onClick = onPlayAlbum,
           modifier = Modifier
@@ -377,6 +485,8 @@ private fun AlbumGridCard(
 @Composable
 private fun AlbumListCard(
   album: AlbumGroup,
+  isSelectionMode: Boolean = false,
+  isSelected: Boolean = false,
   onClick: () -> Unit,
   onPlayAlbum: () -> Unit,
   onRename: () -> Unit,
@@ -392,7 +502,11 @@ private fun AlbumListCard(
       .fillMaxWidth()
       .clickable(onClick = onClick),
     colors = CardDefaults.cardColors(
-      containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+      containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+      } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+      }
     )
   ) {
     Row(
@@ -401,6 +515,13 @@ private fun AlbumListCard(
         .padding(horizontal = 12.dp, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
+      if (isSelectionMode) {
+        Checkbox(
+          checked = isSelected,
+          onCheckedChange = { onClick() }
+        )
+        Spacer(Modifier.width(4.dp))
+      }
       TrackArtworkBox(
         artworkUrl = album.artworkUrl,
         modifier = Modifier.size(56.dp),
