@@ -285,10 +285,44 @@
         </div>
 
         <div class="card">
-          <div class="row" style="justify-content: space-between;">
-            <h2 style="margin: 0;">Danh sách nguồn đã đồng bộ</h2>
-            <span class="sub">Đồng bộ 2 chiều với tab Nguồn Cloud trên điện thoại</span>
+          <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+            <div>
+              <h2 style="margin: 0;">Danh sách nguồn đã đồng bộ</h2>
+              <span class="sub">Đồng bộ 2 chiều với tab Nguồn Cloud trên điện thoại • Lọc, rà soát, sửa link &amp; xóa hàng loạt cực nhanh trên PC</span>
+            </div>
+            <button class="secondary" onclick="refreshAll()">🔄 Tải lại</button>
           </div>
+
+          <div class="row" style="margin-bottom: 10px;">
+            <div class="col" style="min-width: 220px;">
+              <input id="sourceSearchInput" type="text" placeholder="🔍 Tìm theo tên Album, đường dẫn hoặc nguồn gốc..." oninput="renderSources()" />
+            </div>
+            <div style="min-width: 200px;">
+              <select id="sourceHostFilter" onchange="renderSources()">
+                <option value="all">Tất cả nguồn</option>
+                <option value="Google Drive">☁️ Google Drive</option>
+                <option value="OneDrive">☁️ OneDrive</option>
+                <option value="MEGA">☁️ MEGA.nz</option>
+                <option value="MediaFire">☁️ MediaFire</option>
+                <option value="Fshare">☁️ Fshare</option>
+                <option value="Dropbox">☁️ Dropbox</option>
+                <option value="unscanned">⏳ Chờ điện thoại quét</option>
+                <option value="multi_group">📂 Thuộc nhóm nhiều Album con</option>
+                <option value="duplicate">⚠️ Nghi trùng link URL</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="sourceBatchBar" class="row" style="justify-content: space-between; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; margin-bottom: 12px;">
+            <div class="row" style="gap: 8px;">
+              <button class="secondary" style="padding: 6px 10px; font-size: 12.5px;" onclick="selectAllFilteredSources()">☑️ Chọn tất cả đang lọc</button>
+              <button class="secondary" style="padding: 6px 10px; font-size: 12.5px;" onclick="clearSelectedSources()">Bỏ chọn</button>
+              <button class="secondary" style="padding: 6px 10px; font-size: 12.5px;" onclick="selectDuplicateSources()">⚠️ Tick link trùng</button>
+              <span id="filteredStatsLabel" class="sub" style="font-size: 12.5px;"></span>
+            </div>
+            <button id="btnDeleteSelectedSources" class="danger" style="padding: 7px 12px; font-size: 13px;" onclick="deleteSelectedSources()" disabled>🗑️ Xóa đã chọn (0)</button>
+          </div>
+
           <div id="sourcesList" class="list"></div>
         </div>
       </div>
@@ -756,20 +790,210 @@
       }
     }
 
-    async function deleteSource(id, name) {
-      if (!confirm(`Xóa nguồn "${name}" khỏi danh sách đồng bộ?`)) return;
+    let selectedSourceIds = new Set();
+
+    function resolveRootOriginLabel(src) {
+      const path = String(src.remote_path || '').trim();
+      if (!path) return null;
+      const segs = path.split('/').map(s => s.trim()).filter(Boolean);
+      if (segs.length >= 3) return `${segs[0]} / ${segs[1]}`;
+      if (segs.length === 2) return segs[0];
+      return null;
+    }
+
+    function buildOriginGroups(sources) {
+      const map = new Map();
+      for (const src of sources) {
+        const label = resolveRootOriginLabel(src);
+        if (!label) continue;
+        const key = label.toLowerCase();
+        if (!map.has(key)) map.set(key, { key, label, sources: [] });
+        map.get(key).sources.push(src);
+      }
+      const multi = new Map();
+      for (const [k, v] of map.entries()) {
+        if (v.sources.length >= 2) multi.set(k, v);
+      }
+      return multi;
+    }
+
+    function buildDuplicateUrlSet(sources) {
+      const counts = new Map();
+      for (const src of sources) {
+        const u = String(src.stream_url || '').trim().toLowerCase();
+        if (!u) continue;
+        counts.set(u, (counts.get(u) || 0) + 1);
+      }
+      const dups = new Set();
+      for (const [u, c] of counts.entries()) {
+        if (c >= 2) dups.add(u);
+      }
+      return dups;
+    }
+
+    function detectSourceHost(src) {
+      const url = String(src.stream_url || '');
+      if (url) return classifyLink(url).host;
+      const path = String(src.remote_path || '').toLowerCase();
+      if (path.includes('google drive')) return 'Google Drive';
+      if (path.includes('onedrive')) return 'OneDrive';
+      if (path.includes('mega')) return 'MEGA';
+      if (path.includes('mediafire')) return 'MediaFire';
+      if (path.includes('fshare')) return 'Fshare';
+      if (path.includes('dropbox')) return 'Dropbox';
+      return 'HTTPS';
+    }
+
+    function getFilteredSources() {
+      const q = (document.getElementById('sourceSearchInput')?.value || '').trim().toLowerCase();
+      const filter = document.getElementById('sourceHostFilter')?.value || 'all';
+      const originGroups = buildOriginGroups(currentSources);
+      const dupUrls = buildDuplicateUrlSet(currentSources);
+
+      return currentSources.filter(src => {
+        const host = detectSourceHost(src);
+        const originLabel = resolveRootOriginLabel(src);
+        const inMultiGroup = originLabel && originGroups.has(originLabel.toLowerCase());
+        const normUrl = String(src.stream_url || '').trim().toLowerCase();
+        const isDup = normUrl && dupUrls.has(normUrl);
+
+        if (filter === 'unscanned' && src.last_scanned_at) return false;
+        else if (filter === 'multi_group' && !inMultiGroup) return false;
+        else if (filter === 'duplicate' && !isDup) return false;
+        else if (!['all', 'unscanned', 'multi_group', 'duplicate'].includes(filter) && host !== filter) return false;
+
+        if (q) {
+          const hay = `${src.display_name || ''} ${src.stream_url || ''} ${src.remote_path || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    }
+
+    function toggleSourceCheck(id, checked) {
+      if (checked) selectedSourceIds.add(id);
+      else selectedSourceIds.delete(id);
+      updateBatchDeleteButton();
+    }
+
+    function selectAllFilteredSources() {
+      const filtered = getFilteredSources();
+      filtered.forEach(s => selectedSourceIds.add(s.id));
+      renderSources();
+    }
+
+    function clearSelectedSources() {
+      selectedSourceIds.clear();
+      renderSources();
+    }
+
+    function selectDuplicateSources() {
+      const seen = new Set();
+      selectedSourceIds.clear();
+      for (const src of currentSources) {
+        const u = String(src.stream_url || '').trim().toLowerCase();
+        if (!u) continue;
+        if (seen.has(u)) {
+          selectedSourceIds.add(src.id);
+        } else {
+          seen.add(u);
+        }
+      }
+      renderSources();
+      if (selectedSourceIds.size === 0) {
+        showToast('Không phát hiện link URL nào bị trùng lặp!');
+      } else {
+        showToast(`Đã tự động tick ${selectedSourceIds.size} nguồn trùng URL (giữ lại 1 bản mới nhất).`);
+      }
+    }
+
+    function updateBatchDeleteButton() {
+      const btn = document.getElementById('btnDeleteSelectedSources');
+      if (!btn) return;
+      const validIds = new Set(currentSources.map(s => s.id));
+      for (const id of Array.from(selectedSourceIds)) {
+        if (!validIds.has(id)) selectedSourceIds.delete(id);
+      }
+      const n = selectedSourceIds.size;
+      btn.disabled = n === 0;
+      btn.textContent = `🗑️ Xóa đã chọn (${n})`;
+    }
+
+    async function softDeleteSourceIds(ids, labelText) {
+      if (!ids || ids.length === 0) return;
       try {
         const nowIso = new Date().toISOString();
-        await supaFetch('/rest/v1/saved_sources?id=eq.' + encodeURIComponent(id), {
+        const inClause = ids.map(id => `"${String(id).replace(/"/g, '')}"`).join(',');
+        await supaFetch('/rest/v1/saved_sources?id=in.(' + encodeURIComponent(inClause) + ')', {
           method: 'PATCH',
           headers: authHeaders(),
           body: JSON.stringify({ deleted_at: nowIso, updated_at: nowIso })
         });
+        ids.forEach(id => selectedSourceIds.delete(id));
         await refreshAll();
-        showToast('Đã xóa nguồn "' + name + '"');
+        showToast(`Đã xóa ${labelText}! Bấm "Đồng bộ ngay" trên điện thoại để dọn sạch các Album liên quan.`);
       } catch (e) {
-        showToast('Lỗi xóa nguồn: ' + e.message, true);
+        showToast('Lỗi xóa hàng loạt: ' + e.message, true);
       }
+    }
+
+    async function deleteSelectedSources() {
+      const ids = Array.from(selectedSourceIds);
+      if (ids.length === 0) return;
+      if (!confirm(`Xóa ${ids.length} nguồn đã tick? Khi điện thoại đồng bộ, các Album/bài hát thuộc những nguồn này cũng sẽ được dọn sạch.`)) return;
+      await softDeleteSourceIds(ids, `${ids.length} nguồn`);
+    }
+
+    async function deleteOriginGroupByKey(originKey) {
+      const groups = buildOriginGroups(currentSources);
+      const group = groups.get(originKey);
+      if (!group) return;
+      if (!confirm(`Xóa cả nhóm nguồn gốc "${group.label}" gồm ${group.sources.length} Album/thư mục con?`)) return;
+      await softDeleteSourceIds(group.sources.map(s => s.id), `nhóm "${group.label}" (${group.sources.length} nguồn)`);
+    }
+
+    async function editSourcePrompt(id) {
+      const src = currentSources.find(s => s.id === id);
+      if (!src) return;
+      const newName = prompt('Tên hiển thị của nguồn:', src.display_name || '');
+      if (newName === null) return;
+      const newUrl = prompt('Đường dẫn mới (giữ nguyên nếu chỉ đổi tên):', src.stream_url || '');
+      if (newUrl === null) return;
+
+      const cleanName = newName.trim() || src.display_name;
+      const cleanUrl = newUrl.trim();
+      const urlChanged = cleanUrl && cleanUrl !== String(src.stream_url || '').trim();
+      if (urlChanged && !/^https?:\/\//i.test(cleanUrl)) {
+        return showToast('Đường dẫn mới phải bắt đầu bằng http:// hoặc https://', true);
+      }
+
+      try {
+        const nowIso = new Date().toISOString();
+        const patch = {
+          display_name: cleanName,
+          updated_at: nowIso
+        };
+        if (urlChanged) {
+          patch.stream_url = cleanUrl;
+          patch.last_scanned_at = null;
+        }
+        await supaFetch('/rest/v1/saved_sources?id=eq.' + encodeURIComponent(id), {
+          method: 'PATCH',
+          headers: authHeaders(),
+          body: JSON.stringify(patch)
+        });
+        await refreshAll();
+        showToast(urlChanged
+          ? `Đã cập nhật link mới cho "${cleanName}"! Bấm "Đồng bộ ngay" trên điện thoại để tự quét lại.`
+          : `Đã đổi tên nguồn thành "${cleanName}".`);
+      } catch (e) {
+        showToast('Lỗi cập nhật nguồn: ' + e.message, true);
+      }
+    }
+
+    async function deleteSource(id, name) {
+      if (!confirm(`Xóa nguồn "${name}" khỏi danh sách đồng bộ?`)) return;
+      await softDeleteSourceIds([id], `nguồn "${name}"`);
     }
 
     function escapeHtml(str) {
@@ -779,22 +1003,63 @@
     function renderSources() {
       document.getElementById('sourcesCount').textContent = currentSources.length;
       const list = document.getElementById('sourcesList');
+      const filtered = getFilteredSources();
+      const originGroups = buildOriginGroups(currentSources);
+      const dupUrls = buildDuplicateUrlSet(currentSources);
+
+      const statsEl = document.getElementById('filteredStatsLabel');
+      if (statsEl) {
+        statsEl.textContent = `Hiển thị ${filtered.length}/${currentSources.length} nguồn`;
+      }
+      updateBatchDeleteButton();
+
       if (currentSources.length === 0) {
         list.innerHTML = '<div class="sub">Chưa có nguồn nào. Dán link nhạc ở khung trên để đồng bộ sang điện thoại!</div>';
         return;
       }
-      list.innerHTML = currentSources.map(src => {
+      if (filtered.length === 0) {
+        list.innerHTML = '<div class="sub">Không tìm thấy nguồn nào khớp bộ lọc hiện tại.</div>';
+        return;
+      }
+
+      list.innerHTML = filtered.map(src => {
         const scannedBadge = src.last_scanned_at
-          ? '<span class="pill">✓ Đã quét trên app</span>'
-          : '<span class="pill warn">⏳ Chờ điện thoại đồng bộ & quét</span>';
-        const typeBadge = src.source_type === 'folder' ? 'Thư mục Album' : 'Link nhạc';
+          ? '<span class="pill">✓ Đã quét</span>'
+          : '<span class="pill warn">⏳ Chờ quét</span>';
+        const host = detectSourceHost(src);
+        const normUrl = String(src.stream_url || '').trim().toLowerCase();
+        const dupBadge = (normUrl && dupUrls.has(normUrl))
+          ? '<span class="pill warn" style="background: rgba(255,107,107,0.18); color: #ff8a8a;">⚠️ Trùng link</span>'
+          : '';
+        const originLabel = resolveRootOriginLabel(src);
+        const group = originLabel ? originGroups.get(originLabel.toLowerCase()) : null;
+        const groupLine = group
+          ? `<div class="item-sub" style="color: var(--primary); margin-top: 2px;">📂 Trích từ nguồn gốc: ${escapeHtml(group.label)} (${group.sources.length} album)</div>`
+          : '';
+        const checkedAttr = selectedSourceIds.has(src.id) ? 'checked' : '';
+        const safeId = escapeHtml(src.id);
+        const safeNameJs = escapeHtml(src.display_name).replace(/'/g, '');
+        const openLinkBtn = /^https?:\/\//i.test(src.stream_url || '')
+          ? `<a class="pill" style="text-decoration:none; margin-right:0;" href="${escapeHtml(src.stream_url)}" target="_blank" rel="noopener">🔗 Mở</a>`
+          : '';
+        const deleteGroupBtn = group
+          ? `<button class="danger" style="padding:6px 9px; font-size:12px;" onclick="deleteOriginGroupByKey('${escapeHtml(group.key).replace(/'/g, '')}')">Xóa nhóm (${group.sources.length})</button>`
+          : '';
+
         return `
-          <div class="item">
+          <div class="item" style="align-items: flex-start;">
+            <input type="checkbox" ${checkedAttr} onchange="toggleSourceCheck('${safeId}', this.checked)" style="width:18px; height:18px; margin-top:4px; cursor:pointer; flex-shrink:0;" />
             <div class="item-main">
-              <div class="item-title">${scannedBadge}${escapeHtml(src.display_name)}</div>
-              <div class="item-sub">${typeBadge} • ${escapeHtml(src.stream_url || src.remote_path || '')}</div>
+              <div class="item-title">${scannedBadge}${dupBadge}${escapeHtml(src.display_name)}</div>
+              <div class="item-sub">${escapeHtml(host)} • ${escapeHtml(src.stream_url || src.remote_path || '')}</div>
+              ${groupLine}
             </div>
-            <button class="danger" onclick="deleteSource('${escapeHtml(src.id)}', '${escapeHtml(src.display_name).replace(/'/g, '')}')">Xóa</button>
+            <div class="row" style="gap: 6px; flex-shrink: 0;">
+              ${openLinkBtn}
+              <button class="secondary" style="padding:6px 9px; font-size:12px;" onclick="editSourcePrompt('${safeId}')">✏️ Sửa</button>
+              ${deleteGroupBtn}
+              <button class="danger" style="padding:6px 9px; font-size:12px;" onclick="deleteSource('${safeId}', '${safeNameJs}')">Xóa</button>
+            </div>
           </div>
         `;
       }).join('');
