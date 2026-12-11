@@ -315,9 +315,10 @@
 
           <div id="sourceBatchBar" class="row" style="justify-content: space-between; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; margin-bottom: 12px;">
             <div class="row" style="gap: 8px;">
-              <button class="secondary" style="padding: 6px 10px; font-size: 12.5px;" onclick="selectAllFilteredSources()">☑️ Chọn tất cả đang lọc</button>
+              <button id="btnToggleGroupMode" class="secondary" style="padding: 6px 10px; font-size: 12.5px;" onclick="toggleGroupSourcesMode()">📂 Gom theo nhóm: BẬT</button>
+              <button class="secondary" style="padding: 6px 10px; font-size: 12.5px;" onclick="selectAllFilteredSources()">☑️ Chọn tất cả</button>
               <button class="secondary" style="padding: 6px 10px; font-size: 12.5px;" onclick="clearSelectedSources()">Bỏ chọn</button>
-              <button class="secondary" style="padding: 6px 10px; font-size: 12.5px;" onclick="selectDuplicateSources()">⚠️ Tick link trùng</button>
+              <button class="secondary" style="padding: 6px 10px; font-size: 12.5px;" onclick="selectDuplicateSources()">⚠️ Tick trùng</button>
               <span id="filteredStatsLabel" class="sub" style="font-size: 12.5px;"></span>
             </div>
             <button id="btnDeleteSelectedSources" class="danger" style="padding: 7px 12px; font-size: 13px;" onclick="deleteSelectedSources()" disabled>🗑️ Xóa đã chọn (0)</button>
@@ -791,6 +792,8 @@
     }
 
     let selectedSourceIds = new Set();
+    let expandedGroupKeys = new Set();
+    let groupSourcesMode = true;
 
     function resolveRootOriginLabel(src) {
       const path = String(src.remote_path || '').trim();
@@ -1000,11 +1003,74 @@
       return String(str || '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
     }
 
+    function toggleGroupSourcesMode() {
+      groupSourcesMode = !groupSourcesMode;
+      const btn = document.getElementById('btnToggleGroupMode');
+      if (btn) btn.textContent = groupSourcesMode ? '📂 Gom theo nhóm: BẬT' : '📋 Danh sách phẳng';
+      renderSources();
+    }
+
+    function toggleOriginGroupExpand(groupKey) {
+      if (expandedGroupKeys.has(groupKey)) expandedGroupKeys.delete(groupKey);
+      else expandedGroupKeys.add(groupKey);
+      renderSources();
+    }
+
+    function toggleOriginGroupCheck(groupKey, checked) {
+      const filtered = getFilteredSources();
+      for (const src of filtered) {
+        const lbl = resolveRootOriginLabel(src);
+        if (lbl && lbl.toLowerCase() === groupKey) {
+          if (checked) selectedSourceIds.add(src.id);
+          else selectedSourceIds.delete(src.id);
+        }
+      }
+      renderSources();
+    }
+
+    function renderSingleSourceCard(src, dupUrls, showOriginTag) {
+      const scannedBadge = src.last_scanned_at
+        ? '<span class="pill">✓ Đã quét</span>'
+        : '<span class="pill warn">⏳ Chờ quét</span>';
+      const host = detectSourceHost(src);
+      const normUrl = String(src.stream_url || '').trim().toLowerCase();
+      const dupBadge = (normUrl && dupUrls.has(normUrl))
+        ? '<span class="pill warn" style="background: rgba(255,107,107,0.18); color: #ff8a8a;">⚠️ Trùng link</span>'
+        : '';
+      const originLabel = showOriginTag ? resolveRootOriginLabel(src) : null;
+      const originLine = originLabel
+        ? `<div class="item-sub" style="color: var(--primary); margin-top: 2px;">📂 Nguồn gốc: ${escapeHtml(originLabel)}</div>`
+        : '';
+      const checkedAttr = selectedSourceIds.has(src.id) ? 'checked' : '';
+      const safeId = escapeHtml(src.id);
+      const safeNameJs = escapeHtml(src.display_name).replace(/'/g, '');
+      const openLinkBtn = /^https?:\/\//i.test(src.stream_url || '')
+        ? `<a class="pill" style="text-decoration:none; margin:0; padding:5px 9px;" href="${escapeHtml(src.stream_url)}" target="_blank" rel="noopener">🔗 Mở</a>`
+        : '';
+
+      return `
+        <div class="item" style="flex-direction: column; align-items: stretch; gap: 8px;">
+          <div style="display:flex; align-items:flex-start; gap: 10px; width:100%;">
+            <input type="checkbox" ${checkedAttr} onchange="toggleSourceCheck('${safeId}', this.checked)" style="width:18px; height:18px; margin-top:3px; cursor:pointer; flex-shrink:0;" />
+            <div style="flex:1; min-width:0;">
+              <div class="item-title" style="white-space: normal; word-break: break-word; line-height: 1.35;">${scannedBadge}${dupBadge}${escapeHtml(src.display_name)}</div>
+              <div class="item-sub" style="white-space: normal; word-break: break-all; margin-top: 3px;">${escapeHtml(host)} • ${escapeHtml(src.stream_url || src.remote_path || '')}</div>
+              ${originLine}
+            </div>
+          </div>
+          <div class="row" style="justify-content: flex-end; gap: 6px; width: 100%; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 6px;">
+            ${openLinkBtn}
+            <button class="secondary" style="padding:5px 10px; font-size:12px;" onclick="editSourcePrompt('${safeId}')">✏️ Sửa</button>
+            <button class="danger" style="padding:5px 10px; font-size:12px;" onclick="deleteSource('${safeId}', '${safeNameJs}')">Xóa</button>
+          </div>
+        </div>
+      `;
+    }
+
     function renderSources() {
       document.getElementById('sourcesCount').textContent = currentSources.length;
       const list = document.getElementById('sourcesList');
       const filtered = getFilteredSources();
-      const originGroups = buildOriginGroups(currentSources);
       const dupUrls = buildDuplicateUrlSet(currentSources);
 
       const statsEl = document.getElementById('filteredStatsLabel');
@@ -1022,47 +1088,62 @@
         return;
       }
 
-      list.innerHTML = filtered.map(src => {
-        const scannedBadge = src.last_scanned_at
-          ? '<span class="pill">✓ Đã quét</span>'
-          : '<span class="pill warn">⏳ Chờ quét</span>';
-        const host = detectSourceHost(src);
-        const normUrl = String(src.stream_url || '').trim().toLowerCase();
-        const dupBadge = (normUrl && dupUrls.has(normUrl))
-          ? '<span class="pill warn" style="background: rgba(255,107,107,0.18); color: #ff8a8a;">⚠️ Trùng link</span>'
-          : '';
-        const originLabel = resolveRootOriginLabel(src);
-        const group = originLabel ? originGroups.get(originLabel.toLowerCase()) : null;
-        const groupLine = group
-          ? `<div class="item-sub" style="color: var(--primary); margin-top: 2px;">📂 Trích từ nguồn gốc: ${escapeHtml(group.label)} (${group.sources.length} album)</div>`
-          : '';
-        const checkedAttr = selectedSourceIds.has(src.id) ? 'checked' : '';
-        const safeId = escapeHtml(src.id);
-        const safeNameJs = escapeHtml(src.display_name).replace(/'/g, '');
-        const openLinkBtn = /^https?:\/\//i.test(src.stream_url || '')
-          ? `<a class="pill" style="text-decoration:none; margin-right:0;" href="${escapeHtml(src.stream_url)}" target="_blank" rel="noopener">🔗 Mở</a>`
-          : '';
-        const deleteGroupBtn = group
-          ? `<button class="danger" style="padding:6px 9px; font-size:12px;" onclick="deleteOriginGroupByKey('${escapeHtml(group.key).replace(/'/g, '')}')">Xóa nhóm (${group.sources.length})</button>`
-          : '';
+      if (!groupSourcesMode) {
+        list.innerHTML = filtered.map(src => renderSingleSourceCard(src, dupUrls, true)).join('');
+        return;
+      }
 
-        return `
-          <div class="item" style="align-items: flex-start;">
-            <input type="checkbox" ${checkedAttr} onchange="toggleSourceCheck('${safeId}', this.checked)" style="width:18px; height:18px; margin-top:4px; cursor:pointer; flex-shrink:0;" />
-            <div class="item-main">
-              <div class="item-title">${scannedBadge}${dupBadge}${escapeHtml(src.display_name)}</div>
-              <div class="item-sub">${escapeHtml(host)} • ${escapeHtml(src.stream_url || src.remote_path || '')}</div>
-              ${groupLine}
+      // Group filtered sources by root origin folder/link
+      const groupedMap = new Map();
+      const standalone = [];
+      for (const src of filtered) {
+        const lbl = resolveRootOriginLabel(src);
+        if (!lbl) {
+          standalone.push(src);
+          continue;
+        }
+        const key = lbl.toLowerCase();
+        if (!groupedMap.has(key)) groupedMap.set(key, { key, label: lbl, items: [] });
+        groupedMap.get(key).items.push(src);
+      }
+
+      const multiGroups = [];
+      for (const g of groupedMap.values()) {
+        if (g.items.length >= 2) multiGroups.push(g);
+        else standalone.push(...g.items);
+      }
+      multiGroups.sort((a, b) => b.items.length - a.items.length);
+
+      let html = '';
+      for (const g of multiGroups) {
+        const isExpanded = expandedGroupKeys.has(g.key);
+        const allChecked = g.items.every(s => selectedSourceIds.has(s.id));
+        const safeKeyJs = escapeHtml(g.key).replace(/'/g, '');
+        const itemsHtml = isExpanded
+          ? `<div style="display:flex; flex-direction:column; gap:8px; margin-top:10px; padding-left:10px; border-left:2px solid var(--border);">${g.items.map(s => renderSingleSourceCard(s, dupUrls, false)).join('')}</div>`
+          : '';
+        html += `
+          <div class="item" style="flex-direction: column; align-items: stretch; gap: 8px; background: rgba(77,224,178,0.05); border-color: rgba(77,224,178,0.28);">
+            <div style="display:flex; align-items:flex-start; gap: 10px; width:100%;">
+              <input type="checkbox" ${allChecked ? 'checked' : ''} onchange="toggleOriginGroupCheck('${safeKeyJs}', this.checked)" style="width:18px; height:18px; margin-top:3px; cursor:pointer; flex-shrink:0;" />
+              <div style="flex:1; min-width:0; cursor:pointer;" onclick="toggleOriginGroupExpand('${safeKeyJs}')">
+                <div class="item-title" style="white-space: normal; word-break: break-word; color: var(--primary);">📂 ${escapeHtml(g.label)}</div>
+                <div class="item-sub" style="margin-top:2px;">Nhóm nguồn gốc gồm <b>${g.items.length} Album/thư mục con</b> • Bấm để ${isExpanded ? 'thu gọn' : 'xem danh sách'}</div>
+              </div>
             </div>
-            <div class="row" style="gap: 6px; flex-shrink: 0;">
-              ${openLinkBtn}
-              <button class="secondary" style="padding:6px 9px; font-size:12px;" onclick="editSourcePrompt('${safeId}')">✏️ Sửa</button>
-              ${deleteGroupBtn}
-              <button class="danger" style="padding:6px 9px; font-size:12px;" onclick="deleteSource('${safeId}', '${safeNameJs}')">Xóa</button>
+            <div class="row" style="justify-content: flex-end; gap: 6px; width: 100%;">
+              <button class="secondary" style="padding:5px 10px; font-size:12px;" onclick="toggleOriginGroupExpand('${safeKeyJs}')">${isExpanded ? '▲ Thu gọn' : '▼ Xem ' + g.items.length + ' album'}</button>
+              <button class="danger" style="padding:5px 10px; font-size:12px;" onclick="deleteOriginGroupByKey('${safeKeyJs}')">🗑️ Xóa cả nhóm (${g.items.length})</button>
             </div>
+            ${itemsHtml}
           </div>
         `;
-      }).join('');
+      }
+
+      if (standalone.length > 0) {
+        html += standalone.map(src => renderSingleSourceCard(src, dupUrls, false)).join('');
+      }
+      list.innerHTML = html;
     }
 
     function renderSettingsForm() {

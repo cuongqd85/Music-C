@@ -78,7 +78,8 @@ data class CopyToPersonalDriveOutcome(
   val failedTracksCount: Int,
   val firstErrorMessage: String? = null,
   val deletedOldSource: Boolean = true,
-  val removedOldTrackIds: Set<String> = emptySet()
+  val removedOldTrackIds: Set<String> = emptySet(),
+  val remainingOldSourceIds: List<String> = emptyList()
 )
 
 data class SourceOriginGroup(
@@ -1534,7 +1535,126 @@ class LibraryRepository(
         failedTracksCount = copyRes.failedCount,
         firstErrorMessage = copyRes.firstErrorMessage,
         deletedOldSource = deleteOldSourceAfterCopy,
-        removedOldTrackIds = removedOldIds
+        removedOldTrackIds = removedOldIds,
+        remainingOldSourceIds = if (deleteOldSourceAfterCopy) emptyList() else listOf(source.id)
+      )
+    }
+  }
+
+  /**
+   * Server-side copies an ENTIRE [SourceOriginGroup] (all child Google Drive albums extracted from
+   * one parent link) into the user's chosen destination on personal Google Drive.
+   */
+  suspend fun copyGoogleDriveOriginGroupToPersonalDrive(
+    group: SourceOriginGroup,
+    googleDriveProvider: GoogleDriveProvider,
+    targetGroupName: String = group.originLabel.substringAfterLast('/').trim().ifBlank { group.originLabel },
+    destinationParentFolderId: String? = null,
+    destinationParentPath: String? = null,
+    deleteOldSourcesAfterCopy: Boolean = true,
+    onProgress: suspend (GoogleDriveProvider.DriveCopyProgress) -> Unit = {}
+  ): Result<CopyToPersonalDriveOutcome> = withContext(Dispatchers.IO) {
+    runCatching {
+      val driveSources = group.sources.filter { SourceOriginGrouper.isGoogleDriveCopyCandidate(it) }
+      if (driveSources.isEmpty()) {
+        throw IllegalStateException("Nhóm \"${group.originLabel}\" không có nguồn Google Drive chia sẻ nào để sao chép.")
+      }
+
+      val sourceTrackPairs = driveSources.mapNotNull { src ->
+        val tracks = database.trackDao().getBySourceId(src.id).filter { it.deletedAtEpochMs == null }
+        val files = tracks.mapNotNull { track ->
+          val raw = track.remoteFileId.trim()
+          val fileId = GoogleDriveStreamHelper.extractPublicDriveFileId(raw)
+            ?: if (track.provider == CloudProviderType.GOOGLE_DRIVE.dbValue && !raw.startsWith("http", ignoreCase = true)) raw else null
+          if (fileId.isNullOrBlank()) return@mapNotNull null
+          val ext = track.mimeType?.substringAfter('/')?.lowercase()?.let { sub ->
+            when {
+              sub.contains("flac") -> "flac"
+              sub.contains("mpeg") || sub.contains("mp3") -> "mp3"
+              sub.contains("wav") -> "wav"
+              sub.contains("mp4") || sub.contains("aac") || sub.contains("m4a") -> "m4a"
+              sub.contains("ogg") -> "ogg"
+              sub.contains("opus") -> "opus"
+              else -> null
+            }
+          }
+          val baseTitle = track.title.ifBlank { "Track" }
+          val fileName = if (ext != null && !baseTitle.endsWith(".$ext", ignoreCase = true)) "$baseTitle.$ext" else baseTitle
+          fileId to fileName
+        }
+        if (files.isEmpty()) null else (src to files)
+      }
+
+      val grandTotal = sourceTrackPairs.sumOf { it.second.size }
+      if (grandTotal == 0) {
+        throw IllegalStateException("Nhóm \"${group.originLabel}\" không có bài hát Google Drive nào để sao chép.")
+      }
+
+      var globalProcessed = 0
+      var globalSucceeded = 0
+      var globalFailed = 0
+      var firstError: String? = null
+      val copiedOldSourceIds = mutableListOf<String>()
+      var lastDestPath = destinationParentPath ?: "Google Drive / Music-C Personal"
+
+      for ((src, files) in sourceTrackPairs) {
+        val baseProcessed = globalProcessed
+        val baseSucceeded = globalSucceeded
+        val baseFailed = globalFailed
+
+        val res = copyGoogleDriveSourceToPersonalDrive(
+          source = src,
+          googleDriveProvider = googleDriveProvider,
+          targetAlbumName = src.displayName,
+          destinationParentFolderId = destinationParentFolderId,
+          destinationParentPath = destinationParentPath,
+          deleteOldSourceAfterCopy = false,
+          onProgress = { sub ->
+            onProgress(
+              GoogleDriveProvider.DriveCopyProgress(
+                processed = baseProcessed + sub.processed,
+                total = grandTotal,
+                succeeded = baseSucceeded + sub.succeeded,
+                failed = baseFailed + sub.failed,
+                currentFileName = "[${src.displayName}] ${sub.currentFileName}"
+              )
+            )
+          }
+        )
+        res.onSuccess { out ->
+          globalProcessed += files.size
+          globalSucceeded += out.copiedTracksCount
+          globalFailed += out.failedTracksCount
+          if (firstError == null && out.firstErrorMessage != null) firstError = out.firstErrorMessage
+          lastDestPath = out.destinationFolderPath.substringBeforeLast('/').trim()
+          copiedOldSourceIds += src.id
+        }.onFailure { err ->
+          globalProcessed += files.size
+          globalFailed += files.size
+          if (firstError == null) firstError = err.localizedMessage ?: err.message
+        }
+      }
+
+      if (globalSucceeded == 0) {
+        throw IllegalStateException(firstError ?: "Không thể sao chép bài hát nào trong nhóm \"${group.originLabel}\".")
+      }
+
+      val removedOldIds = if (deleteOldSourcesAfterCopy) {
+        deleteSourcesBatch(copiedOldSourceIds)
+      } else {
+        emptySet()
+      }
+
+      CopyToPersonalDriveOutcome(
+        newFolderName = targetGroupName,
+        destinationFolderPath = lastDestPath,
+        totalTracksCount = grandTotal,
+        copiedTracksCount = globalSucceeded,
+        failedTracksCount = globalFailed,
+        firstErrorMessage = firstError,
+        deletedOldSource = deleteOldSourcesAfterCopy,
+        removedOldTrackIds = removedOldIds,
+        remainingOldSourceIds = if (deleteOldSourcesAfterCopy) emptyList() else copiedOldSourceIds
       )
     }
   }
