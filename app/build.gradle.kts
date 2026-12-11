@@ -40,8 +40,8 @@ android {
     applicationId = "com.cloudpulse.music"
     minSdk = 26
     targetSdk = 36
-    versionCode = 38
-    versionName = "2.0.1"
+    versionCode = 39
+    versionName = "2.0.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     manifestPlaceholders["googleOAuthRedirectScheme"] = googleOAuthRedirectScheme
@@ -75,6 +75,11 @@ android {
     release {
       isMinifyEnabled = true
       isShrinkResources = true
+      // Keep only ARM ABIs for real Android phones & TVs (drops x86/x86_64 FFmpeg libs to cut APK size ~50%),
+      // while Debug builds retain all ABIs so PC x86_64 emulators continue to work.
+      ndk {
+        abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+      }
       // Signed with the local release keystore when configured in local.properties;
       // otherwise falls back to the debug key so the APK still installs over existing builds.
       signingConfig = if (hasReleaseKeystore) {

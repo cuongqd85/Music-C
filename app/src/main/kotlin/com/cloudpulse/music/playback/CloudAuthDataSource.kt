@@ -130,17 +130,46 @@ class CloudAuthDataSource(
         }
       }
       if (usedOAuth && httpErr.responseCode in setOf(401, 403, 404)) {
-        // Fallback: retry public link directly when OAuth account cannot access or hit API quota on this shared file
+        val apiDetailMsg = GoogleDriveStreamHelper.parseDriveApiErrorMessage(httpErr.responseCode, httpErr.responseBody)
+        val isQuotaError = GoogleDriveStreamHelper.isDownloadQuotaExceeded(httpErr.responseCode, httpErr.responseBody)
+
+        // Opt-in Level 2: if quota exceeded & user enabled Drive Quota Bypass, create a temp copy and stream it
+        if (isQuotaError && googleDriveProvider.isQuotaBypassEnabled()) {
+          val bypassReq = runBlocking {
+            googleDriveProvider.resolveQuotaBypassStreamRequest(GoogleDriveConfig.AUTO_ACCOUNT_ID, fileId)
+          }.getOrElse { err ->
+            throw IOException(err.message ?: apiDetailMsg ?: "Không thể vượt giới hạn lượt tải Google Drive.", err)
+          }
+          publicDriveStreamCache[fileId] = CachedStreamRequest(bypassReq, System.currentTimeMillis())
+          val len = httpDataSource.open(buildAuthorizedDataSpec(dataSpec, bypassReq.url, bypassReq.headers))
+          ensureNotHtmlResponse(fileId)
+          return len
+        }
+
+        // Fallback: retry public link directly when OAuth account cannot access this shared file
         val publicFallback = runBlocking {
           googleDriveProvider.resolvePublicDriveStream(fileId, originalUrl, preferOAuth = false)
         }.getOrElse { err ->
-          throw IOException(err.message ?: "Không thể phát file Google Drive công khai.", err)
+          throw IOException(apiDetailMsg ?: err.message ?: "Không thể phát file Google Drive công khai.", err)
         }
         publicDriveStreamCache[fileId] = CachedStreamRequest(publicFallback, System.currentTimeMillis())
-        val len = httpDataSource.open(buildAuthorizedDataSpec(dataSpec, publicFallback.url, publicFallback.headers))
-        ensureNotHtmlResponse(fileId)
-        len
+        return try {
+          val len = httpDataSource.open(buildAuthorizedDataSpec(dataSpec, publicFallback.url, publicFallback.headers))
+          ensureNotHtmlResponse(fileId)
+          len
+        } catch (fallbackErr: HttpDataSource.InvalidResponseCodeException) {
+          publicDriveStreamCache.remove(fileId)
+          val fallbackDetail = GoogleDriveStreamHelper.parseDriveApiErrorMessage(
+            fallbackErr.responseCode,
+            fallbackErr.responseBody
+          )
+          throw IOException(apiDetailMsg ?: fallbackDetail ?: fallbackErr.message, fallbackErr)
+        }
       } else {
+        val detail = GoogleDriveStreamHelper.parseDriveApiErrorMessage(httpErr.responseCode, httpErr.responseBody)
+        if (detail != null) {
+          throw IOException(detail, httpErr)
+        }
         throw httpErr
       }
     }
@@ -210,14 +239,36 @@ class CloudAuthDataSource(
       }
 
       if (httpErr.responseCode in setOf(403, 404)) {
+        val apiDetailMsg = GoogleDriveStreamHelper.parseDriveApiErrorMessage(httpErr.responseCode, httpErr.responseBody)
+        val isQuotaError = GoogleDriveStreamHelper.isDownloadQuotaExceeded(httpErr.responseCode, httpErr.responseBody)
+
+        // Opt-in Level 2: if quota exceeded & user enabled Drive Quota Bypass, create a temp copy and stream it
+        if (isQuotaError && googleDriveProvider.isQuotaBypassEnabled()) {
+          val bypassReq = runBlocking {
+            googleDriveProvider.resolveQuotaBypassStreamRequest(accountId, fileId)
+          }.getOrElse { err ->
+            throw IOException(err.message ?: apiDetailMsg ?: "Không thể vượt giới hạn lượt tải Google Drive.", err)
+          }
+          return httpDataSource.open(buildAuthorizedDataSpec(dataSpec, bypassReq.url, bypassReq.headers))
+        }
+
         // Shared Drive/public file returned 403/404 via API v3 -> fall back to public direct stream
         return runCatching {
           openPublicGoogleDrive(dataSpec, fileId, publicUrl, preferOAuth = false)
-        }.getOrElse {
+        }.getOrElse { fallbackErr ->
+          val bestMsg = apiDetailMsg
+            ?: fallbackErr.message?.takeIf { msg -> msg.any { it.code > 127 } }
+          if (bestMsg != null) {
+            throw IOException(bestMsg, fallbackErr)
+          }
           throw httpErr
         }
       }
 
+      val detail = GoogleDriveStreamHelper.parseDriveApiErrorMessage(httpErr.responseCode, httpErr.responseBody)
+      if (detail != null) {
+        throw IOException(detail, httpErr)
+      }
       throw httpErr
     }
   }

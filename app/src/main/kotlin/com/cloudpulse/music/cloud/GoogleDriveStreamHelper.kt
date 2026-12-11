@@ -141,6 +141,43 @@ object GoogleDriveStreamHelper {
   }
 
   /**
+   * Checks whether a Google Drive HTTP 403 error body indicates `downloadQuotaExceeded`.
+   */
+  fun isDownloadQuotaExceeded(responseCode: Int, responseBody: ByteArray?): Boolean {
+    if (responseCode != 403 && responseCode != 429) return false
+    val body = responseBody?.toString(StandardCharsets.UTF_8)?.lowercase().orEmpty()
+    return body.contains("downloadquotaexceeded") ||
+      body.contains("download quota for this file has been exceeded") ||
+      body.contains("too many users have viewed or downloaded")
+  }
+
+  /**
+   * Parses Google Drive API v3 JSON error responses into accurate, actionable Vietnamese messages
+   * so users distinguish `downloadQuotaExceeded` vs `cannotDownloadFile` vs real auth/401 errors.
+   */
+  fun parseDriveApiErrorMessage(responseCode: Int, responseBody: ByteArray?): String? {
+    val body = responseBody?.toString(StandardCharsets.UTF_8)?.lowercase().orEmpty()
+    return when {
+      isDownloadQuotaExceeded(responseCode, responseBody) -> {
+        "File Google Drive tạm vượt giới hạn lượt tải 24h (downloadQuotaExceeded). Gợi ý: Tạo bản sao về Drive cá nhân, tải Offline, hoặc bật \"Vượt giới hạn lượt tải Drive\" trong Cài đặt."
+      }
+      body.contains("cannotdownloadfile") || body.contains("only the owner can download") -> {
+        "Chủ thư mục Google Drive đã tắt quyền tải xuống cho file này (chỉ cho xem/nghe preview trên Google Drive)."
+      }
+      body.contains("ratelimitexceeded") || body.contains("userratelimitexceeded") || responseCode == 429 -> {
+        "Google Drive tạm giới hạn tần suất truy cập (HTTP $responseCode). Vui lòng thử lại sau ít phút."
+      }
+      responseCode == 401 || body.contains("autherror") || body.contains("invalid credentials") -> {
+        "Phiên đăng nhập Google Drive đã hết hạn (HTTP 401). Hãy vào tab Nguồn Cloud để kết nối lại Google Drive."
+      }
+      body.contains("insufficientpermissions") || body.contains("accessnotconfigured") -> {
+        "Tài khoản Google Drive chưa đủ quyền truy cập file này (HTTP 403). Hãy kiểm tra quyền chia sẻ hoặc đăng nhập đúng Gmail trong Nguồn Cloud."
+      }
+      else -> null
+    }
+  }
+
+  /**
    * Translates raw Media3 / ExoPlayer technical error strings into concise, actionable Vietnamese messages.
    */
   fun translatePlaybackError(rawMessage: String?, errorCodeName: String? = null): String {

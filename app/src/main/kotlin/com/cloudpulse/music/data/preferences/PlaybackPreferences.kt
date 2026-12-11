@@ -85,6 +85,10 @@ class PlaybackPreferences(private val appContext: Context) {
     prefs[KEY_AUTO_AI_LYRICS_TV] ?: true
   }
 
+  val driveQuotaBypassEnabledFlow: Flow<Boolean> = appContext.playbackDataStore.data.map { prefs ->
+    prefs[KEY_DRIVE_QUOTA_BYPASS] ?: false
+  }
+
   val settingsUpdatedAtFlow: Flow<Long> = appContext.playbackDataStore.data.map { prefs ->
     prefs[KEY_SETTINGS_UPDATED_AT] ?: 0L
   }
@@ -179,6 +183,12 @@ class PlaybackPreferences(private val appContext: Context) {
     }
   }
 
+  suspend fun saveDriveQuotaBypassEnabled(enabled: Boolean) {
+    appContext.playbackDataStore.edit { prefs ->
+      prefs[KEY_DRIVE_QUOTA_BYPASS] = enabled
+    }
+  }
+
   suspend fun markSecretsUpdated(epochMs: Long = System.currentTimeMillis()) {
     appContext.playbackDataStore.edit { prefs ->
       prefs[KEY_SECRETS_UPDATED_AT] = epochMs
@@ -227,6 +237,7 @@ class PlaybackPreferences(private val appContext: Context) {
     private val KEY_SYNC_TRACKS_METADATA = booleanPreferencesKey("sync_tracks_metadata")
     private val KEY_SYNC_LYRICS = booleanPreferencesKey("sync_lyrics_enabled")
     private val KEY_AUTO_AI_LYRICS_TV = booleanPreferencesKey("auto_ai_lyrics_tv_enabled")
+    private val KEY_DRIVE_QUOTA_BYPASS = booleanPreferencesKey("drive_quota_bypass_enabled")
     private val KEY_SETTINGS_UPDATED_AT = longPreferencesKey("settings_updated_at_ms")
     private val KEY_SECRETS_UPDATED_AT = longPreferencesKey("secrets_updated_at_ms")
     private val KEY_SKIP_SILENCE = booleanPreferencesKey("audio_pro_skip_silence")

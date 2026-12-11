@@ -33,8 +33,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -51,6 +53,7 @@ object GoogleDriveConfig {
   const val DRIVE_FILES_ENDPOINT = "https://www.googleapis.com/drive/v3/files"
   const val DRIVE_ABOUT_ENDPOINT = "https://www.googleapis.com/drive/v3/about"
   const val DRIVE_SCOPE_READONLY = "https://www.googleapis.com/auth/drive.readonly"
+  const val DRIVE_SCOPE_FULL = "https://www.googleapis.com/auth/drive"
   const val OAUTH_PROMPT = "select_account consent"
   const val FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
   const val GDRIVE_URI_SCHEME = "gdrive"
@@ -194,8 +197,9 @@ class GoogleDriveProvider(
       if (!isPlayServicesAvailable()) {
         throw IllegalStateException("Thiết bị không có Google Play Services.")
       }
+      val reqScope = activeDriveScope()
       val reqBuilder = AuthorizationRequest.Builder()
-        .setRequestedScopes(listOf(Scope(GoogleDriveConfig.DRIVE_SCOPE_READONLY)))
+        .setRequestedScopes(listOf(Scope(reqScope)))
       accountEmail?.trim()?.takeIf { it.isNotBlank() }?.let { email ->
         reqBuilder.setAccount(Account(email, "com.google"))
       }
@@ -211,7 +215,7 @@ class GoogleDriveProvider(
           refreshToken = null,
           expiresInSec = GMS_TOKEN_LIFETIME_SEC,
           tokenType = TOKEN_TYPE_GMS_NATIVE,
-          scope = GoogleDriveConfig.DRIVE_SCOPE_READONLY
+          scope = reqScope
         )
         NativeDriveAuthOutcome.Authorized(account)
       }
@@ -233,7 +237,7 @@ class GoogleDriveProvider(
         refreshToken = null,
         expiresInSec = GMS_TOKEN_LIFETIME_SEC,
         tokenType = TOKEN_TYPE_GMS_NATIVE,
-        scope = GoogleDriveConfig.DRIVE_SCOPE_READONLY
+        scope = activeDriveScope()
       )
     }.recoverCatching { err ->
       throw mapGoogleAuthException(err)
@@ -280,7 +284,7 @@ class GoogleDriveProvider(
       .addQueryParameter("client_id", clientId)
       .addQueryParameter("redirect_uri", callbackUri)
       .addQueryParameter("response_type", "code")
-      .addQueryParameter("scope", GoogleDriveConfig.DRIVE_SCOPE_READONLY)
+      .addQueryParameter("scope", activeDriveScope())
       .addQueryParameter("code_challenge", challenge)
       .addQueryParameter("code_challenge_method", "S256")
       .addQueryParameter("state", state)
@@ -823,6 +827,103 @@ class GoogleDriveProvider(
     }
   }
 
+  private val driveFlagPrefs by lazy {
+    appContext.getSharedPreferences("cloudpulse_drive_flags", Context.MODE_PRIVATE)
+  }
+
+  private val tempCopyLock = Any()
+  private val tempCopyIds = LinkedHashMap<String, String>()
+
+  fun isQuotaBypassEnabled(): Boolean =
+    driveFlagPrefs.getBoolean("drive_quota_bypass_enabled", false)
+
+  fun setQuotaBypassEnabled(enabled: Boolean) {
+    driveFlagPrefs.edit().putBoolean("drive_quota_bypass_enabled", enabled).apply()
+  }
+
+  fun activeDriveScope(): String =
+    if (isQuotaBypassEnabled()) GoogleDriveConfig.DRIVE_SCOPE_FULL
+    else GoogleDriveConfig.DRIVE_SCOPE_READONLY
+
+  fun hasWriteScopeForQuotaBypass(accountId: String): Boolean {
+    val tokens = tokenStore.getTokens(accountId) ?: return false
+    val scopeStr = tokens.scope.orEmpty()
+    return scopeStr.split(Regex("\\s+")).any { it == GoogleDriveConfig.DRIVE_SCOPE_FULL }
+  }
+
+  /**
+   * Opt-in Level 2 workaround for `downloadQuotaExceeded`:
+   * Creates a temporary copy of [remoteFileId] in the user's own Google Drive to obtain a fresh
+   * quota-free file ID, keeps at most 2 temp copies (auto-deleting older ones), and returns a
+   * direct Drive API v3 stream request for the copy.
+   */
+  suspend fun resolveQuotaBypassStreamRequest(
+    accountId: String,
+    remoteFileId: String
+  ): Result<CloudStreamRequest> = withContext(Dispatchers.IO) {
+    runCatching {
+      val effectiveAccountId = resolveEffectiveAccountId(accountId)
+        ?: throw IllegalStateException(
+          "Cần kết nối Google Drive trong tab Nguồn Cloud để dùng tính năng vượt giới hạn lượt tải."
+        )
+      if (!hasWriteScopeForQuotaBypass(effectiveAccountId)) {
+        throw IllegalStateException(
+          "Tính năng vượt giới hạn lượt tải cần quyền ghi Google Drive — hãy vào tab Nguồn Cloud, ngắt kết nối và Đăng nhập lại Google Drive."
+        )
+      }
+      val accessToken = getValidAccessToken(effectiveAccountId)
+      val existingCopyId = synchronized(tempCopyLock) { tempCopyIds[remoteFileId] }
+      val copyId = existingCopyId ?: run {
+        val copyBody = """{"name":"music_c_temp_${remoteFileId.take(16)}"}"""
+          .toRequestBody("application/json; charset=utf-8".toMediaType())
+        val copyReq = Request.Builder()
+          .url("${GoogleDriveConfig.DRIVE_FILES_ENDPOINT}/$remoteFileId/copy?supportsAllDrives=true&fields=id")
+          .header("Authorization", "Bearer $accessToken")
+          .post(copyBody)
+          .build()
+
+        val createdId = okHttpClient.newCall(copyReq).execute().use { resp ->
+          val respText = resp.body?.string().orEmpty()
+          if (!resp.isSuccessful) {
+            val detail = GoogleDriveStreamHelper.parseDriveApiErrorMessage(resp.code, respText.toByteArray())
+            throw IOException(
+              detail ?: "Không thể tạo bản sao tạm vượt lượt tải (HTTP ${resp.code}). Hãy kiểm tra dung lượng Drive hoặc đăng nhập lại Google Drive."
+            )
+          }
+          Regex(""""id"\s*:\s*"([^"]+)"""").find(respText)?.groupValues?.getOrNull(1)
+            ?: throw IOException("Google Drive không trả về mã file bản sao tạm.")
+        }
+
+        val evictedIds = synchronized(tempCopyLock) {
+          tempCopyIds[remoteFileId] = createdId
+          val toEvict = mutableListOf<String>()
+          while (tempCopyIds.size > 2) {
+            val oldestKey = tempCopyIds.entries.first().key
+            tempCopyIds.remove(oldestKey)?.let { toEvict += it }
+          }
+          toEvict
+        }
+        evictedIds.forEach { oldId ->
+          runCatching {
+            val delReq = Request.Builder()
+              .url("${GoogleDriveConfig.DRIVE_FILES_ENDPOINT}/$oldId")
+              .header("Authorization", "Bearer $accessToken")
+              .delete()
+              .build()
+            okHttpClient.newCall(delReq).execute().close()
+          }
+        }
+        createdId
+      }
+
+      val url = "${GoogleDriveConfig.DRIVE_FILES_ENDPOINT}/$copyId?alt=media&supportsAllDrives=true&acknowledgeAbuse=true"
+      CloudStreamRequest(
+        url = url,
+        headers = mapOf("Authorization" to "Bearer $accessToken")
+      )
+    }
+  }
+
   override suspend fun refreshAccessToken(accountId: String): Result<String> {
     val effectiveId = resolveEffectiveAccountId(accountId) ?: accountId
     return refreshAccessTokenInternal(effectiveId, staleAccessToken = null)
@@ -966,8 +1067,9 @@ class GoogleDriveProvider(
             throw IllegalStateException("Phiên Google Drive đã hết hạn. Vui lòng đăng nhập lại tài khoản.")
           }
           val storedEmail = libraryRepository.getCloudAccountById(accountId)?.accountEmail
+          val storedScope = current.scope?.takeIf { it.isNotBlank() } ?: activeDriveScope()
           val reqBuilder = AuthorizationRequest.Builder()
-            .setRequestedScopes(listOf(Scope(GoogleDriveConfig.DRIVE_SCOPE_READONLY)))
+            .setRequestedScopes(listOf(Scope(storedScope)))
           if (!storedEmail.isNullOrBlank()) {
             reqBuilder.setAccount(Account(storedEmail, "com.google"))
           }

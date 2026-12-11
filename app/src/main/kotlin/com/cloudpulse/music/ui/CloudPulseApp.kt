@@ -86,6 +86,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -326,6 +327,10 @@ fun CloudPulseApp(appContainer: AppContainer) {
   val eqState by audioEqController.state.collectAsStateWithLifecycle()
   val cloudSyncState by cloudSyncManager.state.collectAsStateWithLifecycle()
   val themeMode by playbackPreferences.themeModeFlow.collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
+  val driveQuotaBypassEnabled by playbackPreferences.driveQuotaBypassEnabledFlow.collectAsStateWithLifecycle(initialValue = false)
+  LaunchedEffect(driveQuotaBypassEnabled) {
+    googleDriveProvider.setQuotaBypassEnabled(driveQuotaBypassEnabled)
+  }
   val dynamicColor by playbackPreferences.dynamicColorFlow.collectAsStateWithLifecycle(initialValue = true)
   val audioProSettings by playbackPreferences.audioProSettingsFlow.collectAsStateWithLifecycle(initialValue = AudioProSettings())
   val updateState by appUpdateManager.state.collectAsStateWithLifecycle()
@@ -950,6 +955,20 @@ fun CloudPulseApp(appContainer: AppContainer) {
           themeMode = themeMode,
           dynamicColor = dynamicColor,
           audioProSettings = audioProSettings,
+          driveQuotaBypassEnabled = driveQuotaBypassEnabled,
+          onToggleDriveQuotaBypass = { enabled ->
+            scope.launch {
+              googleDriveProvider.setQuotaBypassEnabled(enabled)
+              playbackPreferences.saveDriveQuotaBypassEnabled(enabled)
+              snackbarHostState.showSnackbar(
+                if (enabled) {
+                  "Đã bật Vượt giới hạn lượt tải Drive — hãy vào Nguồn Cloud ngắt kết nối và Đăng nhập lại Google Drive để cấp quyền ghi."
+                } else {
+                  "Đã tắt Vượt giới hạn lượt tải Google Drive (quay về chế độ chỉ đọc)."
+                }
+              )
+            }
+          },
           isBackupBusy = isBackupBusy,
           aiKeyConfigured = aiKeyConfigured,
           aiMaskedKey = aiMaskedKey,
@@ -3152,6 +3171,8 @@ private fun SettingsTab(
   themeMode: ThemeMode,
   dynamicColor: Boolean,
   audioProSettings: AudioProSettings,
+  driveQuotaBypassEnabled: Boolean,
+  onToggleDriveQuotaBypass: (Boolean) -> Unit,
   isBackupBusy: Boolean,
   aiKeyConfigured: Boolean,
   aiMaskedKey: String?,
@@ -3578,6 +3599,50 @@ private fun SettingsTab(
         onToggleSkipSilence = onToggleSkipSilence,
         onSelectCrossfadeSeconds = onSelectCrossfadeSeconds
       )
+    }
+
+    // Opt-in Level 2 Google Drive Quota Bypass (Copy-to-Temp)
+    item {
+      Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+          containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+        )
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+              Text(
+                text = "Vượt giới hạn lượt tải Google Drive",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+              )
+              Text(
+                text = "Tùy chọn nâng cao khi gặp lỗi downloadQuotaExceeded (24h)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
+            }
+            Switch(
+              checked = driveQuotaBypassEnabled,
+              onCheckedChange = onToggleDriveQuotaBypass
+            )
+          }
+          Text(
+            text = "• Cách hoạt động: Khi bài nhạc Google Drive công khai chạm giới hạn lượt tải 24h, app sẽ tự tạo 1 bản sao tạm trên Drive cá nhân của bạn để phát ngay và tự động xóa bản sao tạm cũ (giữ tối đa 2 file tạm).\n" +
+              "• Lưu ý / Cảnh báo: Tính năng yêu cầu quyền ghi Google Drive (scope drive) và dùng dung lượng trống tạm thời trên Drive của bạn. Sau khi bật, hãy vào tab Nguồn Cloud → ngắt kết nối và Đăng nhập lại Google Drive để cấp quyền mới.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        }
+      }
     }
 
     // Offline JSON Backup & Restore via SAF card (Phase 6)
