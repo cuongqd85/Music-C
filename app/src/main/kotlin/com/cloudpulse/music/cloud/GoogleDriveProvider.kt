@@ -728,60 +728,80 @@ class GoogleDriveProvider(
         }
       }
 
-      val probeReq = Request.Builder()
-        .url(originalUrl)
-        .header("User-Agent", PUBLIC_STREAM_USER_AGENT)
-        .header("Range", "bytes=0-63")
-        .get()
-        .build()
+      val candidates = linkedSetOf(
+        "https://drive.usercontent.google.com/download?id=$fileId&export=download&confirm=t",
+        originalUrl,
+        "https://drive.google.com/uc?export=download&confirm=t&id=$fileId"
+      ).filter { it.isNotBlank() }
 
-      okHttpClient.newCall(probeReq).execute().use { resp ->
-        val contentType = resp.header("Content-Type")
-        val cookies = resp.headers("Set-Cookie")
-          .mapNotNull { it.substringBefore(';').trim().takeIf(String::isNotBlank) }
-        val cookieHeader = cookies.takeIf { it.isNotEmpty() }?.joinToString("; ")
-        val baseHeaders = buildMap {
-          put("User-Agent", PUBLIC_STREAM_USER_AGENT)
-          if (!cookieHeader.isNullOrBlank()) put("Cookie", cookieHeader)
-        }
+      var lastError: IOException? = null
+      for (candidateUrl in candidates) {
+        val probeReq = Request.Builder()
+          .url(candidateUrl)
+          .header("User-Agent", PUBLIC_STREAM_USER_AGENT)
+          .header("Range", "bytes=0-63")
+          .get()
+          .build()
 
-        if (resp.code == 401 || resp.code == 403) {
-          throw IOException(
-            "File Google Drive này yêu cầu quyền truy cập riêng tư (HTTP ${resp.code}). Hãy Kết nối Google Drive trong Cài đặt."
-          )
-        }
-        if (resp.code == 404) {
-          throw IOException("File nhạc không còn tồn tại trên Google Drive (HTTP 404).")
-        }
-        if (resp.code == 429) {
-          throw IOException("Google Drive tạm giới hạn lượt tải (HTTP 429). Hãy Kết nối Google Drive trong Cài đặt hoặc thử lại sau.")
-        }
+        val result = runCatching {
+          okHttpClient.newCall(probeReq).execute().use { resp ->
+            val contentType = resp.header("Content-Type")
+            val allCookies = generateSequence(resp) { it.priorResponse }
+              .flatMap { it.headers("Set-Cookie").asSequence() }
+              .mapNotNull { it.substringBefore(';').trim().takeIf(String::isNotBlank) }
+              .distinct()
+              .toList()
+            val cookieHeader = allCookies.takeIf { it.isNotEmpty() }?.joinToString("; ")
+            val baseHeaders = buildMap {
+              put("User-Agent", PUBLIC_STREAM_USER_AGENT)
+              if (!cookieHeader.isNullOrBlank()) put("Cookie", cookieHeader)
+            }
 
-        if (resp.isSuccessful && !GoogleDriveStreamHelper.isHtmlContentType(contentType)) {
-          return@runCatching CloudStreamRequest(
-            url = resp.request.url.toString(),
-            headers = baseHeaders
-          )
-        }
+            if (resp.code == 401 || resp.code == 403) {
+              throw IOException(
+                "File Google Drive này yêu cầu quyền truy cập riêng tư (HTTP ${resp.code}). Hãy Kết nối Google Drive trong Cài đặt."
+              )
+            }
+            if (resp.code == 404) {
+              throw IOException("File nhạc không còn tồn tại trên Google Drive (HTTP 404).")
+            }
+            if (resp.code == 429) {
+              throw IOException("Google Drive tạm giới hạn lượt tải (HTTP 429). Hãy Kết nối Google Drive trong Cài đặt hoặc thử lại sau.")
+            }
 
-        // Google Drive returned an HTML confirmation or error page -> inspect & extract real URL
-        val htmlBytes = resp.body?.source()?.let { source ->
-          source.request(128L * 1024L)
-          source.buffer.clone().readUtf8(minOf(source.buffer.size, 128L * 1024L))
-        }.orEmpty()
+            if (resp.isSuccessful && !GoogleDriveStreamHelper.isHtmlContentType(contentType)) {
+              return@use CloudStreamRequest(
+                url = resp.request.url.toString(),
+                headers = baseHeaders
+              )
+            }
 
-        when (val inspection = GoogleDriveStreamHelper.inspectHtmlResponse(fileId, htmlBytes)) {
-          is DriveHtmlInspection.ConfirmationUrl -> {
-            CloudStreamRequest(
-              url = inspection.url,
-              headers = baseHeaders
-            )
+            // Google Drive returned an HTML confirmation or error page -> inspect & extract real URL
+            val htmlBytes = resp.body?.source()?.let { source ->
+              source.request(128L * 1024L)
+              source.buffer.clone().readUtf8(minOf(source.buffer.size, 128L * 1024L))
+            }.orEmpty()
+
+            when (val inspection = GoogleDriveStreamHelper.inspectHtmlResponse(fileId, htmlBytes)) {
+              is DriveHtmlInspection.ConfirmationUrl -> {
+                CloudStreamRequest(
+                  url = inspection.url,
+                  headers = baseHeaders
+                )
+              }
+              is DriveHtmlInspection.ErrorMessage -> {
+                throw IOException(inspection.message)
+              }
+            }
           }
-          is DriveHtmlInspection.ErrorMessage -> {
-            throw IOException(inspection.message)
-          }
         }
+        if (result.isSuccess) {
+          return@runCatching result.getOrThrow()
+        }
+        lastError = (result.exceptionOrNull() as? IOException)
+          ?: IOException(result.exceptionOrNull()?.message ?: "Không thể phát file Google Drive này.", result.exceptionOrNull())
       }
+      throw lastError ?: IOException("Không thể phát file Google Drive này.")
     }
   }
 
@@ -795,7 +815,7 @@ class GoogleDriveProvider(
           "Bài nhạc Google Drive riêng tư này cần đăng nhập lại tài khoản Google Drive (tab Nguồn Cloud -> Đăng nhập Google Drive)."
         )
       val accessToken = getValidAccessToken(effectiveAccountId)
-      val url = "${GoogleDriveConfig.DRIVE_FILES_ENDPOINT}/$remoteFileId?alt=media"
+      val url = "${GoogleDriveConfig.DRIVE_FILES_ENDPOINT}/$remoteFileId?alt=media&supportsAllDrives=true&acknowledgeAbuse=true"
       CloudStreamRequest(
         url = url,
         headers = mapOf("Authorization" to "Bearer $accessToken")

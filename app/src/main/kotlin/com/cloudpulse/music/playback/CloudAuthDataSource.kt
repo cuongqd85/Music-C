@@ -83,12 +83,17 @@ class CloudAuthDataSource(
   private fun openPublicGoogleDrive(
     dataSpec: DataSpec,
     fileId: String,
-    originalUrl: String
+    originalUrl: String,
+    preferOAuth: Boolean = true
   ): Long {
     val now = System.currentTimeMillis()
-    val cached = publicDriveStreamCache[fileId]?.takeIf { now - it.cachedAtMs < PUBLIC_CACHE_TTL_MS }
+    val cached = if (preferOAuth) {
+      publicDriveStreamCache[fileId]?.takeIf { now - it.cachedAtMs < PUBLIC_CACHE_TTL_MS }
+    } else {
+      null
+    }
     val resolved = cached?.request ?: runBlocking {
-      googleDriveProvider.resolvePublicDriveStream(fileId, originalUrl, preferOAuth = true)
+      googleDriveProvider.resolvePublicDriveStream(fileId, originalUrl, preferOAuth = preferOAuth)
     }.getOrElse { err ->
       throw IOException(err.message ?: "Không thể phát file Google Drive này.", err)
     }.also { req ->
@@ -104,8 +109,28 @@ class CloudAuthDataSource(
       publicDriveStreamCache.remove(fileId)
       val usedOAuth = resolved.headers.containsKey("Authorization")
       runCatching { httpDataSource.close() }
+      if (usedOAuth && httpErr.responseCode == 401) {
+        val staleToken = resolved.headers["Authorization"]?.removePrefix("Bearer ")?.trim()
+        val refreshedToken = runBlocking {
+          googleDriveProvider.refreshAccessTokenAfterUnauthorized(GoogleDriveConfig.AUTO_ACCOUNT_ID, staleToken)
+        }.getOrNull()
+        if (!refreshedToken.isNullOrBlank()) {
+          val retryHeaders = LinkedHashMap(resolved.headers).apply {
+            put("Authorization", "Bearer $refreshedToken")
+          }
+          val retryResult = runCatching {
+            val retryReq = CloudStreamRequest(resolved.url, retryHeaders)
+            val len = httpDataSource.open(buildAuthorizedDataSpec(dataSpec, retryReq.url, retryReq.headers))
+            ensureNotHtmlResponse(fileId)
+            publicDriveStreamCache[fileId] = CachedStreamRequest(retryReq, System.currentTimeMillis())
+            len
+          }
+          if (retryResult.isSuccess) return retryResult.getOrThrow()
+          runCatching { httpDataSource.close() }
+        }
+      }
       if (usedOAuth && httpErr.responseCode in setOf(401, 403, 404)) {
-        // Fallback: retry public link directly when OAuth account does not own/access this shared file
+        // Fallback: retry public link directly when OAuth account cannot access or hit API quota on this shared file
         val publicFallback = runBlocking {
           googleDriveProvider.resolvePublicDriveStream(fileId, originalUrl, preferOAuth = false)
         }.getOrElse { err ->
@@ -155,29 +180,45 @@ class CloudAuthDataSource(
     return try {
       httpDataSource.open(initialSpec)
     } catch (httpErr: HttpDataSource.InvalidResponseCodeException) {
-      if (httpErr.responseCode != 401) {
-        throw httpErr
-      }
       runCatching { httpDataSource.close() }
+      val publicUrl = ShareLinkResolver.buildGoogleDriveDirectDownloadUrl(fileId)
 
-      val staleToken = streamRequest.headers["Authorization"]
-        ?.removePrefix("Bearer ")
-        ?.trim()
+      if (httpErr.responseCode == 401) {
+        val staleToken = streamRequest.headers["Authorization"]
+          ?.removePrefix("Bearer ")
+          ?.trim()
 
-      val refreshedToken = runBlocking {
-        googleDriveProvider.refreshAccessTokenAfterUnauthorized(accountId, staleToken)
-      }.getOrElse { refreshErr ->
-        throw IOException(
-          "Phiên Google Drive hết hạn và không thể tự gia hạn: ${refreshErr.message}",
-          refreshErr
-        )
+        val refreshedToken = runBlocking {
+          googleDriveProvider.refreshAccessTokenAfterUnauthorized(accountId, staleToken)
+        }.getOrNull()
+
+        if (!refreshedToken.isNullOrBlank()) {
+          val retryHeaders = LinkedHashMap(streamRequest.headers).apply {
+            put("Authorization", "Bearer $refreshedToken")
+          }
+          val retrySpec = buildAuthorizedDataSpec(dataSpec, streamRequest.url, retryHeaders)
+          val retryRes = runCatching { httpDataSource.open(retrySpec) }
+          if (retryRes.isSuccess) return retryRes.getOrThrow()
+          runCatching { httpDataSource.close() }
+        }
+        // If OAuth refresh failed or still unauthorized, fall back to public Google Drive direct stream
+        return runCatching {
+          openPublicGoogleDrive(dataSpec, fileId, publicUrl, preferOAuth = false)
+        }.getOrElse {
+          throw httpErr
+        }
       }
 
-      val retryHeaders = LinkedHashMap(streamRequest.headers).apply {
-        put("Authorization", "Bearer $refreshedToken")
+      if (httpErr.responseCode in setOf(403, 404)) {
+        // Shared Drive/public file returned 403/404 via API v3 -> fall back to public direct stream
+        return runCatching {
+          openPublicGoogleDrive(dataSpec, fileId, publicUrl, preferOAuth = false)
+        }.getOrElse {
+          throw httpErr
+        }
       }
-      val retrySpec = buildAuthorizedDataSpec(dataSpec, streamRequest.url, retryHeaders)
-      httpDataSource.open(retrySpec)
+
+      throw httpErr
     }
   }
 
