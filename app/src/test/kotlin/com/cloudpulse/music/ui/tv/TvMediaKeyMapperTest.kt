@@ -38,6 +38,14 @@ class TvMediaKeyMapperTest {
       TvMediaAction.REWIND,
       TvMediaKeyMapper.mapKeyEvent(TvMediaKeyMapper.KEYCODE_MEDIA_REWIND, TvMediaKeyMapper.ACTION_DOWN)
     )
+    assertEquals(
+      TvMediaAction.NEXT,
+      TvMediaKeyMapper.mapKeyEvent(TvMediaKeyMapper.KEYCODE_CHANNEL_UP, TvMediaKeyMapper.ACTION_DOWN)
+    )
+    assertEquals(
+      TvMediaAction.PREVIOUS,
+      TvMediaKeyMapper.mapKeyEvent(TvMediaKeyMapper.KEYCODE_CHANNEL_DOWN, TvMediaKeyMapper.ACTION_DOWN)
+    )
   }
 
   @Test

@@ -151,6 +151,6 @@ class TvRemoteCastManager(
   }
 
   companion object {
-    const val TV_POLL_INTERVAL_MS = 2_000L
+    const val TV_POLL_INTERVAL_MS = 4_000L
   }
 }

@@ -471,17 +471,29 @@ interface EqPresetDao {
 
 @Dao
 interface TrackLyricsDao {
-  @Query("SELECT * FROM track_lyrics")
+  @Query("SELECT * FROM track_lyrics WHERE deleted_at IS NULL")
   suspend fun getAll(): List<TrackLyricsEntity>
 
-  @Query("SELECT * FROM track_lyrics WHERE track_id = :trackId LIMIT 1")
+  @Query("SELECT * FROM track_lyrics WHERE track_id = :trackId AND deleted_at IS NULL LIMIT 1")
   fun observeByTrackId(trackId: String): Flow<TrackLyricsEntity?>
 
-  @Query("SELECT * FROM track_lyrics WHERE track_id = :trackId LIMIT 1")
+  @Query("SELECT * FROM track_lyrics WHERE track_id = :trackId AND deleted_at IS NULL LIMIT 1")
   suspend fun getByTrackId(trackId: String): TrackLyricsEntity?
+
+  @Query("SELECT * FROM track_lyrics WHERE track_id = :trackId LIMIT 1")
+  suspend fun getByTrackIdIncludingDeleted(trackId: String): TrackLyricsEntity?
+
+  @Query("SELECT * FROM track_lyrics WHERE sync_state IN ('DIRTY', 'PENDING_DELETE')")
+  suspend fun getPendingSync(): List<TrackLyricsEntity>
+
+  @Query("UPDATE track_lyrics SET sync_state = 'SYNCED' WHERE track_id IN (:trackIds)")
+  suspend fun markSynced(trackIds: List<String>)
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsert(lyrics: TrackLyricsEntity)
+
+  @Query("UPDATE track_lyrics SET deleted_at = :deletedAt, updated_at = :deletedAt, sync_state = 'PENDING_DELETE' WHERE track_id = :trackId")
+  suspend fun softDeleteByTrackId(trackId: String, deletedAt: Long = System.currentTimeMillis())
 
   @Query("DELETE FROM track_lyrics WHERE track_id = :trackId")
   suspend fun deleteByTrackId(trackId: String)

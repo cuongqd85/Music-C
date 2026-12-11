@@ -1,12 +1,18 @@
 package com.cloudpulse.music.sync
 
+import android.app.UiModeManager
 import android.content.Context
+import android.content.res.Configuration
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.cloudpulse.music.audio.AdaptiveAudioProfileResolver
+import com.cloudpulse.music.audio.AudioDecoderMode
 import com.cloudpulse.music.audio.AudioEqDefaults
+import com.cloudpulse.music.audio.AudioOutputMode
+import com.cloudpulse.music.audio.AudioRouteProfile
 import com.cloudpulse.music.cloud.MultiHostCloudProvider
 import com.cloudpulse.music.cloud.SecureTokenStore
 import com.cloudpulse.music.data.local.CloudAccountEntity
@@ -16,6 +22,7 @@ import com.cloudpulse.music.data.local.PlaylistEntity
 import com.cloudpulse.music.data.local.PlaylistTrackEntity
 import com.cloudpulse.music.data.local.SavedSourceEntity
 import com.cloudpulse.music.data.local.TrackEntity
+import com.cloudpulse.music.data.local.TrackLyricsEntity
 import com.cloudpulse.music.data.preferences.PlaybackPreferences
 import com.cloudpulse.music.data.preferences.StoredEqPreferences
 import com.cloudpulse.music.data.remote.SupabaseClientProvider
@@ -67,6 +74,7 @@ data class CloudSyncUiState(
   val lastSyncMessage: String? = null,
   val errorMessage: String? = null,
   val syncTracksMetadata: Boolean = false,
+  val syncLyricsEnabled: Boolean = true,
   val hasSyncPassphrase: Boolean = false,
   val hasRemoteEncryptedVault: Boolean = false,
   val vaultStatusMessage: String? = null
@@ -77,6 +85,7 @@ data class CloudSyncSummary(
   val pulledCount: Int,
   val syncedSettings: Boolean = false,
   val syncedSecretsCount: Int = 0,
+  val syncedLyricsCount: Int = 0,
   val unscannedSourcesCount: Int = 0
 )
 
@@ -203,6 +212,21 @@ private data class RemoteEqPresetDto(
   @SerialName("deleted_at") val deletedAt: String? = null
 )
 
+@Serializable
+private data class RemoteTrackLyricsDto(
+  val id: String,
+  @SerialName("user_id") val userId: String,
+  @SerialName("track_fingerprint") val trackFingerprint: String,
+  @SerialName("track_id") val trackId: String? = null,
+  val provider: String = "",
+  @SerialName("remote_file_id") val remoteFileId: String = "",
+  @SerialName("synced_lrc") val syncedLrc: String? = null,
+  @SerialName("plain_lyrics") val plainLyrics: String? = null,
+  val source: String = "manual",
+  @SerialName("updated_at") val updatedAt: String,
+  @SerialName("deleted_at") val deletedAt: String? = null
+)
+
 /**
  * Manages Supabase Auth (Email/Password) and fast 2-way Last-Write-Wins + Soft-Delete sync.
  *
@@ -222,8 +246,14 @@ class CloudSyncManager(
   private val multiHostCloudProvider: MultiHostCloudProvider? = null
 ) {
   private val appContext = context.applicationContext
+  private val isTvDevice: Boolean =
+    (appContext.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager)?.currentModeType ==
+      Configuration.UI_MODE_TYPE_TELEVISION
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val syncMutex = Mutex()
+
+  /** Invoked whenever route-scoped audio profiles are merged from Cloud Sync. */
+  var onRouteProfilesSynced: ((Map<String, AudioRouteProfile>) -> Unit)? = null
 
   private val _state = MutableStateFlow(
     CloudSyncUiState(
@@ -237,11 +267,23 @@ class CloudSyncManager(
     scope.launch {
       val lastSync = runCatching { playbackPreferences.lastCloudSyncAtFlow.first() }.getOrDefault(0L)
       val syncTracks = runCatching { playbackPreferences.syncTracksMetadataFlow.first() }.getOrDefault(false)
-      _state.update { it.copy(lastSyncedAtEpochMs = lastSync, syncTracksMetadata = syncTracks) }
+      val syncLyrics = runCatching { playbackPreferences.syncLyricsFlow.first() }.getOrDefault(true)
+      _state.update {
+        it.copy(
+          lastSyncedAtEpochMs = lastSync,
+          syncTracksMetadata = syncTracks,
+          syncLyricsEnabled = syncLyrics
+        )
+      }
     }
     scope.launch {
       playbackPreferences.syncTracksMetadataFlow.collectLatest { enabled ->
         _state.update { it.copy(syncTracksMetadata = enabled) }
+      }
+    }
+    scope.launch {
+      playbackPreferences.syncLyricsFlow.collectLatest { enabled ->
+        _state.update { it.copy(syncLyricsEnabled = enabled) }
       }
     }
 
@@ -407,6 +449,53 @@ class CloudSyncManager(
     playbackPreferences.saveSyncTracksMetadata(enabled)
   }
 
+  suspend fun setSyncLyricsEnabled(enabled: Boolean) {
+    playbackPreferences.saveSyncLyrics(enabled)
+  }
+
+  /**
+   * Instant on-demand cloud lyrics lookup for a single track (used on TV before falling back to LRCLIB).
+   * Matches via canonical `provider:remoteFileId` fingerprint so curated Phone lyrics/offsets appear immediately.
+   */
+  suspend fun fetchSingleTrackLyricsFromCloud(trackId: String): TrackLyricsEntity? = withContext(Dispatchers.IO) {
+    val client = supabaseClient ?: return@withContext null
+    val userId = client.auth.currentUserOrNull()?.id ?: return@withContext null
+    if (!runCatching { playbackPreferences.syncLyricsFlow.first() }.getOrDefault(true)) return@withContext null
+    val track = database.trackDao().getById(trackId) ?: return@withContext null
+    val fingerprint = LyricsSyncCodec.buildTrackFingerprint(
+      provider = track.provider,
+      remoteFileId = track.remoteFileId,
+      title = track.title,
+      artist = track.artist
+    )
+
+    val remote = runCatching {
+      client.from("track_lyrics").select {
+        filter {
+          eq("user_id", userId)
+          eq("track_fingerprint", fingerprint)
+        }
+        limit(1)
+      }.decodeList<RemoteTrackLyricsDto>().firstOrNull()
+    }.getOrNull() ?: return@withContext null
+
+    if (remote.deletedAt != null) return@withContext null
+    if (remote.syncedLrc.isNullOrBlank() && remote.plainLyrics.isNullOrBlank()) return@withContext null
+
+    val remoteUpdated = SyncConflictResolver.isoToEpochMs(remote.updatedAt) ?: System.currentTimeMillis()
+    val entity = TrackLyricsEntity(
+      trackId = track.id,
+      syncedLrc = remote.syncedLrc,
+      plainLyrics = remote.plainLyrics,
+      source = remote.source,
+      updatedAtEpochMs = remoteUpdated,
+      syncState = SyncState.SYNCED.name,
+      deletedAtEpochMs = null
+    )
+    database.trackLyricsDao().upsert(entity)
+    entity
+  }
+
   /**
    * Returns active synced sources (e.g. added from PC Web Companion) that have not been scanned
    * into the local Room tracks table yet (`lastScannedAtEpochMs == null && !streamUrl.isNullOrBlank()`).
@@ -434,6 +523,7 @@ class CloudSyncManager(
       runCatching {
         val lastSyncMs = playbackPreferences.lastCloudSyncAtFlow.first()
         val syncTracks = playbackPreferences.syncTracksMetadataFlow.first()
+        val syncLyrics = playbackPreferences.syncLyricsFlow.first()
         val syncStartedMs = System.currentTimeMillis()
 
         // 1. PUSH dirty / pending-delete local records (always push cloud_accounts before saved_sources for FK safety)
@@ -463,7 +553,17 @@ class CloudSyncManager(
         }
         pulled += pullEqPresets(client, sinceIso)
 
-        // 3. 2-way Sync App Settings + E2E Encrypted API Keys Vault (`public.user_settings`)
+        // 2b. Cross-device Lyrics (.lrc + timing offset) Sync — runs even in Lightweight Mode!
+        var lyricsSyncedCount = 0
+        if (syncLyrics) {
+          val pushedLyrics = runCatching { pushTrackLyrics(client, userId) }.getOrDefault(0)
+          val pulledLyrics = runCatching { pullTrackLyrics(client, userId, sinceIso) }.getOrDefault(0)
+          pushed += pushedLyrics
+          pulled += pulledLyrics
+          lyricsSyncedCount = pushedLyrics + pulledLyrics
+        }
+
+        // 3. 2-way Sync App Settings + Scoped Audio Route Profiles + E2E Vault (`public.user_settings`)
         val settingsOutcome = syncUserSettingsAndVault(client, userId, syncStartedMs)
         val unscannedCount = findUnscannedSyncedSources().size
 
@@ -473,15 +573,17 @@ class CloudSyncManager(
           pulledCount = pulled,
           syncedSettings = settingsOutcome.syncedSettings,
           syncedSecretsCount = settingsOutcome.syncedSecretsCount,
+          syncedLyricsCount = lyricsSyncedCount,
           unscannedSourcesCount = unscannedCount
         )
         val modeTag = if (syncTracks) "Đầy đủ" else "Nhẹ (Nguồn & Cài đặt)"
         val secretTag = if (settingsOutcome.syncedSecretsCount > 0) " • ${settingsOutcome.syncedSecretsCount} Key" else ""
+        val lyricsTag = if (lyricsSyncedCount > 0) " • $lyricsSyncedCount lời" else ""
         _state.update {
           it.copy(
             isSyncing = false,
             lastSyncedAtEpochMs = syncStartedMs,
-            lastSyncMessage = "$modeTag: Đẩy $pushed • Kéo $pulled$secretTag",
+            lastSyncMessage = "$modeTag: Đẩy $pushed • Kéo $pulled$lyricsTag$secretTag",
             hasRemoteEncryptedVault = settingsOutcome.hasRemoteVault,
             vaultStatusMessage = settingsOutcome.vaultNotice,
             errorMessage = null
@@ -536,6 +638,16 @@ class CloudSyncManager(
     val finalEq: StoredEqPreferences
     val finalSyncTracks: Boolean
 
+    // Always merge route-scoped audio profiles so `tv:*` never overwrites `phone:*` while `bt:*`/`usb:*` travel seamlessly!
+    val remoteParsedEq = remote?.eqSettings?.let { parseEqSettingsJson(it, localEq) }
+    val mergedRouteProfiles = AdaptiveAudioProfileResolver.mergeRouteProfiles(
+      local = localEq.routeProfiles,
+      remote = remoteParsedEq?.routeProfiles.orEmpty(),
+      isTvDevice = isTvDevice
+    )
+    val routeProfilesChanged = mergedRouteProfiles != localEq.routeProfiles
+    val routeProfilesRemoteDiffers = mergedRouteProfiles != remoteParsedEq?.routeProfiles.orEmpty()
+
     if (remote != null && remoteUpdated > localSettingsUpdated) {
       finalTheme = ThemeMode.fromDb(remote.themeMode)
       finalDynamic = remote.dynamicColor
@@ -543,7 +655,11 @@ class CloudSyncManager(
       finalSkipSilence = remote.skipSilenceEnabled
       finalSpeed = remote.playbackSpeed
       finalSyncTracks = remote.syncTracksMetadata
-      finalEq = parseEqSettingsJson(remote.eqSettings, localEq)
+      // Preserve local host's active flat EQ fields while adopting merged scoped routeProfiles & autoEqEnabled
+      finalEq = localEq.copy(
+        autoEqEnabled = remoteParsedEq?.autoEqEnabled ?: localEq.autoEqEnabled,
+        routeProfiles = mergedRouteProfiles
+      )
 
       playbackPreferences.saveThemeMode(finalTheme, remoteUpdated)
       playbackPreferences.saveDynamicColor(finalDynamic, remoteUpdated)
@@ -558,8 +674,14 @@ class CloudSyncManager(
       finalCrossfadeSec = localAudioPro.crossfadeSeconds
       finalSkipSilence = localAudioPro.skipSilenceEnabled
       finalSpeed = localSpeed
-      finalEq = localEq
+      finalEq = localEq.copy(routeProfiles = mergedRouteProfiles)
       finalSyncTracks = localSyncTracks
+      if (routeProfilesChanged) {
+        playbackPreferences.saveEqPreferences(finalEq, maxOf(localSettingsUpdated, nowEpochMs))
+      }
+    }
+    if (routeProfilesChanged) {
+      onRouteProfilesSynced?.invoke(mergedRouteProfiles)
     }
 
     // E2E Encrypted API Keys + Fshare VIP Vault Sync
@@ -579,7 +701,7 @@ class CloudSyncManager(
     var finalSecretsUpdatedIso: String? = remote?.secretsUpdatedAt
     var syncedSecretsCount = 0
     var vaultNotice: String? = null
-    var shouldPushRow = remote == null || !applyRemoteSettings
+    var shouldPushRow = remote == null || !applyRemoteSettings || routeProfilesRemoteDiffers
 
     // Lightweight Playback Handoff Sync (Phone <-> TV continuity even when per-track sync is OFF)
     val allActiveTracks = database.trackDao().getAllActive()
@@ -705,6 +827,9 @@ class CloudSyncManager(
     put("limiterEnabled", eq.limiterEnabled)
     put("autoEqEnabled", eq.autoEqEnabled)
     put("bandsDb", JsonArray(eq.bandsDb.map { JsonPrimitive(it) }))
+    put("outputModeDb", eq.outputModeDb)
+    put("decoderModeDb", eq.decoderModeDb)
+    put("routeProfilesJson", AdaptiveAudioProfileResolver.encodeRouteProfilesJson(eq.routeProfiles))
   }
 
   private fun parseEqSettingsJson(obj: JsonObject, fallback: StoredEqPreferences): StoredEqPreferences {
@@ -712,6 +837,9 @@ class CloudSyncManager(
     val bands = runCatching {
       obj["bandsDb"]?.jsonArray?.mapNotNull { it.jsonPrimitive.floatOrNull }
     }.getOrNull()?.takeIf { it.size == 10 } ?: fallback.bandsDb
+    val remoteRouteProfiles = AdaptiveAudioProfileResolver.decodeRouteProfilesJson(
+      obj["routeProfilesJson"]?.jsonPrimitive?.contentOrNull
+    )
     return StoredEqPreferences(
       enabled = obj["enabled"]?.jsonPrimitive?.booleanOrNull ?: fallback.enabled,
       activePresetId = obj["activePresetId"]?.jsonPrimitive?.contentOrNull ?: fallback.activePresetId,
@@ -721,7 +849,10 @@ class CloudSyncManager(
       trebleDb = obj["trebleDb"]?.jsonPrimitive?.floatOrNull ?: fallback.trebleDb,
       limiterEnabled = obj["limiterEnabled"]?.jsonPrimitive?.booleanOrNull ?: fallback.limiterEnabled,
       autoEqEnabled = obj["autoEqEnabled"]?.jsonPrimitive?.booleanOrNull ?: fallback.autoEqEnabled,
-      bandsDb = bands
+      bandsDb = bands,
+      outputModeDb = AudioOutputMode.fromDb(obj["outputModeDb"]?.jsonPrimitive?.contentOrNull ?: fallback.outputModeDb).dbValue,
+      decoderModeDb = AudioDecoderMode.fromDb(obj["decoderModeDb"]?.jsonPrimitive?.contentOrNull ?: fallback.decoderModeDb).dbValue,
+      routeProfiles = remoteRouteProfiles.ifEmpty { fallback.routeProfiles }
     )
   }
 
@@ -1134,6 +1265,104 @@ class CloudSyncManager(
             updatedAtEpochMs = remoteUpdated,
             deletedAtEpochMs = remoteDeleted,
             syncState = SyncState.SYNCED.name
+          )
+        )
+        applied++
+      }
+    }
+    return applied
+  }
+
+  private suspend fun pushTrackLyrics(client: SupabaseClient, userId: String): Int {
+    val dirty = database.trackLyricsDao().getPendingSync()
+    if (dirty.isEmpty()) return 0
+
+    val allTracks = database.trackDao().getAllActive().associateBy { it.id }
+    val dtos = mutableListOf<RemoteTrackLyricsDto>()
+    val syncedIds = mutableListOf<String>()
+
+    for (item in dirty) {
+      val track = allTracks[item.trackId] ?: continue
+      val fingerprint = LyricsSyncCodec.buildTrackFingerprint(
+        provider = track.provider,
+        remoteFileId = track.remoteFileId,
+        title = track.title,
+        artist = track.artist
+      )
+      dtos += RemoteTrackLyricsDto(
+        id = LyricsSyncCodec.deterministicRowUuid(userId, fingerprint),
+        userId = userId,
+        trackFingerprint = fingerprint,
+        trackId = track.id,
+        provider = track.provider,
+        remoteFileId = track.remoteFileId,
+        syncedLrc = item.syncedLrc,
+        plainLyrics = item.plainLyrics,
+        source = item.source,
+        updatedAt = SyncConflictResolver.epochMsToIso(item.updatedAtEpochMs),
+        deletedAt = item.deletedAtEpochMs?.let(SyncConflictResolver::epochMsToIso)
+      )
+      syncedIds += item.trackId
+    }
+
+    if (dtos.isEmpty()) return 0
+    dtos.chunked(40).forEach { batch ->
+      client.from("track_lyrics").upsert(batch) {
+        onConflict = "user_id,track_fingerprint"
+      }
+    }
+    database.trackLyricsDao().markSynced(syncedIds)
+    return syncedIds.size
+  }
+
+  private suspend fun pullTrackLyrics(client: SupabaseClient, userId: String, sinceIso: String?): Int {
+    val rows = client.from("track_lyrics").select {
+      filter {
+        eq("user_id", userId)
+        if (sinceIso != null) gt("updated_at", sinceIso)
+      }
+    }.decodeList<RemoteTrackLyricsDto>()
+    if (rows.isEmpty()) return 0
+
+    val localTracks = database.trackDao().getAllActive()
+    val byFingerprint = localTracks.associateBy { t ->
+      LyricsSyncCodec.buildTrackFingerprint(t.provider, t.remoteFileId, t.title, t.artist)
+    }
+    val byId = localTracks.associateBy { it.id }
+
+    var applied = 0
+    for (dto in rows) {
+      val matchedTrack = byFingerprint[dto.trackFingerprint]
+        ?: dto.trackId?.let { byId[it] }
+        ?: continue
+      val remoteUpdated = SyncConflictResolver.isoToEpochMs(dto.updatedAt) ?: continue
+      val remoteDeleted = SyncConflictResolver.isoToEpochMs(dto.deletedAt)
+      val local = database.trackLyricsDao().getByTrackIdIncludingDeleted(matchedTrack.id)
+
+      val shouldApply = when {
+        local == null -> true
+        remoteDeleted != null -> remoteDeleted > local.updatedAtEpochMs
+        local.deletedAtEpochMs != null -> remoteUpdated > local.deletedAtEpochMs
+        else -> LyricsSyncCodec.shouldRemoteWin(
+          localSource = local.source,
+          localUpdatedAtMs = local.updatedAtEpochMs,
+          localHasSynced = !local.syncedLrc.isNullOrBlank(),
+          remoteSource = dto.source,
+          remoteUpdatedAtMs = remoteUpdated,
+          remoteHasSynced = !dto.syncedLrc.isNullOrBlank()
+        )
+      }
+
+      if (shouldApply) {
+        database.trackLyricsDao().upsert(
+          TrackLyricsEntity(
+            trackId = matchedTrack.id,
+            syncedLrc = dto.syncedLrc,
+            plainLyrics = dto.plainLyrics,
+            source = dto.source,
+            updatedAtEpochMs = remoteUpdated,
+            syncState = SyncState.SYNCED.name,
+            deletedAtEpochMs = remoteDeleted
           )
         )
         applied++

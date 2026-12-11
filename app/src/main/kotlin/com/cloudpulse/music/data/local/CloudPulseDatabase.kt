@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     EqPresetEntity::class,
     TrackLyricsEntity::class
   ],
-  version = 2,
+  version = 3,
   exportSchema = false
 )
 abstract class CloudPulseDatabase : RoomDatabase() {
@@ -49,13 +49,20 @@ abstract class CloudPulseDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `track_lyrics` ADD COLUMN `sync_state` TEXT NOT NULL DEFAULT 'DIRTY'")
+        db.execSQL("ALTER TABLE `track_lyrics` ADD COLUMN `deleted_at` INTEGER")
+      }
+    }
+
     fun create(context: Context): CloudPulseDatabase =
       Room.databaseBuilder(
         context.applicationContext,
         CloudPulseDatabase::class.java,
         DB_NAME
       )
-        .addMigrations(MIGRATION_1_2)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
         .build()
   }
 }

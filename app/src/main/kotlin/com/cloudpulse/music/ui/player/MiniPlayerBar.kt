@@ -29,15 +29,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.cloudpulse.music.playback.PlaybackUiState
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun MiniPlayerBar(
@@ -45,6 +51,7 @@ fun MiniPlayerBar(
   onExpandClick: () -> Unit,
   onTogglePlayPause: () -> Unit,
   onSkipNext: () -> Unit,
+  positionMsFlow: StateFlow<Long>? = null,
   modifier: Modifier = Modifier
 ) {
   val track = state.currentTrack ?: return
@@ -64,13 +71,10 @@ fun MiniPlayerBar(
     shadowElevation = 4.dp
   ) {
     Column {
-      LinearProgressIndicator(
-        progress = { state.progressFraction },
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(2.5.dp),
-        color = MaterialTheme.colorScheme.primary,
-        trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.16f)
+      MiniPlayerLeafProgressBar(
+        durationMs = state.durationMs,
+        fallbackFraction = state.progressFraction,
+        positionMsFlow = positionMsFlow
       )
 
       Row(
@@ -82,7 +86,8 @@ fun MiniPlayerBar(
         TrackArtworkBox(
           artworkUrl = track.artworkUrl,
           modifier = Modifier.size(42.dp),
-          cornerRadiusDp = 10
+          cornerRadiusDp = 10,
+          decodeSizePx = 144
         )
 
         Spacer(modifier = Modifier.width(10.dp))
@@ -149,11 +154,44 @@ fun MiniPlayerBar(
 }
 
 @Composable
+private fun MiniPlayerLeafProgressBar(
+  durationMs: Long,
+  fallbackFraction: Float,
+  positionMsFlow: StateFlow<Long>?
+) {
+  val fraction = if (positionMsFlow != null) {
+    val pos by positionMsFlow.collectAsStateWithLifecycle()
+    if (durationMs > 0L) (pos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+  } else {
+    fallbackFraction
+  }
+  LinearProgressIndicator(
+    progress = { fraction },
+    modifier = Modifier
+      .fillMaxWidth()
+      .height(2.5.dp),
+    color = MaterialTheme.colorScheme.primary,
+    trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.16f)
+  )
+}
+
+@Composable
 fun TrackArtworkBox(
   artworkUrl: String?,
   modifier: Modifier = Modifier,
-  cornerRadiusDp: Int = 12
+  cornerRadiusDp: Int = 12,
+  decodeSizePx: Int = 288
 ) {
+  val context = LocalContext.current
+  val imageRequest = remember(artworkUrl, decodeSizePx, context) {
+    if (artworkUrl.isNullOrBlank()) null
+    else ImageRequest.Builder(context)
+      .data(artworkUrl)
+      .size(decodeSizePx)
+      .allowRgb565(true)
+      .build()
+  }
+
   Box(
     modifier = modifier
       .clip(RoundedCornerShape(cornerRadiusDp.dp))
@@ -165,9 +203,9 @@ fun TrackArtworkBox(
       contentDescription = null,
       tint = MaterialTheme.colorScheme.onPrimaryContainer
     )
-    if (!artworkUrl.isNullOrBlank()) {
+    if (imageRequest != null) {
       AsyncImage(
-        model = artworkUrl,
+        model = imageRequest,
         contentDescription = "Ảnh bìa",
         contentScale = ContentScale.Crop,
         modifier = Modifier.matchParentSize()

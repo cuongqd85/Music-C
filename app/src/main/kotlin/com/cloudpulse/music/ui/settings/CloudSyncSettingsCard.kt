@@ -48,6 +48,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +77,7 @@ fun CloudSyncCard(
   onSyncNow: () -> Unit,
   onSignOut: () -> Unit,
   onToggleSyncTracksMetadata: (Boolean) -> Unit,
+  onToggleSyncLyrics: (Boolean) -> Unit = {},
   onOpenSyncPassphraseDialog: () -> Unit,
   onOpenLinkTvDialog: () -> Unit = {}
 ) {
@@ -184,6 +186,30 @@ fun CloudSyncCard(
           Switch(
             checked = syncState.syncTracksMetadata,
             onCheckedChange = onToggleSyncTracksMetadata
+          )
+        }
+
+        // Cross-device Lyrics (.lrc + timing offset) Sync toggle
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Đồng bộ lời bài hát (.lrc) sang TV",
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.Medium
+            )
+            Text(
+              text = "Lời bài hát & nhịp lệch đã tìm/chỉnh trên Điện thoại sẽ tự chuyển sang TV theo mã file gốc — không cần tìm lại.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+          }
+          Switch(
+            checked = syncState.syncLyricsEnabled,
+            onCheckedChange = onToggleSyncLyrics
           )
         }
 
@@ -320,6 +346,9 @@ fun LinkTvPairingDialog(
   var codeInput by rememberSaveable { mutableStateOf("") }
   var includePassphrase by rememberSaveable { mutableStateOf(hasSyncPassphrase) }
   var includeDriveSession by rememberSaveable { mutableStateOf(hasGoogleDriveSession) }
+  LaunchedEffect(hasGoogleDriveSession) {
+    if (hasGoogleDriveSession) includeDriveSession = true
+  }
   val isCodeValid = remember(codeInput) { TvPairingCrypto.parseDeepLinkPairingCode(codeInput) != null }
 
   AlertDialog(

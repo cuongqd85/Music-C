@@ -181,5 +181,9 @@ data class TrackLyricsEntity(
   val plainLyrics: String? = null,
   val source: String = "manual",
   @ColumnInfo(name = "updated_at")
-  val updatedAtEpochMs: Long = System.currentTimeMillis()
+  val updatedAtEpochMs: Long = System.currentTimeMillis(),
+  @ColumnInfo(name = "sync_state")
+  val syncState: String = SyncState.DIRTY.name,
+  @ColumnInfo(name = "deleted_at")
+  val deletedAtEpochMs: Long? = null
 )

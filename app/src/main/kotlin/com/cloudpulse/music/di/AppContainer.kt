@@ -68,7 +68,11 @@ class AppContainer(context: Context) {
       aiLyricsService = aiLyricsService,
       audioFingerprintService = audioFingerprintService,
       multiHostCloudProvider = multiHostCloudProvider
-    )
+    ).also { manager ->
+      manager.onRouteProfilesSynced = { mergedProfiles ->
+        audioEqController.applySyncedRouteProfiles(mergedProfiles)
+      }
+    }
   }
 
   val tvPairingManager: TvPairingManager by lazy {
@@ -89,7 +93,13 @@ class AppContainer(context: Context) {
   }
 
   val lyricsRepository: LyricsRepository by lazy {
-    LyricsRepository(database.trackLyricsDao(), okHttpClient)
+    LyricsRepository(
+      trackLyricsDao = database.trackLyricsDao(),
+      okHttpClient = okHttpClient,
+      cloudLyricsLookup = { trackId ->
+        cloudSyncManager.fetchSingleTrackLyricsFromCloud(trackId)
+      }
+    )
   }
 
   val offlineDownloadManager: OfflineDownloadManager by lazy {

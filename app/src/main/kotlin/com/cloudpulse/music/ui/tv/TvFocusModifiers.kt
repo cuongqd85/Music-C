@@ -1,13 +1,14 @@
 package com.cloudpulse.music.ui.tv
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -25,80 +26,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * TV D-Pad focusable card modifier:
- * - Animates scale up to [focusedScale] (default `1.04f`) when focused via Remote D-Pad.
- * - Draws a crisp `2.5.dp` `primary` border and soft glow ONLY when focused.
+ * High-FPS 10-foot TV focusable card built specifically for low-RAM / 32-bit Android TV SoCs:
+ * - Zero dynamic `Modifier.shadow(...)` (eliminates Skia OpenGL RenderNode stalls on Amlogic/MediaTek).
+ * - Fast `80ms` GPU-only `graphicsLayer` scale + crisp `2.5.dp` focus ring (no relayout).
+ * - Optional `onLongClick` and hardware `Play/Pause` key shortcut (e.g. 1-key Play Album).
  */
-fun Modifier.tvFocusableCard(
-  onClick: () -> Unit,
-  enabled: Boolean = true,
-  shape: Shape = RoundedCornerShape(16.dp),
-  focusedScale: Float = 1.04f,
-  borderWidth: Dp = 2.5.dp,
-  unfocusedBorderColor: Color = Color.Transparent,
-  focusedBorderColor: Color? = null
-): Modifier = composed {
-  val interactionSource = remember { MutableInteractionSource() }
-  val isFocused by interactionSource.collectIsFocusedAsState()
-  val scale by animateFloatAsState(
-    targetValue = if (isFocused && enabled) focusedScale else 1f,
-    animationSpec = tween(durationMillis = 120),
-    label = "tvCardScale"
-  )
-  val activeBorderColor = focusedBorderColor ?: MaterialTheme.colorScheme.primary
-  val borderColor by animateColorAsState(
-    targetValue = if (isFocused && enabled) activeBorderColor else unfocusedBorderColor,
-    animationSpec = tween(durationMillis = 120),
-    label = "tvCardBorder"
-  )
-
-  this
-    .graphicsLayer {
-      scaleX = scale
-      scaleY = scale
-    }
-    .then(
-      if (isFocused && enabled) {
-        Modifier.shadow(
-          elevation = 10.dp,
-          shape = shape,
-          ambientColor = activeBorderColor.copy(alpha = 0.4f),
-          spotColor = activeBorderColor.copy(alpha = 0.5f)
-        )
-      } else {
-        Modifier
-      }
-    )
-    .clip(shape)
-    .border(
-      width = if (isFocused && enabled) borderWidth else if (unfocusedBorderColor != Color.Transparent) 1.dp else 0.dp,
-      color = borderColor,
-      shape = shape
-    )
-    .clickable(
-      interactionSource = interactionSource,
-      indication = LocalIndication.current,
-      enabled = enabled,
-      role = Role.Button,
-      onClick = onClick
-    )
-}
-
-/**
- * Focus-aware TV Surface Card with clean container tint shift when highlighted by Remote D-Pad.
- * Never draws opaque shadow artifacts on transparent containers.
- */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TvFocusableSurface(
   onClick: () -> Unit,
@@ -106,30 +48,61 @@ fun TvFocusableSurface(
   enabled: Boolean = true,
   shape: Shape = RoundedCornerShape(16.dp),
   containerColor: Color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.52f),
-  focusedContainerColor: Color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.44f),
+  focusedContainerColor: Color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f),
   unfocusedBorderColor: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f),
   focusedScale: Float = 1.03f,
+  onLongClick: (() -> Unit)? = null,
+  onPlayKeyPressed: (() -> Unit)? = null,
   content: @Composable BoxScope.(isFocused: Boolean) -> Unit
 ) {
   val interactionSource = remember { MutableInteractionSource() }
   val isFocused by interactionSource.collectIsFocusedAsState()
   val scale by animateFloatAsState(
     targetValue = if (isFocused && enabled) focusedScale else 1f,
-    animationSpec = tween(durationMillis = 120),
+    animationSpec = tween(durationMillis = 80),
     label = "tvSurfaceScale"
   )
   val primaryColor = MaterialTheme.colorScheme.primary
-  val bgColor by animateColorAsState(
-    targetValue = if (isFocused && enabled) focusedContainerColor else containerColor,
-    animationSpec = tween(durationMillis = 120),
-    label = "tvSurfaceBg"
-  )
-  val borderColor by animateColorAsState(
-    targetValue = if (isFocused && enabled) primaryColor else unfocusedBorderColor,
-    animationSpec = tween(durationMillis = 120),
-    label = "tvSurfaceBorder"
-  )
+  val bgColor = if (isFocused && enabled) focusedContainerColor else containerColor
+  val borderColor = if (isFocused && enabled) primaryColor else unfocusedBorderColor
   val showBorder = (isFocused && enabled) || unfocusedBorderColor.alpha > 0.01f
+
+  val keyModifier = if (onPlayKeyPressed != null) {
+    Modifier.onPreviewKeyEvent { keyEvent ->
+      val native = keyEvent.nativeKeyEvent
+      if (
+        native.action == TvMediaKeyMapper.ACTION_DOWN &&
+        (native.keyCode == TvMediaKeyMapper.KEYCODE_MEDIA_PLAY_PAUSE ||
+          native.keyCode == TvMediaKeyMapper.KEYCODE_MEDIA_PLAY)
+      ) {
+        onPlayKeyPressed()
+        true
+      } else {
+        false
+      }
+    }
+  } else {
+    Modifier
+  }
+
+  val clickModifier = if (onLongClick != null) {
+    Modifier.combinedClickable(
+      interactionSource = interactionSource,
+      indication = LocalIndication.current,
+      enabled = enabled,
+      role = Role.Button,
+      onClick = onClick,
+      onLongClick = onLongClick
+    )
+  } else {
+    Modifier.clickable(
+      interactionSource = interactionSource,
+      indication = LocalIndication.current,
+      enabled = enabled,
+      role = Role.Button,
+      onClick = onClick
+    )
+  }
 
   Surface(
     modifier = modifier
@@ -137,26 +110,9 @@ fun TvFocusableSurface(
         scaleX = scale
         scaleY = scale
       }
-      .then(
-        if (isFocused && enabled && bgColor.alpha > 0.1f) {
-          Modifier.shadow(
-            elevation = 10.dp,
-            shape = shape,
-            ambientColor = primaryColor.copy(alpha = 0.35f),
-            spotColor = primaryColor.copy(alpha = 0.45f)
-          )
-        } else {
-          Modifier
-        }
-      )
       .clip(shape)
-      .clickable(
-        interactionSource = interactionSource,
-        indication = LocalIndication.current,
-        enabled = enabled,
-        role = Role.Button,
-        onClick = onClick
-      ),
+      .then(keyModifier)
+      .then(clickModifier),
     shape = shape,
     color = bgColor,
     border = if (showBorder) BorderStroke(if (isFocused && enabled) 2.5.dp else 1.dp, borderColor) else null
@@ -166,7 +122,8 @@ fun TvFocusableSurface(
 }
 
 /**
- * Compact 10-foot pill button designed for TV D-Pad navigation with crisp focus ring.
+ * Compact 10-foot pill button designed for TV D-Pad navigation with crisp focus ring
+ * and zero shadow/relayout overhead.
  */
 @Composable
 fun TvActionButton(
@@ -181,8 +138,8 @@ fun TvActionButton(
   val interactionSource = remember { MutableInteractionSource() }
   val isFocused by interactionSource.collectIsFocusedAsState()
   val scale by animateFloatAsState(
-    targetValue = if (isFocused && enabled) 1.05f else 1f,
-    animationSpec = tween(durationMillis = 110),
+    targetValue = if (isFocused && enabled) 1.045f else 1f,
+    animationSpec = tween(durationMillis = 80),
     label = "tvBtnScale"
   )
 

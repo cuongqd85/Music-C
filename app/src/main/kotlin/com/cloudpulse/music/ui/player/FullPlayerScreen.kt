@@ -78,6 +78,7 @@ import com.cloudpulse.music.domain.model.RepeatMode
 import com.cloudpulse.music.playback.PlaybackSpeedHelper
 import com.cloudpulse.music.playback.PlaybackUiState
 import com.cloudpulse.music.playback.SleepTimerLogic
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 private enum class PlayerStageTab(val label: String) {
@@ -94,6 +95,7 @@ fun FullPlayerScreen(
   aiKeyConfigured: Boolean,
   fingerprintConfigured: Boolean = false,
   eqEnabled: Boolean,
+  positionMsFlow: StateFlow<Long>? = null,
   onDismiss: () -> Unit,
   onTogglePlayPause: () -> Unit,
   onSkipPrevious: () -> Unit,
@@ -235,7 +237,12 @@ fun FullPlayerScreen(
     }
   }
 
-  val effectivePositionMs = if (isDragging) dragPositionMs.toLong() else state.currentPositionMs
+  val livePositionMs = if (positionMsFlow != null) {
+    positionMsFlow.collectAsStateWithLifecycle().value
+  } else {
+    state.currentPositionMs
+  }
+  val effectivePositionMs = if (isDragging) dragPositionMs.toLong() else livePositionMs
   val safeDurationMs = state.durationMs.coerceAtLeast(1L)
 
   Surface(
@@ -700,7 +707,7 @@ fun FullPlayerScreen(
           onRecognizeTrackByAudio(
             AudioRecognitionRequest(
               trackId = track.trackId,
-              positionMs = state.currentPositionMs,
+              positionMs = livePositionMs,
               durationMs = state.durationMs.takeIf { it > 0L } ?: track.durationMs,
               attemptIndex = attemptIndex,
               previousHeardLyrics = prevHeard,

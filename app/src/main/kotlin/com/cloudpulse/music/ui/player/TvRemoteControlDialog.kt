@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CastConnected
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
@@ -43,6 +44,7 @@ fun TvRemoteControlDialog(
   statusMessage: String?,
   onPushCurrentAgain: () -> Unit,
   onSendRemoteCommand: (TvRemoteCommandType, Long) -> Unit,
+  onGrantDriveToTv: (() -> Unit)? = null,
   onDismiss: () -> Unit
 ) {
   AlertDialog(
@@ -160,6 +162,18 @@ fun TvRemoteControlDialog(
           Icon(Icons.Rounded.Tv, contentDescription = null, modifier = Modifier.size(18.dp))
           Spacer(Modifier.width(6.dp))
           Text("Đẩy lại bài đang chọn lên TV")
+        }
+
+        if (onGrantDriveToTv != null) {
+          OutlinedButton(
+            onClick = onGrantDriveToTv,
+            enabled = !isBusy,
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Icon(Icons.Rounded.CloudDone, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Cấp / Gia hạn Google Drive cho TV")
+          }
         }
 
         Text(

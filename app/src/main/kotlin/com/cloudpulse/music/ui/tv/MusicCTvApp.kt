@@ -6,8 +6,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -34,9 +32,8 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
@@ -63,17 +61,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cloudpulse.music.audio.AudioProSettings
 import com.cloudpulse.music.cloud.NativeDriveAuthOutcome
+import com.cloudpulse.music.data.local.TrackEntity
 import com.cloudpulse.music.data.repository.AutoLyricsResult
+import com.cloudpulse.music.data.repository.LyricsRepository
 import com.cloudpulse.music.data.repository.PlaylistRepository
 import com.cloudpulse.music.di.AppContainer
 import com.cloudpulse.music.domain.lyrics.ParsedLyrics
+import com.cloudpulse.music.domain.model.AlbumGroup
 import com.cloudpulse.music.domain.model.AlbumGrouper
+import com.cloudpulse.music.domain.model.AudioFormatHelper
 import com.cloudpulse.music.domain.model.CloudProviderType
+import com.cloudpulse.music.domain.model.ListeningStats
 import com.cloudpulse.music.domain.model.ListeningStatsCalculator
 import com.cloudpulse.music.domain.model.ThemeMode
+import com.cloudpulse.music.playback.HandoffCandidate
 import com.cloudpulse.music.playback.PlaybackHandoffSelector
 import com.cloudpulse.music.playback.PlaybackUiState
 import com.cloudpulse.music.sync.TvRemoteCastCodec
@@ -83,25 +88,42 @@ import com.cloudpulse.music.ui.player.TrackArtworkBox
 import com.cloudpulse.music.ui.settings.CloudAuthDialog
 import com.cloudpulse.music.ui.update.AppUpdateDialog
 import com.cloudpulse.music.update.AppUpdateState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private enum class TvNavTab(val label: String, val icon: ImageVector) {
   HOME("Trang chủ", Icons.Rounded.Home),
+  SEARCH("Tìm kiếm", Icons.Rounded.Search),
   ALBUMS("Album", Icons.Rounded.Album),
   PLAYLISTS("Playlist", Icons.AutoMirrored.Rounded.QueueMusic),
   NOW_PLAYING("Đang phát", Icons.Rounded.GraphicEq),
   SETTINGS("Cài đặt", Icons.Rounded.Settings)
 }
 
+private const val SMART_LOSSLESS_ID = "__smart_tv_lossless__"
+private const val SMART_RECENT_ID = "__smart_tv_recent__"
+private const val SMART_TOP_ID = "__smart_tv_top__"
+
+private data class TvLibrarySnapshot(
+  val allTracks: List<TrackEntity> = emptyList(),
+  val albums: List<AlbumGroup> = emptyList(),
+  val losslessTracks: List<TrackEntity> = emptyList(),
+  val listeningStats: ListeningStats = ListeningStats(),
+  val handoffCandidate: HandoffCandidate? = null
+)
+
 /**
- * Root 16:9 Android TV / Google TV experience for Music-C (`960×540 dp` + Overscan safe):
- * - Collapsible Navigation Rail (smoothly shrinks to `72.dp` icons while browsing/playing,
- *   expands to `208.dp` with large labels whenever D-Pad focus enters the sidebar).
- * - Top-right dark Toast notifications that never obscure playback buttons.
- * - Full Google Drive Native Sign-In & AI/Fingerprint lyrics recognition right on TV.
+ * Root 16:9 Android TV / Google TV experience for Music-C `v1.8.0`:
+ * - Floating Overlay Navigation Rail (`72dp` collapsed / `208dp` overlay when focused) — 0% content relayout!
+ * - Off-Main-Thread library grouping & statistics (`Dispatchers.Default`).
+ * - Leaf `positionMsFlow` prevents root recompositions during playback.
+ * - Full Adaptive Audio, Cross-device Lyrics Sync, Voice Search, Smart Playlists & Fullscreen Karaoke.
  */
 @Composable
 fun MusicCTvApp(
@@ -131,7 +153,9 @@ fun MusicCTvApp(
 
   var selectedTab by rememberSaveable { mutableStateOf(TvNavTab.HOME) }
   var selectedAlbumKey by rememberSaveable { mutableStateOf<String?>(null) }
+  var lastOpenedAlbumKey by rememberSaveable { mutableStateOf<String?>(null) }
   var selectedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+  var isFullscreenKaraoke by rememberSaveable { mutableStateOf(false) }
   var showPairingDialog by rememberSaveable { mutableStateOf(false) }
   var showEmailAuthDialog by rememberSaveable { mutableStateOf(false) }
   var isRescanning by remember { mutableStateOf(false) }
@@ -145,9 +169,32 @@ fun MusicCTvApp(
   val syncState by cloudSyncManager.state.collectAsStateWithLifecycle()
   val themeMode by playbackPreferences.themeModeFlow.collectAsStateWithLifecycle(initialValue = ThemeMode.DARK)
   val audioProSettings by playbackPreferences.audioProSettingsFlow.collectAsStateWithLifecycle(initialValue = AudioProSettings())
+  val autoAiLyricsOnTv by playbackPreferences.autoAiLyricsOnTvFlow.collectAsStateWithLifecycle(initialValue = true)
   val updateState by appUpdateManager.state.collectAsStateWithLifecycle()
 
-  val allTracks by libraryRepo.observeAllTracks().collectAsStateWithLifecycle(initialValue = emptyList())
+  // Compute heavy AlbumGrouper / Stats / Handoff / Lossless filtering strictly on Dispatchers.Default!
+  val librarySnapshotFlow = remember(libraryRepo) {
+    libraryRepo.observeAllTracks()
+      .map { tracks ->
+        TvLibrarySnapshot(
+          allTracks = tracks,
+          albums = AlbumGrouper.groupTracks(tracks),
+          losslessTracks = tracks.filter {
+            AudioFormatHelper.detectBadge(it.mimeType, it.remoteFileId)?.isLossless == true
+          },
+          listeningStats = ListeningStatsCalculator.compute(tracks),
+          handoffCandidate = PlaybackHandoffSelector.selectMostRecent(tracks)
+        )
+      }
+      .flowOn(Dispatchers.Default)
+  }
+  val librarySnapshot by librarySnapshotFlow.collectAsStateWithLifecycle(initialValue = TvLibrarySnapshot())
+  val allTracks = librarySnapshot.allTracks
+  val albums = librarySnapshot.albums
+  val losslessTracks = librarySnapshot.losslessTracks
+  val listeningStats = librarySnapshot.listeningStats
+  val handoffCandidate = librarySnapshot.handoffCandidate
+
   val recentTracks by libraryRepo.observeRecentlyPlayed().collectAsStateWithLifecycle(initialValue = emptyList())
   val favoriteTracks by playlistRepo.observeFavoriteTracks().collectAsStateWithLifecycle(initialValue = emptyList())
   val playlistSummaries by playlistRepo.observePlaylistSummaries().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -163,22 +210,18 @@ fun MusicCTvApp(
     googleDriveProvider.hasLongLivedRefreshToken(connectedDriveAccounts.map { it.id })
   }
   val isPlayServicesAvailable = remember { googleDriveProvider.isPlayServicesAvailable() }
-  val albums = remember(allTracks) { AlbumGrouper.groupTracks(allTracks) }
-  val listeningStats = remember(allTracks) { ListeningStatsCalculator.compute(allTracks) }
-  val handoffCandidate = remember(allTracks) { PlaybackHandoffSelector.selectMostRecent(allTracks) }
 
   val activeAlbum = remember(albums, selectedAlbumKey) {
     selectedAlbumKey?.let { key -> albums.firstOrNull { it.key == key } }
   }
-  val selectedPlaylistTracks by remember(selectedPlaylistId) {
+  val selectedUserPlaylistTracks by remember(selectedPlaylistId) {
     when (selectedPlaylistId) {
-      null -> flowOf(emptyList())
-      PlaylistRepository.SMART_FAVORITES_ID -> playlistRepo.observeFavoriteTracks()
+      null, PlaylistRepository.SMART_FAVORITES_ID, SMART_LOSSLESS_ID, SMART_RECENT_ID, SMART_TOP_ID -> flowOf(emptyList())
       else -> playlistRepo.observeTracksForPlaylist(selectedPlaylistId!!)
     }
   }.collectAsStateWithLifecycle(initialValue = emptyList())
 
-  // Native Google Drive Sign-In launchers on Android TV (TCL / Sony / Google TV)
+  // Native Google Drive Sign-In launchers on Android TV (fallback)
   val driveConsentLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.StartIntentSenderForResult()
   ) { result ->
@@ -233,7 +276,6 @@ fun MusicCTvApp(
     runCatching {
       googleAccountPickerLauncher.launch(googleDriveProvider.buildGoogleAccountPickerIntent())
     }.onFailure {
-      // Fallback straight to default GMS account authorization when picker isn't available on some TVs
       scope.launch {
         googleDriveProvider.requestNativeGoogleSignIn(accountEmail = null)
           .onSuccess { outcome ->
@@ -270,6 +312,8 @@ fun MusicCTvApp(
   var isLoadingLyrics by remember(currentTrackId) { mutableStateOf(false) }
   var lyricsLoadingMsg by remember(currentTrackId) { mutableStateOf<String?>(null) }
   var lyricsStatusMsg by remember(currentTrackId) { mutableStateOf<String?>(null) }
+  var autoAiAttemptedTrackIds by remember { mutableStateOf(emptySet<String>()) }
+  var isScanningQueueLyrics by remember { mutableStateOf(false) }
   val hasAiOrFingerprint = remember(syncState.lastSyncedAtEpochMs) {
     aiLyricsService.isConfigured() || audioFingerprintService.isConfigured()
   }
@@ -293,7 +337,8 @@ fun MusicCTvApp(
               }
             }
           }
-          val msg = "Đồng bộ xong: đẩy ${summary.pushedCount} • kéo ${summary.pulledCount}$scanText"
+          val lyricsPart = if (summary.syncedLyricsCount > 0) " • ${summary.syncedLyricsCount} lời" else ""
+          val msg = "Đồng bộ xong: đẩy ${summary.pushedCount} • kéo ${summary.pulledCount}$lyricsPart$scanText"
           snackbarHostState.showSnackbar(if (!prefix.isNullOrBlank()) "$prefix — $msg" else msg)
         }
         .onFailure { err ->
@@ -302,42 +347,17 @@ fun MusicCTvApp(
     }
   }
 
-  fun fetchAutoLyricsForCurrentTrack(forceRefresh: Boolean = false) {
-    val active = playbackState.currentTrack ?: return
-    val entity = currentTrackEntity
-    scope.launch {
-      isLoadingLyrics = true
-      lyricsLoadingMsg = "Đang tìm lời đồng bộ (.lrc) trên LRCLIB..."
-      lyricsStatusMsg = null
-      lyricsRepo.fetchLyrics(
-        trackId = active.trackId,
-        title = active.title,
-        artist = active.artist,
-        album = active.album,
-        durationMs = playbackState.durationMs.takeIf { it > 0L } ?: active.durationMs,
-        forceRemoteRefresh = forceRefresh,
-        localFilePath = entity?.localFilePath
-      ).onSuccess { result ->
-        when (result) {
-          is AutoLyricsResult.Found -> lyricsStatusMsg = null
-          is AutoLyricsResult.GenericTitleSkipped -> {
-            lyricsStatusMsg = "Tên file \"${result.currentTitle}\" chưa rõ — hãy bấm Nhận diện AI / Sóng âm."
-          }
-          AutoLyricsResult.NotFound -> {
-            lyricsStatusMsg = "Chưa tìm thấy lời .lrc khớp trên LRCLIB cho bài này."
-          }
-        }
-      }.onFailure { err ->
-        lyricsStatusMsg = err.localizedMessage ?: "Lỗi khi tải lời bài hát."
-      }
-      isLoadingLyrics = false
-      lyricsLoadingMsg = null
-    }
-  }
-
-  fun recognizeLyricsWithAiOrFingerprint() {
+  fun recognizeLyricsWithAiOrFingerprint(isAutoTriggered: Boolean = false) {
     val active = playbackState.currentTrack ?: return
     val entity = currentTrackEntity ?: return
+    if (!aiLyricsService.isConfigured() && !audioFingerprintService.isConfigured()) {
+      if (!isAutoTriggered) {
+        scope.launch {
+          snackbarHostState.showSnackbar("Chưa có API Key AI/Sóng âm — hãy đồng bộ Kho khóa E2E từ Điện thoại sang TV.")
+        }
+      }
+      return
+    }
     scope.launch {
       isLoadingLyrics = true
       lyricsStatusMsg = null
@@ -345,12 +365,15 @@ fun MusicCTvApp(
         var identifiedTitle: String? = null
         var identifiedArtist: String? = null
 
-        // Stage 1: Try Acoustic Fingerprint (AudD / ACRCloud) if configured
         if (audioFingerprintService.isConfigured()) {
-          lyricsLoadingMsg = "Đang trích đoạn âm thanh nhận diện sóng âm (AudD/ACRCloud)..."
+          lyricsLoadingMsg = if (isAutoTriggered) {
+            "AI đang tự nhận diện sóng âm (AudD/ACRCloud)..."
+          } else {
+            "Đang trích đoạn âm thanh nhận diện sóng âm (AudD/ACRCloud)..."
+          }
           val clip = audioSnippetExtractor.extractContinuousFingerprintClip(
             track = entity,
-            currentPositionMs = playbackState.currentPositionMs,
+            currentPositionMs = playbackController.currentPositionMsSnapshot,
             durationMs = playbackState.durationMs
           ).getOrNull()
           if (clip != null) {
@@ -362,9 +385,12 @@ fun MusicCTvApp(
           }
         }
 
-        // Stage 2: Fallback to AI title cleanup / audio recognition (Gemini / Groq / OpenRouter)
         if (identifiedTitle.isNullOrBlank() && aiLyricsService.isConfigured()) {
-          lyricsLoadingMsg = "Đang nhờ AI nhận diện đúng tên bài hát & ca sĩ..."
+          lyricsLoadingMsg = if (isAutoTriggered) {
+            "AI đang tự rà tên bài hát & ca sĩ để tìm Lyric..."
+          } else {
+            "Đang nhờ AI nhận diện đúng tên bài hát & ca sĩ..."
+          }
           val aiTitleRes = aiLyricsService.identifySongFromTitle(
             rawTitle = active.title,
             rawArtist = active.artist,
@@ -386,11 +412,14 @@ fun MusicCTvApp(
             artist = identifiedArtist.orEmpty(),
             album = active.album,
             durationMs = playbackState.durationMs.takeIf { it > 0L } ?: active.durationMs,
-            forceRemoteRefresh = true
+            forceRemoteRefresh = true,
+            originOverride = LyricsRepository.SOURCE_AI_FINGERPRINT
           ).getOrNull()
           if (found is AutoLyricsResult.Found) {
             lyricsStatusMsg = null
-            snackbarHostState.showSnackbar("Đã tìm thấy lời cho \"$identifiedTitle\"")
+            if (!isAutoTriggered) {
+              snackbarHostState.showSnackbar("Đã tìm thấy lời cho \"$identifiedTitle\"")
+            }
           } else {
             lyricsStatusMsg = "Nhận diện được \"$identifiedTitle\" nhưng LRCLIB chưa có lời."
           }
@@ -400,6 +429,113 @@ fun MusicCTvApp(
       } finally {
         isLoadingLyrics = false
         lyricsLoadingMsg = null
+      }
+    }
+  }
+
+  fun fetchAutoLyricsForCurrentTrack(forceRefresh: Boolean = false) {
+    val active = playbackState.currentTrack ?: return
+    val entity = currentTrackEntity
+    scope.launch {
+      isLoadingLyrics = true
+      lyricsLoadingMsg = if (forceRefresh) {
+        "Đang tìm lời đồng bộ (.lrc) trên LRCLIB..."
+      } else {
+        "Đang kiểm tra lời đồng bộ từ Đám mây & LRCLIB..."
+      }
+      lyricsStatusMsg = null
+      var handedOffToAi = false
+      lyricsRepo.fetchLyrics(
+        trackId = active.trackId,
+        title = active.title,
+        artist = active.artist,
+        album = active.album,
+        durationMs = playbackState.durationMs.takeIf { it > 0L } ?: active.durationMs,
+        forceRemoteRefresh = forceRefresh,
+        localFilePath = entity?.localFilePath
+      ).onSuccess { result ->
+        when (result) {
+          is AutoLyricsResult.Found -> lyricsStatusMsg = null
+          is AutoLyricsResult.GenericTitleSkipped,
+          AutoLyricsResult.NotFound -> {
+            if (!forceRefresh && autoAiLyricsOnTv && hasAiOrFingerprint && active.trackId !in autoAiAttemptedTrackIds) {
+              autoAiAttemptedTrackIds = autoAiAttemptedTrackIds + active.trackId
+              handedOffToAi = true
+              recognizeLyricsWithAiOrFingerprint(isAutoTriggered = true)
+            } else {
+              lyricsStatusMsg = if (result is AutoLyricsResult.GenericTitleSkipped) {
+                "Tên file \"${result.currentTitle}\" chưa rõ — bấm Nhận diện AI / Sóng âm."
+              } else {
+                "Chưa tìm thấy lời .lrc khớp cho bài này."
+              }
+            }
+          }
+        }
+      }.onFailure { err ->
+        lyricsStatusMsg = err.localizedMessage ?: "Lỗi khi tải lời bài hát."
+      }
+      if (!handedOffToAi) {
+        isLoadingLyrics = false
+        lyricsLoadingMsg = null
+      }
+    }
+  }
+
+  fun scanQueueLyricsWithAi() {
+    if (isScanningQueueLyrics) return
+    val queue = playbackState.queue
+    if (queue.isEmpty()) return
+    scope.launch {
+      isScanningQueueLyrics = true
+      var foundCount = 0
+      var checkedCount = 0
+      try {
+        for (item in queue) {
+          val cached = lyricsRepo.getCachedLyrics(item.trackId)
+          if (cached != null) continue
+          checkedCount++
+          val lrclibRes = lyricsRepo.fetchLyrics(
+            trackId = item.trackId,
+            title = item.title,
+            artist = item.artist,
+            album = item.album,
+            durationMs = item.durationMs,
+            forceRemoteRefresh = false
+          ).getOrNull()
+          if (lrclibRes is AutoLyricsResult.Found) {
+            foundCount++
+            continue
+          }
+          if (aiLyricsService.isConfigured()) {
+            val aiTitle = aiLyricsService.identifySongFromTitle(
+              rawTitle = item.title,
+              rawArtist = item.artist,
+              rawAlbum = item.album
+            ).getOrNull()
+            if (aiTitle != null && aiTitle.isUsable) {
+              val aiFound = lyricsRepo.fetchLyrics(
+                trackId = item.trackId,
+                title = aiTitle.title,
+                artist = aiTitle.artist.orEmpty(),
+                album = item.album,
+                durationMs = item.durationMs,
+                forceRemoteRefresh = true,
+                originOverride = LyricsRepository.SOURCE_AI_FINGERPRINT
+              ).getOrNull()
+              if (aiFound is AutoLyricsResult.Found) {
+                foundCount++
+              }
+            }
+          }
+        }
+        val msg = if (checkedCount == 0) {
+          "Tất cả bài trong hàng đợi đã có lời!"
+        } else {
+          "AI đã rà $checkedCount bài thiếu lời: tìm thấy $foundCount lời mới"
+        }
+        snackbarHostState.showSnackbar(msg)
+      } finally {
+        isScanningQueueLyrics = false
       }
     }
   }
@@ -416,7 +552,7 @@ fun MusicCTvApp(
     }
   }
 
-  // Real-time Phone -> Android TV Cast / Remote Control receiver (polls every 2s while signed in)
+  // Real-time Phone -> Android TV Cast / Remote Control receiver
   LaunchedEffect(syncState.isSignedIn) {
     if (!syncState.isSignedIn || !tvRemoteCastManager.isConfigured) return@LaunchedEffect
     while (isActive) {
@@ -478,9 +614,15 @@ fun MusicCTvApp(
     }
   }
 
-  BackHandler(enabled = selectedAlbumKey != null || selectedPlaylistId != null || selectedTab != TvNavTab.HOME) {
+  BackHandler(
+    enabled = isFullscreenKaraoke || selectedAlbumKey != null || selectedPlaylistId != null || selectedTab != TvNavTab.HOME
+  ) {
     when {
-      selectedAlbumKey != null -> selectedAlbumKey = null
+      isFullscreenKaraoke -> isFullscreenKaraoke = false
+      selectedAlbumKey != null -> {
+        lastOpenedAlbumKey = selectedAlbumKey
+        selectedAlbumKey = null
+      }
       selectedPlaylistId != null -> selectedPlaylistId = null
       selectedTab != TvNavTab.HOME -> selectedTab = TvNavTab.HOME
     }
@@ -506,9 +648,373 @@ fun MusicCTvApp(
         true
       }
   ) {
-    Row(modifier = Modifier.fillMaxSize()) {
-      // ================= COLLAPSIBLE TV NAVIGATION RAIL =================
-      TvCollapsibleNavigationRail(
+    // ================= MAIN CONTENT + SINGLE-FOCUS BOTTOM MINIPLAYER =================
+    // Fixed `72.dp` start offset guarantees ZERO relayout when the Overlay Sidebar expands!
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(start = if (isFullscreenKaraoke) 0.dp else 72.dp)
+    ) {
+      Box(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth()
+      ) {
+        when (selectedTab) {
+          TvNavTab.HOME -> {
+            TvHomeScreen(
+              handoffCandidate = handoffCandidate,
+              albums = albums,
+              recentTracks = recentTracks,
+              listeningStats = listeningStats,
+              allTracksCount = allTracks.size,
+              syncState = syncState,
+              isRescanning = isRescanning,
+              onPlayHandoff = { candidate ->
+                val albumTracks = albums
+                  .firstOrNull { it.tracks.any { t -> t.id == candidate.track.id } }
+                  ?.tracks
+                  ?: listOf(candidate.track)
+                val idx = albumTracks.indexOfFirst { it.id == candidate.track.id }.coerceAtLeast(0)
+                playbackController.playTracksAtPosition(
+                  tracks = albumTracks,
+                  startIndex = idx,
+                  startPositionMs = candidate.resumePositionMs
+                )
+                selectedTab = TvNavTab.NOW_PLAYING
+              },
+              onOpenAlbum = { album ->
+                lastOpenedAlbumKey = album.key
+                selectedAlbumKey = album.key
+                selectedTab = TvNavTab.ALBUMS
+              },
+              onQuickPlayAlbum = { album ->
+                if (album.tracks.isNotEmpty()) {
+                  playbackController.playTracks(album.tracks, 0)
+                  selectedTab = TvNavTab.NOW_PLAYING
+                }
+              },
+              onOpenAllAlbums = {
+                selectedAlbumKey = null
+                selectedTab = TvNavTab.ALBUMS
+              },
+              onOpenSearch = {
+                selectedTab = TvNavTab.SEARCH
+              },
+              onPlayTrack = { track, queue ->
+                val idx = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                playbackController.playTracks(queue, idx)
+                selectedTab = TvNavTab.NOW_PLAYING
+              },
+              onShuffleAll = {
+                if (allTracks.isNotEmpty()) {
+                  playbackController.playTracks(allTracks.shuffled(), 0)
+                  selectedTab = TvNavTab.NOW_PLAYING
+                }
+              },
+              onSyncNow = { triggerSyncAndAutoScan() },
+              onRescanAllSources = {
+                scope.launch {
+                  isRescanning = true
+                  var totalAdded = 0
+                  var rescanned = 0
+                  for (src in savedSources) {
+                    libraryRepo.rescanSavedSource(
+                      source = src,
+                      googleDriveProvider = googleDriveProvider,
+                      multiHostCloudProvider = multiHostCloudProvider,
+                      megaPublicProvider = megaPublicProvider
+                    ).onSuccess { outcome ->
+                      rescanned++
+                      totalAdded += outcome.newTracksAdded
+                    }
+                  }
+                  isRescanning = false
+                  snackbarHostState.showSnackbar("Đã quét lại $rescanned nguồn (+$totalAdded bài mới)")
+                }
+              },
+              onOpenPairing = { showPairingDialog = true }
+            )
+          }
+
+          TvNavTab.SEARCH -> {
+            TvSearchScreen(
+              albums = albums,
+              allTracks = allTracks,
+              currentTrackId = currentTrackId,
+              onOpenAlbum = { album ->
+                lastOpenedAlbumKey = album.key
+                selectedAlbumKey = album.key
+                selectedTab = TvNavTab.ALBUMS
+              },
+              onQuickPlayAlbum = { album ->
+                if (album.tracks.isNotEmpty()) {
+                  playbackController.playTracks(album.tracks, 0)
+                  selectedTab = TvNavTab.NOW_PLAYING
+                }
+              },
+              onPlayTrack = { track, queue ->
+                val idx = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                playbackController.playTracks(queue, idx)
+                selectedTab = TvNavTab.NOW_PLAYING
+              },
+              onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+            )
+          }
+
+          TvNavTab.ALBUMS -> {
+            val detail = activeAlbum
+            if (detail != null) {
+              TvAlbumDetailScreen(
+                album = detail,
+                currentTrackId = currentTrackId,
+                isRescanning = isRescanning,
+                onBack = {
+                  lastOpenedAlbumKey = detail.key
+                  selectedAlbumKey = null
+                },
+                onPlayAll = {
+                  playbackController.playTracks(detail.tracks, 0)
+                  selectedTab = TvNavTab.NOW_PLAYING
+                },
+                onShufflePlay = {
+                  playbackController.playTracks(detail.tracks.shuffled(), 0)
+                  selectedTab = TvNavTab.NOW_PLAYING
+                },
+                onRescanAlbum = {
+                  scope.launch {
+                    isRescanning = true
+                    libraryRepo.rescanAlbum(
+                      album = detail,
+                      googleDriveProvider = googleDriveProvider,
+                      multiHostCloudProvider = multiHostCloudProvider,
+                      megaPublicProvider = megaPublicProvider
+                    ).onSuccess { outcome ->
+                      snackbarHostState.showSnackbar(
+                        "Quét lại \"${outcome.sourceName}\": ${outcome.totalTracks} bài (+${outcome.newTracksAdded} mới)"
+                      )
+                    }.onFailure { err ->
+                      snackbarHostState.showSnackbar(err.localizedMessage ?: "Không thể quét lại album")
+                    }
+                    isRescanning = false
+                  }
+                },
+                onPlayTrackAt = { idx ->
+                  playbackController.playTracks(detail.tracks, idx)
+                  selectedTab = TvNavTab.NOW_PLAYING
+                }
+              )
+            } else {
+              TvAlbumsGridScreen(
+                albums = albums,
+                lastOpenedAlbumKey = lastOpenedAlbumKey,
+                onSelectAlbum = { album ->
+                  lastOpenedAlbumKey = album.key
+                  selectedAlbumKey = album.key
+                },
+                onQuickPlayAlbum = { album ->
+                  if (album.tracks.isNotEmpty()) {
+                    playbackController.playTracks(album.tracks, 0)
+                    selectedTab = TvNavTab.NOW_PLAYING
+                  }
+                },
+                onOpenSearch = { selectedTab = TvNavTab.SEARCH }
+              )
+            }
+          }
+
+          TvNavTab.PLAYLISTS -> {
+            val activePlaylistId = selectedPlaylistId
+            if (activePlaylistId != null) {
+              val (playlistTitle, tracksToShow) = when (activePlaylistId) {
+                PlaylistRepository.SMART_FAVORITES_ID -> "Bài hát yêu thích" to favoriteTracks
+                SMART_LOSSLESS_ID -> "Nhạc Lossless Hi-Res" to losslessTracks
+                SMART_RECENT_ID -> "Nghe gần đây" to recentTracks
+                SMART_TOP_ID -> "Top nghe nhiều nhất" to listeningStats.topTracks
+                else -> (playlistSummaries.firstOrNull { it.playlist.id == activePlaylistId }?.playlist?.name ?: "Playlist") to selectedUserPlaylistTracks
+              }
+              TvPlaylistDetailScreen(
+                title = playlistTitle,
+                subtitle = "${tracksToShow.size} bài hát",
+                tracks = tracksToShow,
+                currentTrackId = currentTrackId,
+                onBack = { selectedPlaylistId = null },
+                onPlayAll = {
+                  playbackController.playTracks(tracksToShow, 0)
+                  selectedTab = TvNavTab.NOW_PLAYING
+                },
+                onShufflePlay = {
+                  playbackController.playTracks(tracksToShow.shuffled(), 0)
+                  selectedTab = TvNavTab.NOW_PLAYING
+                },
+                onPlayTrackAt = { idx ->
+                  playbackController.playTracks(tracksToShow, idx)
+                  selectedTab = TvNavTab.NOW_PLAYING
+                }
+              )
+            } else {
+              TvPlaylistsScreen(
+                favoriteTracks = favoriteTracks,
+                losslessTracksCount = losslessTracks.size,
+                recentTracksCount = recentTracks.size,
+                topTracksCount = listeningStats.topTracks.size,
+                playlists = playlistSummaries,
+                onOpenFavorites = { selectedPlaylistId = PlaylistRepository.SMART_FAVORITES_ID },
+                onOpenLosslessSmart = { selectedPlaylistId = SMART_LOSSLESS_ID },
+                onOpenRecentSmart = { selectedPlaylistId = SMART_RECENT_ID },
+                onOpenTopSmart = { selectedPlaylistId = SMART_TOP_ID },
+                onOpenPlaylist = { summary -> selectedPlaylistId = summary.playlist.id }
+              )
+            }
+          }
+
+          TvNavTab.NOW_PLAYING -> {
+            TvPlayerScreen(
+              playbackState = playbackState,
+              positionMsFlow = playbackController.positionMsFlow,
+              isFavorite = currentTrackEntity?.isFavorite == true,
+              parsedLyrics = parsedLyrics,
+              isLoadingLyrics = isLoadingLyrics,
+              lyricsLoadingMessage = lyricsLoadingMsg,
+              lyricsStatusMessage = lyricsStatusMsg,
+              hasAiOrFingerprint = hasAiOrFingerprint,
+              eqState = eqState,
+              eqPresets = eqPresets,
+              isFullscreenKaraoke = isFullscreenKaraoke,
+              onToggleFullscreenKaraoke = { isFullscreenKaraoke = it },
+              onTogglePlayPause = playbackController::togglePlayPause,
+              onSkipNext = playbackController::skipToNext,
+              onSkipPrevious = playbackController::skipToPrevious,
+              onSeekTo = playbackController::seekTo,
+              onSeekBy = playbackController::seekBy,
+              onSkipToQueueIndex = playbackController::skipToQueueIndex,
+              onToggleShuffle = playbackController::toggleShuffle,
+              onCycleRepeat = playbackController::cycleRepeatMode,
+              onToggleFavorite = {
+                currentTrackEntity?.let { track ->
+                  scope.launch { libraryRepo.toggleFavorite(track) }
+                }
+              },
+              onFetchAutoLyrics = { fetchAutoLyricsForCurrentTrack(forceRefresh = true) },
+              onRecognizeLyricsWithAi = { recognizeLyricsWithAiOrFingerprint(isAutoTriggered = false) },
+              isScanningQueueLyrics = isScanningQueueLyrics,
+              onScanQueueLyricsWithAi = { scanQueueLyricsWithAi() },
+              onAdjustLyricsOffset = { newOffsetMs ->
+                currentTrackId?.let { id ->
+                  scope.launch { lyricsRepo.updateLyricsOffset(id, newOffsetMs) }
+                }
+              },
+              onSelectEqPreset = audioEqController::selectPreset,
+              onToggleEqEnabled = audioEqController::setEnabled,
+              onSelectOutputMode = audioEqController::setOutputMode,
+              onAdjustPreamp = audioEqController::setPreamp,
+              onAdjustBass = audioEqController::setBassBoost,
+              onAdjustTreble = audioEqController::setTreble,
+              onStartSleepTimerMinutes = playbackController::startSleepTimerMinutes,
+              onStartSleepTimerEndOfTrack = playbackController::startSleepTimerEndOfTrack,
+              onCancelSleepTimer = playbackController::cancelSleepTimer
+            )
+          }
+
+          TvNavTab.SETTINGS -> {
+            TvSettingsScreen(
+              syncState = syncState,
+              connectedDriveAccounts = connectedDriveAccounts,
+              hasLongLivedDriveToken = hasLongLivedDriveToken,
+              isGooglePlayServicesAvailable = isPlayServicesAvailable,
+              isConnectingDrive = isConnectingDrive,
+              eqState = eqState,
+              eqPresets = eqPresets,
+              audioProSettings = audioProSettings,
+              themeMode = themeMode,
+              updateState = updateState,
+              isRescanning = isRescanning,
+              isPreviewMode = isPreviewMode,
+              onOpenPairingDialog = { showPairingDialog = true },
+              onOpenEmailLoginDialog = { showEmailAuthDialog = true },
+              onConnectGoogleDrive = { launchGoogleDriveConnectOnTv() },
+              onSyncNow = { triggerSyncAndAutoScan() },
+              onToggleSyncLyrics = { enabled ->
+                scope.launch { cloudSyncManager.setSyncLyricsEnabled(enabled) }
+              },
+              autoAiLyricsOnTv = autoAiLyricsOnTv,
+              onToggleAutoAiLyricsOnTv = { enabled ->
+                scope.launch { playbackPreferences.saveAutoAiLyricsOnTv(enabled) }
+              },
+              onRescanAllSources = {
+                scope.launch {
+                  isRescanning = true
+                  val summary = libraryRepo.rescanAllSavedSources(
+                    sources = savedSources,
+                    googleDriveProvider = googleDriveProvider,
+                    multiHostCloudProvider = multiHostCloudProvider,
+                    megaPublicProvider = megaPublicProvider
+                  )
+                  isRescanning = false
+                  val badCount = summary.problematicItems.size
+                  val msg = if (badCount > 0) {
+                    "Quét lại ${summary.totalSourcesScanned} nguồn (+${summary.totalNewTracksAdded} bài) • Cảnh báo $badCount nguồn mất bài/lỗi!"
+                  } else {
+                    "Quét lại ${summary.totalSourcesScanned} nguồn hoàn tất (+${summary.totalNewTracksAdded} bài mới)"
+                  }
+                  snackbarHostState.showSnackbar(msg)
+                }
+              },
+              onSignOut = {
+                scope.launch {
+                  cloudSyncManager.signOut()
+                  snackbarHostState.showSnackbar("Đã đăng xuất tài khoản Music-C trên TV")
+                }
+              },
+              onToggleEqEnabled = audioEqController::setEnabled,
+              onSelectEqPreset = audioEqController::selectPreset,
+              onSelectOutputMode = audioEqController::setOutputMode,
+              onSelectDecoderMode = audioEqController::setDecoderMode,
+              onAdjustPreamp = audioEqController::setPreamp,
+              onAdjustBass = audioEqController::setBassBoost,
+              onAdjustTreble = audioEqController::setTreble,
+              onToggleSkipSilence = { enabled ->
+                scope.launch { playbackPreferences.saveSkipSilence(enabled) }
+              },
+              onSelectCrossfadeSeconds = { sec ->
+                scope.launch { playbackPreferences.saveCrossfadeSeconds(sec) }
+              },
+              onSelectThemeMode = { mode ->
+                scope.launch { playbackPreferences.saveThemeMode(mode) }
+              },
+              onCheckForUpdates = {
+                scope.launch { appUpdateManager.checkForUpdates(silent = false) }
+              },
+              onStartUpdateDownload = { release ->
+                scope.launch { appUpdateManager.downloadAndVerifyApk(release) }
+              },
+              onExitPreviewMode = onExitPreviewMode
+            )
+          }
+        }
+      }
+
+      // Single-focus compact MiniPlayer (never traps D-Pad focus with 3 sub-buttons)
+      if (!isFullscreenKaraoke && playbackState.hasActiveTrack && selectedTab != TvNavTab.NOW_PLAYING) {
+        TvBottomMiniPlayer(
+          state = playbackState,
+          positionMsFlow = playbackController.positionMsFlow,
+          onOpenNowPlaying = { selectedTab = TvNavTab.NOW_PLAYING }
+        )
+      }
+    }
+
+    // ================= FLOATING OVERLAY TV NAVIGATION RAIL (0% CONTENT RELAYOUT!) =================
+    if (!isFullscreenKaraoke) {
+      if (isSidebarFocused) {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .zIndex(2f)
+            .background(Color.Black.copy(alpha = 0.36f))
+        )
+      }
+      TvOverlayNavigationRail(
         selectedTab = selectedTab,
         expanded = isSidebarFocused,
         hasActiveTrack = playbackState.hasActiveTrack,
@@ -520,296 +1026,28 @@ fun MusicCTvApp(
           selectedTab = tab
           if (tab != TvNavTab.ALBUMS) selectedAlbumKey = null
           if (tab != TvNavTab.PLAYLISTS) selectedPlaylistId = null
+          if (tab != TvNavTab.NOW_PLAYING) isFullscreenKaraoke = false
         },
-        onExitPreviewMode = onExitPreviewMode
-      )
-
-      // ================= MAIN CONTENT + BOTTOM MINIPLAYER =================
-      Column(
+        onExitPreviewMode = onExitPreviewMode,
         modifier = Modifier
-          .weight(1f)
-          .fillMaxHeight()
-      ) {
-        Box(
-          modifier = Modifier
-            .weight(1f)
-            .fillMaxWidth()
-        ) {
-          when (selectedTab) {
-            TvNavTab.HOME -> {
-              TvHomeScreen(
-                handoffCandidate = handoffCandidate,
-                albums = albums,
-                recentTracks = recentTracks,
-                listeningStats = listeningStats,
-                allTracksCount = allTracks.size,
-                syncState = syncState,
-                isRescanning = isRescanning,
-                onPlayHandoff = { candidate ->
-                  val albumTracks = albums
-                    .firstOrNull { it.tracks.any { t -> t.id == candidate.track.id } }
-                    ?.tracks
-                    ?: listOf(candidate.track)
-                  val idx = albumTracks.indexOfFirst { it.id == candidate.track.id }.coerceAtLeast(0)
-                  playbackController.playTracks(albumTracks, idx)
-                  selectedTab = TvNavTab.NOW_PLAYING
-                },
-                onOpenAlbum = { album ->
-                  selectedAlbumKey = album.key
-                  selectedTab = TvNavTab.ALBUMS
-                },
-                onPlayTrack = { track, queue ->
-                  val idx = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-                  playbackController.playTracks(queue, idx)
-                  selectedTab = TvNavTab.NOW_PLAYING
-                },
-                onShuffleAll = {
-                  if (allTracks.isNotEmpty()) {
-                    playbackController.playTracks(allTracks.shuffled(), 0)
-                    selectedTab = TvNavTab.NOW_PLAYING
-                  }
-                },
-                onSyncNow = { triggerSyncAndAutoScan() },
-                onRescanAllSources = {
-                  scope.launch {
-                    isRescanning = true
-                    var totalAdded = 0
-                    var rescanned = 0
-                    for (src in savedSources) {
-                      libraryRepo.rescanSavedSource(
-                        source = src,
-                        googleDriveProvider = googleDriveProvider,
-                        multiHostCloudProvider = multiHostCloudProvider,
-                        megaPublicProvider = megaPublicProvider
-                      ).onSuccess { outcome ->
-                        rescanned++
-                        totalAdded += outcome.newTracksAdded
-                      }
-                    }
-                    isRescanning = false
-                    snackbarHostState.showSnackbar("Đã quét lại $rescanned nguồn (+$totalAdded bài mới)")
-                  }
-                },
-                onOpenPairing = { showPairingDialog = true }
-              )
-            }
-
-            TvNavTab.ALBUMS -> {
-              val detail = activeAlbum
-              if (detail != null) {
-                TvAlbumDetailScreen(
-                  album = detail,
-                  currentTrackId = currentTrackId,
-                  isRescanning = isRescanning,
-                  onBack = { selectedAlbumKey = null },
-                  onPlayAll = {
-                    playbackController.playTracks(detail.tracks, 0)
-                    selectedTab = TvNavTab.NOW_PLAYING
-                  },
-                  onShufflePlay = {
-                    playbackController.playTracks(detail.tracks.shuffled(), 0)
-                    selectedTab = TvNavTab.NOW_PLAYING
-                  },
-                  onRescanAlbum = {
-                    scope.launch {
-                      isRescanning = true
-                      libraryRepo.rescanAlbum(
-                        album = detail,
-                        googleDriveProvider = googleDriveProvider,
-                        multiHostCloudProvider = multiHostCloudProvider,
-                        megaPublicProvider = megaPublicProvider
-                      ).onSuccess { outcome ->
-                        snackbarHostState.showSnackbar(
-                          "Quét lại \"${outcome.sourceName}\": ${outcome.totalTracks} bài (+${outcome.newTracksAdded} mới)"
-                        )
-                      }.onFailure { err ->
-                        snackbarHostState.showSnackbar(err.localizedMessage ?: "Không thể quét lại album")
-                      }
-                      isRescanning = false
-                    }
-                  },
-                  onPlayTrackAt = { idx ->
-                    playbackController.playTracks(detail.tracks, idx)
-                    selectedTab = TvNavTab.NOW_PLAYING
-                  }
-                )
-              } else {
-                TvAlbumsGridScreen(
-                  albums = albums,
-                  onSelectAlbum = { album -> selectedAlbumKey = album.key }
-                )
-              }
-            }
-
-            TvNavTab.PLAYLISTS -> {
-              val activePlaylistId = selectedPlaylistId
-              if (activePlaylistId != null) {
-                val isFavorites = activePlaylistId == PlaylistRepository.SMART_FAVORITES_ID
-                val playlistTitle = if (isFavorites) {
-                  "Bài hát yêu thích"
-                } else {
-                  playlistSummaries.firstOrNull { it.playlist.id == activePlaylistId }?.playlist?.name ?: "Playlist"
-                }
-                TvPlaylistDetailScreen(
-                  title = playlistTitle,
-                  subtitle = "${selectedPlaylistTracks.size} bài hát",
-                  tracks = selectedPlaylistTracks,
-                  currentTrackId = currentTrackId,
-                  onBack = { selectedPlaylistId = null },
-                  onPlayAll = {
-                    playbackController.playTracks(selectedPlaylistTracks, 0)
-                    selectedTab = TvNavTab.NOW_PLAYING
-                  },
-                  onShufflePlay = {
-                    playbackController.playTracks(selectedPlaylistTracks.shuffled(), 0)
-                    selectedTab = TvNavTab.NOW_PLAYING
-                  },
-                  onPlayTrackAt = { idx ->
-                    playbackController.playTracks(selectedPlaylistTracks, idx)
-                    selectedTab = TvNavTab.NOW_PLAYING
-                  }
-                )
-              } else {
-                TvPlaylistsScreen(
-                  favoriteTracks = favoriteTracks,
-                  playlists = playlistSummaries,
-                  onOpenFavorites = { selectedPlaylistId = PlaylistRepository.SMART_FAVORITES_ID },
-                  onOpenPlaylist = { summary -> selectedPlaylistId = summary.playlist.id }
-                )
-              }
-            }
-
-            TvNavTab.NOW_PLAYING -> {
-              TvPlayerScreen(
-                playbackState = playbackState,
-                isFavorite = currentTrackEntity?.isFavorite == true,
-                parsedLyrics = parsedLyrics,
-                isLoadingLyrics = isLoadingLyrics,
-                lyricsLoadingMessage = lyricsLoadingMsg,
-                lyricsStatusMessage = lyricsStatusMsg,
-                hasAiOrFingerprint = hasAiOrFingerprint,
-                eqState = eqState,
-                eqPresets = eqPresets,
-                onTogglePlayPause = playbackController::togglePlayPause,
-                onSkipNext = playbackController::skipToNext,
-                onSkipPrevious = playbackController::skipToPrevious,
-                onSeekTo = playbackController::seekTo,
-                onSeekBy = playbackController::seekBy,
-                onSkipToQueueIndex = playbackController::skipToQueueIndex,
-                onToggleShuffle = playbackController::toggleShuffle,
-                onCycleRepeat = playbackController::cycleRepeatMode,
-                onToggleFavorite = {
-                  currentTrackEntity?.let { track ->
-                    scope.launch { libraryRepo.toggleFavorite(track) }
-                  }
-                },
-                onFetchAutoLyrics = { fetchAutoLyricsForCurrentTrack(forceRefresh = true) },
-                onRecognizeLyricsWithAi = { recognizeLyricsWithAiOrFingerprint() },
-                onAdjustLyricsOffset = { newOffsetMs ->
-                  currentTrackId?.let { id ->
-                    scope.launch { lyricsRepo.updateLyricsOffset(id, newOffsetMs) }
-                  }
-                },
-                onSelectEqPreset = audioEqController::selectPreset,
-                onToggleEqEnabled = audioEqController::setEnabled,
-                onStartSleepTimerMinutes = playbackController::startSleepTimerMinutes,
-                onStartSleepTimerEndOfTrack = playbackController::startSleepTimerEndOfTrack,
-                onCancelSleepTimer = playbackController::cancelSleepTimer
-              )
-            }
-
-            TvNavTab.SETTINGS -> {
-              TvSettingsScreen(
-                syncState = syncState,
-                connectedDriveAccounts = connectedDriveAccounts,
-                hasLongLivedDriveToken = hasLongLivedDriveToken,
-                isGooglePlayServicesAvailable = isPlayServicesAvailable,
-                isConnectingDrive = isConnectingDrive,
-                eqState = eqState,
-                eqPresets = eqPresets,
-                audioProSettings = audioProSettings,
-                themeMode = themeMode,
-                updateState = updateState,
-                isRescanning = isRescanning,
-                isPreviewMode = isPreviewMode,
-                onOpenPairingDialog = { showPairingDialog = true },
-                onOpenEmailLoginDialog = { showEmailAuthDialog = true },
-                onConnectGoogleDrive = { launchGoogleDriveConnectOnTv() },
-                onSyncNow = { triggerSyncAndAutoScan() },
-                onRescanAllSources = {
-                  scope.launch {
-                    isRescanning = true
-                    var rescanned = 0
-                    var added = 0
-                    for (src in savedSources) {
-                      libraryRepo.rescanSavedSource(
-                        source = src,
-                        googleDriveProvider = googleDriveProvider,
-                        multiHostCloudProvider = multiHostCloudProvider,
-                        megaPublicProvider = megaPublicProvider
-                      ).onSuccess { outcome ->
-                        rescanned++
-                        added += outcome.newTracksAdded
-                      }
-                    }
-                    isRescanning = false
-                    snackbarHostState.showSnackbar("Quét lại $rescanned nguồn hoàn tất (+$added bài mới)")
-                  }
-                },
-                onSignOut = {
-                  scope.launch {
-                    cloudSyncManager.signOut()
-                    snackbarHostState.showSnackbar("Đã đăng xuất tài khoản Music-C trên TV")
-                  }
-                },
-                onToggleEqEnabled = audioEqController::setEnabled,
-                onSelectEqPreset = audioEqController::selectPreset,
-                onToggleSkipSilence = { enabled ->
-                  scope.launch { playbackPreferences.saveSkipSilence(enabled) }
-                },
-                onSelectCrossfadeSeconds = { sec ->
-                  scope.launch { playbackPreferences.saveCrossfadeSeconds(sec) }
-                },
-                onSelectThemeMode = { mode ->
-                  scope.launch { playbackPreferences.saveThemeMode(mode) }
-                },
-                onCheckForUpdates = {
-                  scope.launch { appUpdateManager.checkForUpdates(silent = false) }
-                },
-                onStartUpdateDownload = { release ->
-                  scope.launch { appUpdateManager.downloadAndVerifyApk(release) }
-                },
-                onExitPreviewMode = onExitPreviewMode
-              )
-            }
-          }
-        }
-
-        // Compact bottom MiniPlayer when playing outside Now Playing screen
-        if (playbackState.hasActiveTrack && selectedTab != TvNavTab.NOW_PLAYING) {
-          TvBottomMiniPlayer(
-            state = playbackState,
-            onOpenNowPlaying = { selectedTab = TvNavTab.NOW_PLAYING },
-            onTogglePlayPause = playbackController::togglePlayPause,
-            onSkipNext = playbackController::skipToNext
-          )
-        }
-      }
+          .align(Alignment.CenterStart)
+          .zIndex(3f)
+      )
     }
 
-    // Sleek dark top-right Toast (never covers bottom playback controls!)
+    // Sleek dark top-right Toast
     SnackbarHost(
       hostState = snackbarHostState,
       modifier = Modifier
         .align(Alignment.TopEnd)
+        .zIndex(4f)
         .padding(top = 16.dp, end = 24.dp)
         .widthIn(max = 430.dp)
     ) { data ->
       Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f),
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
-        shadowElevation = 8.dp
+        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
       ) {
         Text(
           text = data.visuals.message,
@@ -891,7 +1129,7 @@ fun MusicCTvApp(
 }
 
 @Composable
-private fun TvCollapsibleNavigationRail(
+private fun TvOverlayNavigationRail(
   selectedTab: TvNavTab,
   expanded: Boolean,
   hasActiveTrack: Boolean,
@@ -900,30 +1138,24 @@ private fun TvCollapsibleNavigationRail(
   isPreviewMode: Boolean,
   onFocusChanged: (Boolean) -> Unit,
   onSelectTab: (TvNavTab) -> Unit,
-  onExitPreviewMode: () -> Unit
+  onExitPreviewMode: () -> Unit,
+  modifier: Modifier = Modifier
 ) {
-  val railWidth by animateDpAsState(
-    targetValue = if (expanded) 204.dp else 72.dp,
-    animationSpec = tween(durationMillis = 160),
-    label = "tvRailWidth"
-  )
-
   Surface(
-    modifier = Modifier
-      .width(railWidth)
+    modifier = modifier
+      .width(if (expanded) 208.dp else 72.dp)
       .fillMaxHeight()
       .onFocusChanged { onFocusChanged(it.hasFocus) },
-    color = MaterialTheme.colorScheme.surface,
-    tonalElevation = 4.dp
+    color = MaterialTheme.colorScheme.surface.copy(alpha = if (expanded) 0.97f else 1f),
+    border = if (expanded) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)) else null
   ) {
     Column(
       modifier = Modifier
         .fillMaxSize()
-        .padding(start = 12.dp, end = 10.dp, top = 16.dp, bottom = 16.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+        .padding(start = 12.dp, end = 10.dp, top = 14.dp, bottom = 14.dp),
+      verticalArrangement = Arrangement.spacedBy(7.dp),
       horizontalAlignment = if (expanded) Alignment.Start else Alignment.CenterHorizontally
     ) {
-      // Brand Logo
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -964,9 +1196,8 @@ private fun TvCollapsibleNavigationRail(
         }
       }
 
-      Spacer(Modifier.height(6.dp))
+      Spacer(Modifier.height(4.dp))
 
-      // 5 Main TV Tabs
       TvNavTab.entries.forEach { tab ->
         val isSelected = selectedTab == tab
         TvFocusableSurface(
@@ -989,7 +1220,7 @@ private fun TvCollapsibleNavigationRail(
               .fillMaxWidth()
               .padding(
                 horizontal = if (expanded) 12.dp else 0.dp,
-                vertical = 12.dp
+                vertical = 11.dp
               ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = if (expanded) Arrangement.spacedBy(10.dp) else Arrangement.Center
@@ -1065,101 +1296,93 @@ private fun TvCollapsibleNavigationRail(
 @Composable
 private fun TvBottomMiniPlayer(
   state: PlaybackUiState,
-  onOpenNowPlaying: () -> Unit,
-  onTogglePlayPause: () -> Unit,
-  onSkipNext: () -> Unit
+  positionMsFlow: StateFlow<Long>,
+  onOpenNowPlaying: () -> Unit
 ) {
   val track = state.currentTrack ?: return
-  Surface(
+  TvFocusableSurface(
+    onClick = onOpenNowPlaying,
+    focusedScale = 1.01f,
+    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
     modifier = Modifier
       .fillMaxWidth()
-      .padding(start = 18.dp, end = 24.dp, top = 4.dp, bottom = 12.dp),
-    shape = RoundedCornerShape(16.dp),
-    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
-    tonalElevation = 6.dp
+      .padding(start = 18.dp, end = 24.dp, top = 4.dp, bottom = 10.dp)
   ) {
-    Column {
-      LinearProgressIndicator(
-        progress = { state.progressFraction },
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(2.5.dp),
-        color = MaterialTheme.colorScheme.primary,
-        trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.2f)
+    Column(modifier = Modifier.fillMaxWidth()) {
+      TvMiniPlayerLeafProgress(
+        durationMs = state.durationMs,
+        positionMsFlow = positionMsFlow
       )
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 12.dp, vertical = 7.dp),
+          .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
       ) {
-        TvFocusableSurface(
-          onClick = onOpenNowPlaying,
-          focusedScale = 1.012f,
-          containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.01f),
-          unfocusedBorderColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0f),
-          modifier = Modifier.weight(1f)
+        TrackArtworkBox(
+          artworkUrl = track.artworkUrl,
+          modifier = Modifier.size(38.dp),
+          cornerRadiusDp = 9,
+          decodeSizePx = 120
+        )
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = track.title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+          )
+          Text(
+            text = "${track.artist} • ${track.album}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+          )
+        }
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
         ) {
           Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(4.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
           ) {
-            TrackArtworkBox(
-              artworkUrl = track.artworkUrl,
-              modifier = Modifier.size(40.dp),
-              cornerRadiusDp = 9
-            )
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = track.title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-              )
-              Text(
-                text = "${track.artist} • ${track.album}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-              )
-            }
-          }
-        }
-
-        TvActionButton(
-          onClick = onTogglePlayPause,
-          primary = true,
-          contentPadding = PaddingValues(10.dp)
-        ) {
-          if (state.isBuffering) {
-            CircularProgressIndicator(
-              modifier = Modifier.size(18.dp),
-              strokeWidth = 2.dp,
-              color = MaterialTheme.colorScheme.onPrimary
-            )
-          } else {
             Icon(
               imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-              contentDescription = if (state.isPlaying) "Tạm dừng" else "Phát",
-              tint = MaterialTheme.colorScheme.onPrimary,
-              modifier = Modifier.size(20.dp)
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(16.dp)
+            )
+            Text(
+              text = "OK mở Đang phát",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.primary,
+              fontWeight = FontWeight.SemiBold
             )
           }
-        }
-
-        TvActionButton(
-          onClick = onSkipNext,
-          contentPadding = PaddingValues(10.dp)
-        ) {
-          Icon(Icons.Rounded.SkipNext, contentDescription = "Bài tiếp theo", modifier = Modifier.size(20.dp))
         }
       }
     }
   }
+}
+
+@Composable
+private fun TvMiniPlayerLeafProgress(
+  durationMs: Long,
+  positionMsFlow: StateFlow<Long>
+) {
+  val pos by positionMsFlow.collectAsStateWithLifecycle()
+  val fraction = if (durationMs > 0L) (pos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+  LinearProgressIndicator(
+    progress = { fraction },
+    modifier = Modifier
+      .fillMaxWidth()
+      .height(2.5.dp),
+    color = MaterialTheme.colorScheme.primary,
+    trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.2f)
+  )
 }

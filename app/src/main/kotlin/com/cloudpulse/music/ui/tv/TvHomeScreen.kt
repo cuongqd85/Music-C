@@ -18,11 +18,13 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,10 +33,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,6 +50,7 @@ import com.cloudpulse.music.playback.HandoffCandidate
 import com.cloudpulse.music.sync.CloudSyncUiState
 import com.cloudpulse.music.ui.player.TrackArtworkBox
 import com.cloudpulse.music.ui.player.formatDurationMs
+import kotlin.math.abs
 
 @Composable
 fun TvHomeScreen(
@@ -58,6 +63,9 @@ fun TvHomeScreen(
   isRescanning: Boolean,
   onPlayHandoff: (HandoffCandidate) -> Unit,
   onOpenAlbum: (AlbumGroup) -> Unit,
+  onQuickPlayAlbum: (AlbumGroup) -> Unit = onOpenAlbum,
+  onOpenAllAlbums: () -> Unit = {},
+  onOpenSearch: () -> Unit = {},
   onPlayTrack: (TrackEntity, List<TrackEntity>) -> Unit,
   onShuffleAll: () -> Unit,
   onSyncNow: () -> Unit,
@@ -65,6 +73,15 @@ fun TvHomeScreen(
   onOpenPairing: () -> Unit,
   modifier: Modifier = Modifier
 ) {
+  // Prioritize recently played & artwork-rich albums on the Home row
+  val featuredAlbums = remember(albums) {
+    albums.sortedWith(
+      compareByDescending<AlbumGroup> { alb -> alb.tracks.maxOfOrNull { it.lastPlayedAtEpochMs ?: 0L } ?: 0L }
+        .thenByDescending { !it.artworkUrl.isNullOrBlank() }
+        .thenByDescending { it.trackCount }
+    ).take(16)
+  }
+
   LazyColumn(
     modifier = modifier.fillMaxSize(),
     contentPadding = PaddingValues(start = 18.dp, end = 24.dp, top = 14.dp, bottom = 18.dp),
@@ -100,6 +117,14 @@ fun TvHomeScreen(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           if (allTracksCount > 0) {
+            TvActionButton(
+              onClick = onOpenSearch,
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
+            ) {
+              Icon(Icons.Rounded.Search, contentDescription = "Tìm kiếm", modifier = Modifier.size(18.dp))
+              Text("Tìm", fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 1)
+            }
+
             TvActionButton(
               onClick = onShuffleAll,
               primary = true,
@@ -219,7 +244,7 @@ fun TvHomeScreen(
                 fontWeight = FontWeight.Bold
               )
               Text(
-                text = "Bấm OK để hiện Mã QR & Mã 8 ký tự trên TV — không cần gõ mật khẩu bằng Remote. Toàn bộ Album Cloud, EQ & API Keys sẽ tự đồng bộ về TV.",
+                text = "Bấm OK để hiện Mã QR & Mã 8 ký tự trên TV — không cần gõ mật khẩu bằng Remote. Toàn bộ Album Cloud, EQ, Lyrics & API Keys sẽ tự đồng bộ về TV.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
               )
@@ -280,7 +305,8 @@ fun TvHomeScreen(
               TrackArtworkBox(
                 artworkUrl = track.artworkUrl,
                 modifier = Modifier.size(76.dp),
-                cornerRadiusDp = 14
+                cornerRadiusDp = 14,
+                decodeSizePx = 220
               )
               Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
@@ -337,12 +363,12 @@ fun TvHomeScreen(
       }
     }
 
-    // Row 2: Featured Albums (clicking always opens Split Album Detail track list!)
-    if (albums.isNotEmpty()) {
+    // Row 2: Featured Albums (OK: Open Album Detail focused on Play All | Play key / Long-OK: Instant Play!)
+    if (featuredAlbums.isNotEmpty()) {
       item {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
           Text(
-            text = "Album nổi bật (${albums.size}) — Bấm OK để mở danh sách bài",
+            text = "Album nổi bật (${albums.size}) — OK: Mở • ▶: Phát ngay",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold
           )
@@ -350,11 +376,55 @@ fun TvHomeScreen(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp)
           ) {
-            items(albums.take(18), key = { it.key }) { album ->
+            items(featuredAlbums, key = { it.key }) { album ->
               TvAlbumCard(
                 album = album,
-                onClick = { onOpenAlbum(album) }
+                onClick = { onOpenAlbum(album) },
+                onQuickPlay = { onQuickPlayAlbum(album) }
               )
+            }
+            if (albums.size > featuredAlbums.size) {
+              item(key = "see_all_albums") {
+                TvFocusableSurface(
+                  onClick = onOpenAllAlbums,
+                  modifier = Modifier.width(168.dp)
+                ) {
+                  Column(
+                    modifier = Modifier
+                      .padding(10.dp)
+                      .height(216.dp)
+                      .fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                  ) {
+                    Box(
+                      modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)),
+                      contentAlignment = Alignment.Center
+                    ) {
+                      Icon(
+                        Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(30.dp)
+                      )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                      text = "Xem tất cả",
+                      style = MaterialTheme.typography.titleMedium,
+                      fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                      text = "${albums.size} Album",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.primary
+                    )
+                  }
+                }
+              }
             }
           }
         }
@@ -417,10 +487,13 @@ fun TvHomeScreen(
 fun TvAlbumCard(
   album: AlbumGroup,
   onClick: () -> Unit,
+  onQuickPlay: (() -> Unit)? = null,
   modifier: Modifier = Modifier
 ) {
   TvFocusableSurface(
     onClick = onClick,
+    onLongClick = onQuickPlay,
+    onPlayKeyPressed = onQuickPlay,
     modifier = modifier.width(168.dp)
   ) {
     Column(
@@ -428,11 +501,19 @@ fun TvAlbumCard(
       verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
       Box {
-        TrackArtworkBox(
-          artworkUrl = album.artworkUrl,
-          modifier = Modifier.size(148.dp),
-          cornerRadiusDp = 12
-        )
+        if (!album.artworkUrl.isNullOrBlank()) {
+          TrackArtworkBox(
+            artworkUrl = album.artworkUrl,
+            modifier = Modifier.size(148.dp),
+            cornerRadiusDp = 12,
+            decodeSizePx = 280
+          )
+        } else {
+          TvAlbumPlaceholderArt(
+            albumName = album.name,
+            modifier = Modifier.size(148.dp)
+          )
+        }
         Surface(
           modifier = Modifier
             .align(Alignment.BottomEnd)
@@ -479,6 +560,44 @@ fun TvAlbumCard(
 }
 
 @Composable
+private fun TvAlbumPlaceholderArt(
+  albumName: String,
+  modifier: Modifier = Modifier
+) {
+  val paletteIndex = remember(albumName) { abs(albumName.hashCode()) % PLACEHOLDER_GRADIENTS.size }
+  val initials = remember(albumName) {
+    albumName.trim()
+      .split(Regex("""[\s\-_]+"""))
+      .filter { it.isNotBlank() }
+      .take(2)
+      .joinToString("") { it.first().uppercase() }
+      .ifBlank { "♪" }
+  }
+  val colors = PLACEHOLDER_GRADIENTS[paletteIndex]
+  Box(
+    modifier = modifier
+      .clip(RoundedCornerShape(12.dp))
+      .background(Brush.linearGradient(colors)),
+    contentAlignment = Alignment.Center
+  ) {
+    Text(
+      text = initials,
+      fontSize = 36.sp,
+      fontWeight = FontWeight.ExtraBold,
+      color = Color.White.copy(alpha = 0.88f)
+    )
+  }
+}
+
+private val PLACEHOLDER_GRADIENTS = listOf(
+  listOf(Color(0xFF0E4D64), Color(0xFF137177)),
+  listOf(Color(0xFF2B2D6E), Color(0xFF543884)),
+  listOf(Color(0xFF1F4E3D), Color(0xFF2D7A5E)),
+  listOf(Color(0xFF5B2C3E), Color(0xFF8C3B55)),
+  listOf(Color(0xFF3E3A5E), Color(0xFF1E4C7A))
+)
+
+@Composable
 private fun TvTrackCard(
   track: TrackEntity,
   badgeText: String?,
@@ -495,7 +614,8 @@ private fun TvTrackCard(
       TrackArtworkBox(
         artworkUrl = track.artworkUrl,
         modifier = Modifier.size(136.dp),
-        cornerRadiusDp = 12
+        cornerRadiusDp = 12,
+        decodeSizePx = 256
       )
       Text(
         text = track.title,

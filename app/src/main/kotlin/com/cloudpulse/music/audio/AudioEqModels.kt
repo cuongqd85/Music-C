@@ -17,7 +17,10 @@ enum class AudioDeviceCategory(val label: String) {
 data class AudioOutputDevice(
   val key: String,
   val displayName: String,
-  val category: AudioDeviceCategory
+  val category: AudioDeviceCategory,
+  val routeType: AudioRouteType = AudioRouteType.OTHER,
+  val scopedKey: String = key,
+  val capabilities: AudioRouteCapabilities = AudioRouteCapabilities()
 )
 
 data class EqState(
@@ -31,7 +34,16 @@ data class EqState(
   val bandsDb: List<Float> = AudioEqDefaults.FLAT_BANDS,
   val autoEqEnabled: Boolean = true,
   val activeDevice: AudioOutputDevice = AudioEqDefaults.DEFAULT_SPEAKER_DEVICE,
-  val engineLabel: String = "Pure Direct Hi-Res (32-bit Float PCM)",
+  val outputMode: AudioOutputMode = AudioOutputMode.AUTO_ADAPTIVE,
+  val decoderMode: AudioDecoderMode = AudioDecoderMode.FFMPEG_PREFER,
+  val resolvedPipeline: ResolvedAudioPipeline = AdaptiveAudioProfileResolver.resolvePipeline(
+    device = AudioEqDefaults.DEFAULT_SPEAKER_DEVICE,
+    mode = AudioOutputMode.AUTO_ADAPTIVE,
+    eqEnabled = false,
+    limiterEnabled = true
+  ),
+  val signalPath: AudioSignalPathInfo = AudioSignalPathInfo(),
+  val engineLabel: String = "Tự động tối ưu • 64-bit Software DSP",
   val isDspAttached: Boolean = false
 )
 
@@ -67,7 +79,9 @@ object AudioEqDefaults {
   val DEFAULT_SPEAKER_DEVICE = AudioOutputDevice(
     key = "speaker",
     displayName = "Loa ngoài điện thoại",
-    category = AudioDeviceCategory.SPEAKER
+    category = AudioDeviceCategory.SPEAKER,
+    routeType = AudioRouteType.PHONE_SPEAKER,
+    scopedKey = "phone:speaker"
   )
 
   fun snapGainDb(rawDb: Float, minDb: Float = MIN_BAND_DB, maxDb: Float = MAX_BAND_DB): Float {

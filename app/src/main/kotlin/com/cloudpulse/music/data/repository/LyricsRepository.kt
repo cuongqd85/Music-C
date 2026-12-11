@@ -59,7 +59,8 @@ sealed class AutoLyricsResult {
  */
 class LyricsRepository(
   private val trackLyricsDao: TrackLyricsDao,
-  private val okHttpClient: OkHttpClient
+  private val okHttpClient: OkHttpClient,
+  private val cloudLyricsLookup: (suspend (trackId: String) -> TrackLyricsEntity?)? = null
 ) {
   private val json = Json { ignoreUnknownKeys = true }
 
@@ -82,13 +83,20 @@ class LyricsRepository(
     forceRemoteRefresh: Boolean = false,
     localFilePath: String? = null,
     remoteHeaderUrl: String? = null,
-    remoteHeaders: Map<String, String> = emptyMap()
+    remoteHeaders: Map<String, String> = emptyMap(),
+    originOverride: String? = null
   ): Result<AutoLyricsResult> = withContext(Dispatchers.IO) {
     runCatching {
       if (!forceRemoteRefresh) {
         val cached = trackLyricsDao.getByTrackId(trackId)
         if (cached != null && (!cached.syncedLrc.isNullOrBlank() || !cached.plainLyrics.isNullOrBlank())) {
           return@runCatching AutoLyricsResult.Found(cached)
+        }
+
+        // Stage -1 (Cross-device Cloud Sync): check curated lyrics synced from Phone/TV before hitting LRCLIB!
+        val cloudSynced = runCatching { cloudLyricsLookup?.invoke(trackId) }.getOrNull()
+        if (cloudSynced != null && (!cloudSynced.syncedLrc.isNullOrBlank() || !cloudSynced.plainLyrics.isNullOrBlank())) {
+          return@runCatching AutoLyricsResult.Found(cloudSynced)
         }
       }
 
@@ -136,7 +144,7 @@ class LyricsRepository(
         return@runCatching AutoLyricsResult.NotFound
       }
 
-      val entity = saveLrcLibRecord(trackId, remoteMatch) ?: return@runCatching AutoLyricsResult.NotFound
+      val entity = saveLrcLibRecord(trackId, remoteMatch, originOverride) ?: return@runCatching AutoLyricsResult.NotFound
       AutoLyricsResult.Found(entity)
     }
   }
@@ -222,7 +230,7 @@ class LyricsRepository(
       syncedLrc = synced,
       plainLyrics = plain,
       source = LyricsSourceMeta.encode(
-        origin = SOURCE_LRCLIB,
+        origin = SOURCE_USER_PICKED,
         matchedTitle = candidate.trackName,
         matchedArtist = candidate.artistName
       ),
@@ -241,7 +249,7 @@ class LyricsRepository(
   ): TrackLyricsEntity? = withContext(Dispatchers.IO) {
     val trimmed = rawContent.trim()
     if (trimmed.isEmpty()) {
-      trackLyricsDao.deleteByTrackId(trackId)
+      trackLyricsDao.softDeleteByTrackId(trackId)
       return@withContext null
     }
 
@@ -270,14 +278,16 @@ class LyricsRepository(
     val updatedLrc = LrcParser.withOffset(rawSynced, offsetMs)
     val updated = existing.copy(
       syncedLrc = updatedLrc,
-      updatedAtEpochMs = System.currentTimeMillis()
+      updatedAtEpochMs = System.currentTimeMillis(),
+      syncState = com.cloudpulse.music.domain.model.SyncState.DIRTY.name,
+      deletedAtEpochMs = null
     )
     trackLyricsDao.upsert(updated)
     updated
   }
 
   suspend fun clearLyrics(trackId: String) = withContext(Dispatchers.IO) {
-    trackLyricsDao.deleteByTrackId(trackId)
+    trackLyricsDao.softDeleteByTrackId(trackId)
   }
 
   fun parseEntity(entity: TrackLyricsEntity?): ParsedLyrics {
@@ -291,7 +301,11 @@ class LyricsRepository(
     return LrcParser.parse(entity.plainLyrics)
   }
 
-  private suspend fun saveLrcLibRecord(trackId: String, remoteMatch: LrcLibResponse): TrackLyricsEntity? {
+  private suspend fun saveLrcLibRecord(
+    trackId: String,
+    remoteMatch: LrcLibResponse,
+    originOverride: String? = null
+  ): TrackLyricsEntity? {
     val synced = remoteMatch.syncedLyrics?.trim()?.takeIf { it.isNotBlank() }
     val plain = remoteMatch.plainLyrics?.trim()?.takeIf { it.isNotBlank() }
       ?: synced?.let { LrcParser.parse(it).plainText.takeIf(String::isNotBlank) }
@@ -303,7 +317,7 @@ class LyricsRepository(
       syncedLrc = synced,
       plainLyrics = plain,
       source = LyricsSourceMeta.encode(
-        origin = SOURCE_LRCLIB,
+        origin = originOverride?.takeIf { it.isNotBlank() } ?: SOURCE_LRCLIB,
         matchedTitle = remoteMatch.trackName,
         matchedArtist = remoteMatch.artistName
       ),
@@ -451,6 +465,8 @@ class LyricsRepository(
 
   companion object {
     const val SOURCE_LRCLIB = "lrclib"
+    const val SOURCE_USER_PICKED = "user_picked"
+    const val SOURCE_AI_FINGERPRINT = "ai_fingerprint"
     const val SOURCE_MANUAL = "manual"
     private const val MIN_AUTO_MATCH_SCORE = 85
     private const val LRCLIB_BASE_URL = "https://lrclib.net/api"

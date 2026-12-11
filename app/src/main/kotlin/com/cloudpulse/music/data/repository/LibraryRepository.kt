@@ -45,6 +45,30 @@ data class RescanSourceOutcome(
   val albumCount: Int = 1
 )
 
+enum class RescanSourceStatus {
+  OK,
+  EMPTY_TRACKS,
+  ERROR
+}
+
+data class RescanAllItemResult(
+  val source: SavedSourceEntity,
+  val status: RescanSourceStatus,
+  val totalTracks: Int = 0,
+  val newTracksAdded: Int = 0,
+  val errorMessage: String? = null
+)
+
+data class RescanAllSummary(
+  val totalSourcesScanned: Int,
+  val healthyCount: Int,
+  val totalNewTracksAdded: Int,
+  val items: List<RescanAllItemResult>
+) {
+  val problematicItems: List<RescanAllItemResult>
+    get() = items.filter { it.status != RescanSourceStatus.OK }
+}
+
 /**
  * Pure-Kotlin merge helper ensuring Re-scanning an existing cloud folder NEVER loses user state
  * (favorites, play counts, playback progress, offline files, extracted artwork, or edited titles).
@@ -1030,6 +1054,121 @@ class LibraryRepository(
         ?.takeIf { it.deletedAtEpochMs == null }
         ?: throw IllegalStateException("Không tìm thấy nguồn Cloud gốc của Album \"${album.name}\".")
       rescanSavedSource(source, googleDriveProvider, multiHostCloudProvider, megaPublicProvider).getOrThrow()
+    }
+  }
+
+  /**
+   * Re-scans all active cloud/link [SavedSourceEntity] entries sequentially and reports
+   * both healthy results and problematic sources (0 tracks / inaccessible links).
+   */
+  suspend fun rescanAllSavedSources(
+    sources: List<SavedSourceEntity>,
+    googleDriveProvider: GoogleDriveProvider,
+    multiHostCloudProvider: MultiHostCloudProvider,
+    megaPublicProvider: MegaPublicProvider,
+    onProgress: suspend (current: Int, total: Int, sourceName: String) -> Unit = { _, _, _ -> }
+  ): RescanAllSummary = withContext(Dispatchers.IO) {
+    val cloudSources = sources.filter { src ->
+      src.deletedAtEpochMs == null && src.sourceType != SourceType.LOCAL_FOLDER.name
+    }
+    val results = mutableListOf<RescanAllItemResult>()
+    var healthyCount = 0
+    var totalNewAdded = 0
+
+    cloudSources.forEachIndexed { index, source ->
+      onProgress(index + 1, cloudSources.size, source.displayName)
+      val res = rescanSavedSource(
+        source = source,
+        googleDriveProvider = googleDriveProvider,
+        multiHostCloudProvider = multiHostCloudProvider,
+        megaPublicProvider = megaPublicProvider
+      )
+      res.onSuccess { outcome ->
+        if (outcome.totalTracks <= 0) {
+          results += RescanAllItemResult(
+            source = source,
+            status = RescanSourceStatus.EMPTY_TRACKS,
+            totalTracks = 0,
+            newTracksAdded = 0,
+            errorMessage = "Không tìm thấy bài hát nào (0 bài)"
+          )
+        } else {
+          healthyCount++
+          totalNewAdded += outcome.newTracksAdded
+          results += RescanAllItemResult(
+            source = source,
+            status = RescanSourceStatus.OK,
+            totalTracks = outcome.totalTracks,
+            newTracksAdded = outcome.newTracksAdded
+          )
+        }
+      }.onFailure { err ->
+        val rawMsg = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Không thể truy cập nguồn này"
+        val isEmptyHint = rawMsg.contains("không có bài", ignoreCase = true) ||
+          rawMsg.contains("0 bài", ignoreCase = true) ||
+          rawMsg.contains("không tìm thấy file nhạc", ignoreCase = true)
+        results += RescanAllItemResult(
+          source = source,
+          status = if (isEmptyHint) RescanSourceStatus.EMPTY_TRACKS else RescanSourceStatus.ERROR,
+          totalTracks = 0,
+          newTracksAdded = 0,
+          errorMessage = rawMsg
+        )
+      }
+    }
+
+    RescanAllSummary(
+      totalSourcesScanned = cloudSources.size,
+      healthyCount = healthyCount,
+      totalNewTracksAdded = totalNewAdded,
+      items = results
+    )
+  }
+
+  /**
+   * Replaces a broken/empty cloud source link with a new [newUrl], scans the new link,
+   * and removes the old dead source entry once the replacement succeeds.
+   */
+  suspend fun updateSavedSourceLink(
+    oldSource: SavedSourceEntity,
+    newUrl: String,
+    newDisplayName: String?,
+    googleDriveProvider: GoogleDriveProvider,
+    multiHostCloudProvider: MultiHostCloudProvider,
+    megaPublicProvider: MegaPublicProvider
+  ): Result<RescanSourceOutcome> = withContext(Dispatchers.IO) {
+    runCatching {
+      val trimmedUrl = newUrl.trim()
+      require(trimmedUrl.startsWith("http://", ignoreCase = true) || trimmedUrl.startsWith("https://", ignoreCase = true)) {
+        "Đường dẫn mới phải bắt đầu bằng http:// hoặc https://"
+      }
+      val targetName = newDisplayName?.trim()?.takeIf { it.isNotBlank() } ?: oldSource.displayName
+      val beforeActiveIds = database.trackDao().getAllActive().map { it.id }.toSet()
+
+      val outcome = addSharedLinkOrFolder(
+        rawUrl = trimmedUrl,
+        customTitle = targetName,
+        customArtist = "",
+        googleDriveProvider = googleDriveProvider,
+        multiHostCloudProvider = multiHostCloudProvider,
+        megaPublicProvider = megaPublicProvider
+      ).getOrThrow()
+
+      if (outcome.tracks.isEmpty()) {
+        throw IllegalStateException("Link mới không có bài hát nào để cập nhật.")
+      }
+
+      if (outcome.tracks.none { it.savedSourceId == oldSource.id }) {
+        deleteSource(oldSource.id)
+      }
+
+      val newlyAdded = outcome.tracks.count { it.id !in beforeActiveIds }
+      RescanSourceOutcome(
+        sourceName = outcome.sourceTitle,
+        totalTracks = outcome.tracks.size,
+        newTracksAdded = newlyAdded,
+        albumCount = outcome.albumCount
+      )
     }
   }
 

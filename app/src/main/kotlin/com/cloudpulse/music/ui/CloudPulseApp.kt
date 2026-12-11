@@ -120,6 +120,8 @@ import com.cloudpulse.music.data.local.SavedSourceEntity
 import com.cloudpulse.music.data.local.TrackEntity
 import com.cloudpulse.music.data.repository.PlaylistRepository
 import com.cloudpulse.music.data.repository.PlaylistSummary
+import com.cloudpulse.music.data.repository.RescanAllSummary
+import com.cloudpulse.music.data.repository.RescanSourceStatus
 import com.cloudpulse.music.di.AppContainer
 import com.cloudpulse.music.domain.model.AlbumGroup
 import com.cloudpulse.music.domain.model.AlbumGrouper
@@ -270,6 +272,10 @@ fun CloudPulseApp(appContainer: AppContainer) {
   var isSavingMetadata by remember { mutableStateOf(false) }
   var rescanningSourceId by remember { mutableStateOf<String?>(null) }
   var isRescanningAlbum by remember { mutableStateOf(false) }
+  var isRescanningAll by remember { mutableStateOf(false) }
+  var rescanAllProgressText by remember { mutableStateOf<String?>(null) }
+  var rescanAllSummary by remember { mutableStateOf<RescanAllSummary?>(null) }
+  var editingBrokenSource by remember { mutableStateOf<SavedSourceEntity?>(null) }
 
   fun refreshLocalSecretSummaries() {
     aiKeyConfigured = aiLyricsService.isConfigured()
@@ -599,7 +605,8 @@ fun CloudPulseApp(appContainer: AppContainer) {
               state = playbackState,
               onExpandClick = { showFullPlayer = true },
               onTogglePlayPause = playbackController::togglePlayPause,
-              onSkipNext = playbackController::skipToNext
+              onSkipNext = playbackController::skipToNext,
+              positionMsFlow = playbackController.positionMsFlow
             )
           }
           NavigationBar {
@@ -866,6 +873,39 @@ fun CloudPulseApp(appContainer: AppContainer) {
             renameAlbumRequest = RenameAlbumRequest(source.displayName, source.id)
           },
           rescanningSourceId = rescanningSourceId,
+          isRescanningAll = isRescanningAll,
+          rescanAllProgressText = rescanAllProgressText,
+          onRescanAllSources = {
+            if (!isRescanningAll && rescanningSourceId == null) {
+              scope.launch {
+                isRescanningAll = true
+                rescanAllProgressText = "Đang chuẩn bị quét lại toàn bộ nguồn Cloud..."
+                val summary = libraryRepo.rescanAllSavedSources(
+                  sources = savedSources,
+                  googleDriveProvider = googleDriveProvider,
+                  multiHostCloudProvider = multiHostCloudProvider,
+                  megaPublicProvider = megaPublicProvider,
+                  onProgress = { current, total, name ->
+                    rescanAllProgressText = "Đang quét ($current/$total): $name"
+                  }
+                )
+                isRescanningAll = false
+                rescanAllProgressText = null
+                if (summary.totalSourcesScanned == 0) {
+                  snackbarHostState.showSnackbar("Chưa có nguồn Cloud nào để quét lại.")
+                } else if (summary.problematicItems.isEmpty()) {
+                  val msg = if (summary.totalNewTracksAdded > 0) {
+                    "Quét xong ${summary.totalSourcesScanned} nguồn: +${summary.totalNewTracksAdded} bài hát mới"
+                  } else {
+                    "Đã kiểm tra xong ${summary.totalSourcesScanned} nguồn — tất cả đều ổn định!"
+                  }
+                  snackbarHostState.showSnackbar(msg)
+                } else {
+                  rescanAllSummary = summary
+                }
+              }
+            }
+          },
           onRescanFolderSource = { source ->
             if (rescanningSourceId == null) {
               scope.launch {
@@ -933,6 +973,9 @@ fun CloudPulseApp(appContainer: AppContainer) {
           },
           onToggleSyncTracksMetadata = { enabled ->
             scope.launch { cloudSyncManager.setSyncTracksMetadata(enabled) }
+          },
+          onToggleSyncLyrics = { enabled ->
+            scope.launch { cloudSyncManager.setSyncLyricsEnabled(enabled) }
           },
           onOpenSyncPassphraseDialog = { showSyncPassphraseDialog = true },
           onOpenLinkTvDialog = {
@@ -1011,6 +1054,7 @@ fun CloudPulseApp(appContainer: AppContainer) {
         aiKeyConfigured = aiKeyConfigured,
         fingerprintConfigured = fingerprintConfigured,
         eqEnabled = eqState.enabled,
+        positionMsFlow = playbackController.positionMsFlow,
         onDismiss = { showFullPlayer = false },
         onTogglePlayPause = playbackController::togglePlayPause,
         onSkipPrevious = playbackController::skipToPrevious,
@@ -1432,6 +1476,209 @@ fun CloudPulseApp(appContainer: AppContainer) {
       )
     }
 
+    rescanAllSummary?.let { summary ->
+      val brokenItems = summary.problematicItems
+      AlertDialog(
+        onDismissRequest = { rescanAllSummary = null },
+        title = {
+          Text(
+            if (brokenItems.isEmpty()) "Quét lại hoàn tất"
+            else "Cảnh báo ${brokenItems.size} nguồn mất bài / lỗi"
+          )
+        },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+              "Đã quét ${summary.totalSourcesScanned} nguồn: ${summary.healthyCount} nguồn ổn định (+${summary.totalNewTracksAdded} bài mới).",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (brokenItems.isNotEmpty()) {
+              Text(
+                "Các link dưới đây bị mất hết bài (0 bài) hoặc không truy cập được — bạn có thể cập nhật link mới hoặc xóa:",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium
+              )
+              LazyColumn(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(220.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+              ) {
+                itemsIndexed(brokenItems, key = { _, item -> item.source.id }) { _, item ->
+                  Card(
+                    colors = CardDefaults.cardColors(
+                      containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                    )
+                  ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                      Text(
+                        text = item.source.displayName,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                      )
+                      Text(
+                        text = if (item.status == RescanSourceStatus.EMPTY_TRACKS) {
+                          "Mất hết bài (0 bài hát)"
+                        } else {
+                          item.errorMessage ?: "Lỗi truy cập link"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                      )
+                      Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                      ) {
+                        TextButton(
+                          onClick = { editingBrokenSource = item.source },
+                          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                          Text("Cập nhật link", style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(
+                          onClick = {
+                            scope.launch {
+                              val removedIds = libraryRepo.deleteSource(item.source.id)
+                              playbackController.removeTracksFromQueue(removedIds)
+                              offlineCacheStats = offlineDownloadManager.calculateCacheStats()
+                              val remaining = summary.items.filterNot { it.source.id == item.source.id }
+                              rescanAllSummary = if (remaining.none { it.status != RescanSourceStatus.OK }) null
+                              else summary.copy(items = remaining)
+                              snackbarHostState.showSnackbar("Đã xóa nguồn \"${item.source.displayName}\"")
+                            }
+                          },
+                          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                          Text(
+                            "Xóa",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error
+                          )
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        confirmButton = {
+          if (brokenItems.size >= 2) {
+            Button(onClick = {
+              val toDelete = brokenItems.map { it.source }
+              rescanAllSummary = null
+              scope.launch {
+                var removedTotal = 0
+                toDelete.forEach { src ->
+                  val ids = libraryRepo.deleteSource(src.id)
+                  playbackController.removeTracksFromQueue(ids)
+                  removedTotal += ids.size
+                }
+                offlineCacheStats = offlineDownloadManager.calculateCacheStats()
+                snackbarHostState.showSnackbar("Đã xóa ${toDelete.size} nguồn lỗi ($removedTotal bài liên quan)")
+              }
+            }) {
+              Text("Xóa tất cả (${brokenItems.size})")
+            }
+          } else {
+            Button(onClick = { rescanAllSummary = null }) {
+              Text("Đóng")
+            }
+          }
+        },
+        dismissButton = {
+          if (brokenItems.size >= 2) {
+            TextButton(onClick = { rescanAllSummary = null }) { Text("Đóng") }
+          }
+        }
+      )
+    }
+
+    editingBrokenSource?.let { brokenSource ->
+      var newUrlText by remember(brokenSource.id) { mutableStateOf(brokenSource.streamUrl.orEmpty()) }
+      var newNameText by remember(brokenSource.id) { mutableStateOf(brokenSource.displayName) }
+      var isUpdatingLink by remember(brokenSource.id) { mutableStateOf(false) }
+
+      AlertDialog(
+        onDismissRequest = { if (!isUpdatingLink) editingBrokenSource = null },
+        title = { Text("Cập nhật link nguồn") },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(
+              value = newNameText,
+              onValueChange = { newNameText = it },
+              label = { Text("Tên hiển thị") },
+              singleLine = true,
+              enabled = !isUpdatingLink,
+              modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+              value = newUrlText,
+              onValueChange = { newUrlText = it },
+              label = { Text("Đường dẫn mới (https://...)") },
+              singleLine = true,
+              enabled = !isUpdatingLink,
+              modifier = Modifier.fillMaxWidth()
+            )
+            if (isUpdatingLink) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+              ) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Text("Đang kiểm tra và quét lại link mới...", style = MaterialTheme.typography.bodySmall)
+              }
+            }
+          }
+        },
+        confirmButton = {
+          Button(
+            enabled = !isUpdatingLink && newUrlText.trim().startsWith("http", ignoreCase = true),
+            onClick = {
+              scope.launch {
+                isUpdatingLink = true
+                libraryRepo.updateSavedSourceLink(
+                  oldSource = brokenSource,
+                  newUrl = newUrlText,
+                  newDisplayName = newNameText,
+                  googleDriveProvider = googleDriveProvider,
+                  multiHostCloudProvider = multiHostCloudProvider,
+                  megaPublicProvider = megaPublicProvider
+                ).onSuccess { outcome ->
+                  editingBrokenSource = null
+                  rescanAllSummary = rescanAllSummary?.let { cur ->
+                    val remaining = cur.items.filterNot { it.source.id == brokenSource.id }
+                    if (remaining.none { it.status != RescanSourceStatus.OK }) null
+                    else cur.copy(items = remaining, healthyCount = cur.healthyCount + 1)
+                  }
+                  snackbarHostState.showSnackbar(
+                    "Đã cập nhật \"${outcome.sourceName}\": ${outcome.totalTracks} bài hát"
+                  )
+                }.onFailure { err ->
+                  snackbarHostState.showSnackbar(err.localizedMessage ?: "Không thể cập nhật link mới")
+                }
+                isUpdatingLink = false
+              }
+            }
+          ) {
+            Text("Lưu & Quét lại")
+          }
+        },
+        dismissButton = {
+          TextButton(
+            enabled = !isUpdatingLink,
+            onClick = { editingBrokenSource = null }
+          ) { Text("Hủy") }
+        }
+      )
+    }
+
     if (showClearOfflineDialog) {
       AlertDialog(
         onDismissRequest = { showClearOfflineDialog = false },
@@ -1597,6 +1844,11 @@ fun CloudPulseApp(appContainer: AppContainer) {
         castedTrackTitle = tvCastTitle.ifBlank { playbackState.currentTrack?.title ?: "Android TV" },
         isBusy = isTvCastBusy,
         statusMessage = tvCastStatus,
+        onGrantDriveToTv = {
+          showTvRemoteDialog = false
+          linkTvError = null
+          showLinkTvDialog = true
+        },
         onPushCurrentAgain = {
           val activeItem = playbackState.currentTrack ?: return@TvRemoteControlDialog
           scope.launch {
@@ -2526,6 +2778,9 @@ private fun SourcesTab(
   onOpenFolderAlbum: (SavedSourceEntity) -> Unit,
   onRenameFolderSource: (SavedSourceEntity) -> Unit,
   rescanningSourceId: String?,
+  isRescanningAll: Boolean,
+  rescanAllProgressText: String?,
+  onRescanAllSources: () -> Unit,
   onRescanFolderSource: (SavedSourceEntity) -> Unit,
   onScanLocal: () -> Unit,
   onAddDirectUrl: () -> Unit,
@@ -2731,11 +2986,42 @@ private fun SourcesTab(
       }
     }
     item {
-      Text(
-        text = "Địa chỉ nguồn đã lưu (${sources.size})",
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.Bold
-      )
+      val hasCloudSources = sources.any { it.sourceType != SourceType.LOCAL_FOLDER.name }
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Text(
+            text = "Địa chỉ nguồn đã lưu (${sources.size})",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+          )
+          if (hasCloudSources) {
+            FilledTonalButton(
+              onClick = onRescanAllSources,
+              enabled = !isRescanningAll && rescanningSourceId == null,
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+              if (isRescanningAll) {
+                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+              } else {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+              }
+              Spacer(Modifier.width(6.dp))
+              Text("Quét lại tất cả", style = MaterialTheme.typography.labelMedium)
+            }
+          }
+        }
+        if (isRescanningAll && !rescanAllProgressText.isNullOrBlank()) {
+          Text(
+            text = rescanAllProgressText,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary
+          )
+        }
+      }
     }
     if (sources.isEmpty()) {
       item {
@@ -2879,6 +3165,7 @@ private fun SettingsTab(
   onSyncCloudNow: () -> Unit,
   onSignOutCloud: () -> Unit,
   onToggleSyncTracksMetadata: (Boolean) -> Unit,
+  onToggleSyncLyrics: (Boolean) -> Unit = {},
   onOpenSyncPassphraseDialog: () -> Unit,
   onOpenLinkTvDialog: () -> Unit,
   onOpenTvPreview: () -> Unit,
@@ -3267,6 +3554,7 @@ private fun SettingsTab(
         onSyncNow = onSyncCloudNow,
         onSignOut = onSignOutCloud,
         onToggleSyncTracksMetadata = onToggleSyncTracksMetadata,
+        onToggleSyncLyrics = onToggleSyncLyrics,
         onOpenSyncPassphraseDialog = onOpenSyncPassphraseDialog,
         onOpenLinkTvDialog = onOpenLinkTvDialog
       )

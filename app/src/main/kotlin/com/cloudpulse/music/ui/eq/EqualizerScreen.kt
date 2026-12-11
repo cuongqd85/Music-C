@@ -65,9 +65,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cloudpulse.music.audio.AudioDecoderMode
 import com.cloudpulse.music.audio.AudioDeviceCategory
 import com.cloudpulse.music.audio.AudioEqController
 import com.cloudpulse.music.audio.AudioEqDefaults
+import com.cloudpulse.music.audio.AudioOutputMode
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,8 +93,10 @@ fun EqualizerScreen(
     )
   }
 
-  val assignedToCurrentDevice = remember(presets, eqState.activeDevice.key) {
-    presets.firstOrNull { it.assignedDeviceKey == eqState.activeDevice.key }
+  val assignedToCurrentDevice = remember(presets, eqState.activeDevice.key, eqState.activeDevice.scopedKey) {
+    presets.firstOrNull {
+      it.assignedDeviceKey == eqState.activeDevice.scopedKey || it.assignedDeviceKey == eqState.activeDevice.key
+    }
   }
 
   Scaffold(
@@ -166,15 +170,20 @@ fun EqualizerScreen(
               Spacer(Modifier.width(10.dp))
               Column(modifier = Modifier.weight(1f)) {
                 Text(
-                  text = eqState.activeDevice.displayName,
+                  text = "${eqState.activeDevice.displayName} (${eqState.activeDevice.capabilities.formatSummary()})",
                   style = MaterialTheme.typography.titleSmall,
                   fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                  text = eqState.signalPath.compactLine(),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.primary
                 )
                 Text(
                   text = if (assignedToCurrentDevice != null) {
                     "Auto-EQ đang gán: ${assignedToCurrentDevice.name}"
                   } else {
-                    "Chưa gán preset Auto-EQ riêng cho thiết bị này"
+                    "Tự nhớ hồ sơ riêng cho ${eqState.activeDevice.routeType.label}"
                   },
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -214,6 +223,48 @@ fun EqualizerScreen(
                   Text("Bỏ gán")
                 }
               }
+            }
+
+            // Adaptive Output Mode & Decoder selector (synced per route!)
+            Text(
+              text = "Chế độ xuất âm thanh (${eqState.activeDevice.routeType.label})",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold
+            )
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              AudioOutputMode.entries.forEach { mode ->
+                FilterChip(
+                  selected = eqState.outputMode == mode,
+                  onClick = { audioEqController.setOutputMode(mode) },
+                  label = { Text(mode.shortLabel) }
+                )
+              }
+            }
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              AudioDecoderMode.entries.forEach { dec ->
+                FilterChip(
+                  selected = eqState.decoderMode == dec,
+                  onClick = { audioEqController.setDecoderMode(dec) },
+                  label = { Text(dec.label) }
+                )
+              }
+            }
+            if (!eqState.signalPath.advisoryNote.isNullOrBlank()) {
+              Text(
+                text = "💡 ${eqState.signalPath.advisoryNote}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
             }
           }
         }

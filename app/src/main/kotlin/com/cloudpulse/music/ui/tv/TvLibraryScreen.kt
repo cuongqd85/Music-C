@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -23,9 +24,13 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Whatshot
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -33,13 +38,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,44 +64,139 @@ import com.cloudpulse.music.domain.model.AudioFormatHelper
 import com.cloudpulse.music.ui.player.TrackArtworkBox
 import com.cloudpulse.music.ui.player.formatDurationMs
 
+private enum class TvAlbumFilter(val label: String) {
+  DEFAULT("Mặc định"),
+  A_TO_Z("A–Z"),
+  RECENT("Mới nghe"),
+  MOST_TRACKS("Nhiều bài"),
+  LOSSLESS("Lossless FLAC")
+}
+
 @Composable
 fun TvAlbumsGridScreen(
   albums: List<AlbumGroup>,
+  lastOpenedAlbumKey: String? = null,
   onSelectAlbum: (AlbumGroup) -> Unit,
+  onQuickPlayAlbum: (AlbumGroup) -> Unit = onSelectAlbum,
+  onOpenSearch: () -> Unit = {},
   modifier: Modifier = Modifier
 ) {
+  var activeFilter by rememberSaveable { mutableStateOf(TvAlbumFilter.DEFAULT) }
+  val gridState = rememberLazyGridState()
+  val restoreFocusRequester = remember { FocusRequester() }
+
+  val displayedAlbums = remember(albums, activeFilter) {
+    when (activeFilter) {
+      TvAlbumFilter.DEFAULT -> albums
+      TvAlbumFilter.A_TO_Z -> albums.sortedBy { it.name.lowercase() }
+      TvAlbumFilter.RECENT -> albums.sortedByDescending { alb ->
+        alb.tracks.maxOfOrNull { it.lastPlayedAtEpochMs ?: 0L } ?: 0L
+      }
+      TvAlbumFilter.MOST_TRACKS -> albums.sortedByDescending { it.trackCount }
+      TvAlbumFilter.LOSSLESS -> albums.filter { alb ->
+        alb.tracks.any { AudioFormatHelper.detectBadge(it.mimeType, it.remoteFileId)?.isLossless == true }
+      }
+    }
+  }
+
+  // Restore focus cleanly back to the exact Album card user just exited via BACK!
+  LaunchedEffect(lastOpenedAlbumKey, displayedAlbums.size) {
+    if (!lastOpenedAlbumKey.isNullOrBlank()) {
+      val targetIdx = displayedAlbums.indexOfFirst { it.key == lastOpenedAlbumKey }
+      if (targetIdx >= 0) {
+        runCatching {
+          gridState.scrollToItem(targetIdx)
+          restoreFocusRequester.requestFocus()
+        }
+      }
+    }
+  }
+
   Column(
     modifier = modifier
       .fillMaxSize()
       .padding(start = 18.dp, end = 24.dp, top = 14.dp, bottom = 12.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp)
+    verticalArrangement = Arrangement.spacedBy(10.dp)
   ) {
-    Text(
-      text = "Thư viện Album (${albums.size})",
-      style = MaterialTheme.typography.headlineSmall,
-      fontWeight = FontWeight.Bold
-    )
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Column {
+        Text(
+          text = "Thư viện Album (${displayedAlbums.size})",
+          style = MaterialTheme.typography.headlineSmall,
+          fontWeight = FontWeight.Bold
+        )
+        Text(
+          text = "OK: Mở Album • Phím ▶ hoặc giữ OK: Phát ngay cả Album",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+      }
 
-    if (albums.isEmpty()) {
+      TvActionButton(
+        onClick = onOpenSearch,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+      ) {
+        Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+        Text("Tìm Album", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+      }
+    }
+
+    // Sort / Filter bar
+    Row(
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      TvAlbumFilter.entries.forEach { option ->
+        TvActionButton(
+          onClick = { activeFilter = option },
+          selected = activeFilter == option,
+          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+          Text(
+            text = option.label,
+            fontSize = 13.sp,
+            fontWeight = if (activeFilter == option) FontWeight.Bold else FontWeight.Medium
+          )
+        }
+      }
+    }
+
+    if (displayedAlbums.isEmpty()) {
       Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text(
-          text = "Chưa có Album nào. Hãy vào mục Đồng bộ & Cài đặt để liên kết kho nhạc Cloud!",
+          text = if (albums.isEmpty()) {
+            "Chưa có Album nào. Hãy vào mục Cài đặt để liên kết kho nhạc Cloud!"
+          } else {
+            "Không có Album nào khớp bộ lọc \"${activeFilter.label}\"."
+          },
           style = MaterialTheme.typography.titleMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
       }
     } else {
       LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Adaptive(minSize = 166.dp),
         contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize()
       ) {
-        items(albums, key = { it.key }) { album ->
+        items(displayedAlbums, key = { it.key }) { album ->
+          val cardModifier = if (album.key == lastOpenedAlbumKey) {
+            Modifier.focusRequester(restoreFocusRequester)
+          } else {
+            Modifier
+          }
           TvAlbumCard(
             album = album,
-            onClick = { onSelectAlbum(album) }
+            onClick = { onSelectAlbum(album) },
+            onQuickPlay = { onQuickPlayAlbum(album) },
+            modifier = cardModifier
           )
         }
       }
@@ -97,11 +205,13 @@ fun TvAlbumsGridScreen(
 }
 
 /**
- * Split 2-column 16:9 TV Album Detail Screen:
- * - Left pane (fixed `250.dp`): Album artwork, title, metadata & big D-Pad action buttons.
- * - Right pane (`weight(1f)`, full height): Spacious scrollable track list showing 7-8 songs at once
- *   so users can browse and pick any specific song effortlessly with their TV remote.
+ * Split 2-column 16:9 TV Album Detail Screen with rock-solid D-Pad focus wiring:
+ * - Opens with immediate focus on the primary `▶ Phát tất cả` button (so `OK -> OK` plays the whole album!).
+ * - Pressing `→` from any left action button jumps straight to Track #1 on the right.
+ * - Pressing `←` from ANY track row on the right jumps cleanly back to `▶ Phát tất cả`
+ *   (never overshooting straight into the Navigation Rail!).
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvAlbumDetailScreen(
   album: AlbumGroup,
@@ -114,11 +224,11 @@ fun TvAlbumDetailScreen(
   onPlayTrackAt: (Int) -> Unit,
   modifier: Modifier = Modifier
 ) {
+  val playAllFocus = remember { FocusRequester() }
   val firstTrackFocus = remember { FocusRequester() }
+
   LaunchedEffect(album.key) {
-    if (album.tracks.isNotEmpty()) {
-      runCatching { firstTrackFocus.requestFocus() }
-    }
+    runCatching { playAllFocus.requestFocus() }
   }
 
   Row(
@@ -130,7 +240,7 @@ fun TvAlbumDetailScreen(
     // ================= LEFT PANE: Cover Art + Album Info + Actions =================
     Surface(
       modifier = Modifier
-        .width(248.dp)
+        .width(252.dp)
         .fillMaxHeight(),
       shape = RoundedCornerShape(20.dp),
       color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f)
@@ -150,7 +260,8 @@ fun TvAlbumDetailScreen(
           TrackArtworkBox(
             artworkUrl = album.artworkUrl,
             modifier = Modifier.size(144.dp),
-            cornerRadiusDp = 16
+            cornerRadiusDp = 16,
+            decodeSizePx = 320
           )
           Text(
             text = album.name,
@@ -187,15 +298,21 @@ fun TvAlbumDetailScreen(
           TvActionButton(
             onClick = onPlayAll,
             primary = true,
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+            modifier = Modifier
+              .fillMaxWidth()
+              .focusRequester(playAllFocus)
+              .focusProperties {
+                if (album.tracks.isNotEmpty()) right = firstTrackFocus
+              },
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp)
           ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
+            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(21.dp))
             Text(
-              text = "Phát tất cả",
+              text = "Phát tất cả (${album.trackCount})",
               color = MaterialTheme.colorScheme.onPrimary,
               fontWeight = FontWeight.Bold,
-              fontSize = 14.sp
+              fontSize = 14.sp,
+              maxLines = 1
             )
           }
           Row(
@@ -204,7 +321,13 @@ fun TvAlbumDetailScreen(
           ) {
             TvActionButton(
               onClick = onShufflePlay,
-              modifier = Modifier.weight(1f),
+              modifier = Modifier
+                .weight(1f)
+                .focusProperties {
+                  if (album.tracks.isNotEmpty() && album.savedSourceId == null && album.tracks.none { it.savedSourceId != null }) {
+                    right = firstTrackFocus
+                  }
+                },
               contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
             ) {
               Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(17.dp))
@@ -214,7 +337,11 @@ fun TvAlbumDetailScreen(
               TvActionButton(
                 onClick = onRescanAlbum,
                 enabled = !isRescanning,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                  .weight(1f)
+                  .focusProperties {
+                    if (album.tracks.isNotEmpty()) right = firstTrackFocus
+                  },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
               ) {
                 if (isRescanning) {
@@ -228,7 +355,11 @@ fun TvAlbumDetailScreen(
           }
           TvActionButton(
             onClick = onBack,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+              .fillMaxWidth()
+              .focusProperties {
+                if (album.tracks.isNotEmpty()) right = firstTrackFocus
+              },
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
           ) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(17.dp))
@@ -256,7 +387,7 @@ fun TvAlbumDetailScreen(
           fontWeight = FontWeight.Bold
         )
         Text(
-          text = "Bấm OK để chọn phát bài bất kỳ",
+          text = "← Về nút Phát tất cả • OK phát từ bài chọn",
           style = MaterialTheme.typography.labelLarge,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -268,12 +399,15 @@ fun TvAlbumDetailScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp)
       ) {
         itemsIndexed(album.tracks, key = { _, track -> track.id }) { index, track ->
+          val rowMod = Modifier
+            .then(if (index == 0) Modifier.focusRequester(firstTrackFocus) else Modifier)
+            .focusProperties { left = playAllFocus }
           TvTrackListRow(
             index = index + 1,
             track = track,
             isPlayingTrack = track.id == currentTrackId,
             onClick = { onPlayTrackAt(index) },
-            modifier = if (index == 0) Modifier.focusRequester(firstTrackFocus) else Modifier
+            modifier = rowMod
           )
         }
       }
@@ -284,8 +418,14 @@ fun TvAlbumDetailScreen(
 @Composable
 fun TvPlaylistsScreen(
   favoriteTracks: List<TrackEntity>,
+  losslessTracksCount: Int = 0,
+  recentTracksCount: Int = 0,
+  topTracksCount: Int = 0,
   playlists: List<PlaylistSummary>,
   onOpenFavorites: () -> Unit,
+  onOpenLosslessSmart: () -> Unit = {},
+  onOpenRecentSmart: () -> Unit = {},
+  onOpenTopSmart: () -> Unit = {},
   onOpenPlaylist: (PlaylistSummary) -> Unit,
   modifier: Modifier = Modifier
 ) {
@@ -296,7 +436,7 @@ fun TvPlaylistsScreen(
     verticalArrangement = Arrangement.spacedBy(14.dp)
   ) {
     Text(
-      text = "Playlist & Yêu thích",
+      text = "Playlist & Bộ sưu tập Thông minh",
       style = MaterialTheme.typography.headlineSmall,
       fontWeight = FontWeight.Bold
     )
@@ -309,51 +449,48 @@ fun TvPlaylistsScreen(
       modifier = Modifier.fillMaxSize()
     ) {
       item(key = "smart_favorites") {
-        TvFocusableSurface(
-          onClick = onOpenFavorites,
-          modifier = Modifier.fillMaxWidth()
-        ) {
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .background(
-                Brush.linearGradient(
-                  listOf(
-                    MaterialTheme.colorScheme.tertiary.copy(alpha = 0.28f),
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                  )
-                )
-              )
-              .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-          ) {
-            Box(
-              modifier = Modifier
-                .size(64.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.24f)),
-              contentAlignment = Alignment.Center
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Favorite,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier.size(34.dp)
-              )
-            }
-            Text(
-              text = "Bài hát yêu thích",
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.Bold,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis
-            )
-            Text(
-              text = "${favoriteTracks.size} bài hát đã thả tim",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-          }
+        TvSmartPlaylistCard(
+          title = "Bài hát yêu thích",
+          subtitle = "${favoriteTracks.size} bài hát đã thả tim",
+          icon = Icons.Rounded.Favorite,
+          accent = MaterialTheme.colorScheme.tertiary,
+          onClick = onOpenFavorites
+        )
+      }
+
+      if (losslessTracksCount > 0) {
+        item(key = "smart_lossless") {
+          TvSmartPlaylistCard(
+            title = "Nhạc Lossless Hi-Res",
+            subtitle = "$losslessTracksCount bài FLAC / WAV / ALAC",
+            icon = Icons.Rounded.HighQuality,
+            accent = MaterialTheme.colorScheme.primary,
+            onClick = onOpenLosslessSmart
+          )
+        }
+      }
+
+      if (recentTracksCount > 0) {
+        item(key = "smart_recent") {
+          TvSmartPlaylistCard(
+            title = "Nghe gần đây",
+            subtitle = "$recentTracksCount bài mới phát",
+            icon = Icons.Rounded.History,
+            accent = MaterialTheme.colorScheme.secondary,
+            onClick = onOpenRecentSmart
+          )
+        }
+      }
+
+      if (topTracksCount > 0) {
+        item(key = "smart_top") {
+          TvSmartPlaylistCard(
+            title = "Top nghe nhiều nhất",
+            subtitle = "$topTracksCount bài yêu thích nhất",
+            icon = Icons.Rounded.Whatshot,
+            accent = Color(0xFFFF8A50),
+            onClick = onOpenTopSmart
+          )
         }
       }
 
@@ -370,7 +507,8 @@ fun TvPlaylistsScreen(
               TrackArtworkBox(
                 artworkUrl = summary.coverUrl,
                 modifier = Modifier.size(64.dp),
-                cornerRadiusDp = 14
+                cornerRadiusDp = 14,
+                decodeSizePx = 192
               )
             } else {
               Box(
@@ -408,6 +546,65 @@ fun TvPlaylistsScreen(
 }
 
 @Composable
+private fun TvSmartPlaylistCard(
+  title: String,
+  subtitle: String,
+  icon: ImageVector,
+  accent: Color,
+  onClick: () -> Unit
+) {
+  TvFocusableSurface(
+    onClick = onClick,
+    modifier = Modifier.fillMaxWidth()
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .background(
+          Brush.linearGradient(
+            listOf(
+              accent.copy(alpha = 0.26f),
+              MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.20f)
+            )
+          )
+        )
+        .padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+      Box(
+        modifier = Modifier
+          .size(60.dp)
+          .clip(RoundedCornerShape(15.dp))
+          .background(accent.copy(alpha = 0.24f)),
+        contentAlignment = Alignment.Center
+      ) {
+        Icon(
+          imageVector = icon,
+          contentDescription = null,
+          tint = accent,
+          modifier = Modifier.size(32.dp)
+        )
+      }
+      Text(
+        text = title,
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+      )
+      Text(
+        text = subtitle,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+      )
+    }
+  }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
 fun TvPlaylistDetailScreen(
   title: String,
   subtitle: String,
@@ -419,6 +616,16 @@ fun TvPlaylistDetailScreen(
   onPlayTrackAt: (Int) -> Unit,
   modifier: Modifier = Modifier
 ) {
+  val playAllFocus = remember { FocusRequester() }
+  val backFocus = remember { FocusRequester() }
+  val firstTrackFocus = remember { FocusRequester() }
+
+  LaunchedEffect(title, tracks.isNotEmpty()) {
+    runCatching {
+      if (tracks.isNotEmpty()) playAllFocus.requestFocus() else backFocus.requestFocus()
+    }
+  }
+
   Row(
     modifier = modifier
       .fillMaxSize()
@@ -427,7 +634,7 @@ fun TvPlaylistDetailScreen(
   ) {
     Surface(
       modifier = Modifier
-        .width(240.dp)
+        .width(244.dp)
         .fillMaxHeight(),
       shape = RoundedCornerShape(20.dp),
       color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f)
@@ -455,16 +662,36 @@ fun TvPlaylistDetailScreen(
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           if (tracks.isNotEmpty()) {
-            TvActionButton(onClick = onPlayAll, primary = true, modifier = Modifier.fillMaxWidth()) {
+            TvActionButton(
+              onClick = onPlayAll,
+              primary = true,
+              modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(playAllFocus)
+                .focusProperties { right = firstTrackFocus }
+            ) {
               Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary)
-              Text("Phát tất cả", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+              Text("Phát tất cả (${tracks.size})", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             }
-            TvActionButton(onClick = onShufflePlay, modifier = Modifier.fillMaxWidth()) {
+            TvActionButton(
+              onClick = onShufflePlay,
+              modifier = Modifier
+                .fillMaxWidth()
+                .focusProperties { right = firstTrackFocus }
+            ) {
               Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
               Text("Ngẫu nhiên", fontSize = 14.sp)
             }
           }
-          TvActionButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+          TvActionButton(
+            onClick = onBack,
+            modifier = Modifier
+              .fillMaxWidth()
+              .focusRequester(backFocus)
+              .focusProperties {
+                if (tracks.isNotEmpty()) right = firstTrackFocus
+              }
+          ) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
             Text("Quay lại", fontSize = 14.sp)
           }
@@ -492,11 +719,15 @@ fun TvPlaylistDetailScreen(
           verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
+            val rowMod = Modifier
+              .then(if (index == 0) Modifier.focusRequester(firstTrackFocus) else Modifier)
+              .focusProperties { left = playAllFocus }
             TvTrackListRow(
               index = index + 1,
               track = track,
               isPlayingTrack = track.id == currentTrackId,
-              onClick = { onPlayTrackAt(index) }
+              onClick = { onPlayTrackAt(index) },
+              modifier = rowMod
             )
           }
         }
@@ -551,7 +782,8 @@ fun TvTrackListRow(
       TrackArtworkBox(
         artworkUrl = track.artworkUrl,
         modifier = Modifier.size(40.dp),
-        cornerRadiusDp = 8
+        cornerRadiusDp = 8,
+        decodeSizePx = 128
       )
 
       Column(modifier = Modifier.weight(1f)) {

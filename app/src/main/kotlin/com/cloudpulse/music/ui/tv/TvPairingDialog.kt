@@ -203,9 +203,10 @@ fun TvPairingDialog(
                 size = 210.dp
               )
               Text(
-                text = "Quét QR mở Web Companion",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
+                text = "Quét QR (Web Companion — chỉ tài khoản Music-C)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
               )
             }
 
@@ -215,9 +216,10 @@ fun TvPairingDialog(
               verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
               Text(
-                text = "Hoặc nhập mã này trên Điện thoại (Music-C → Cài đặt → Liên kết Android TV):",
+                text = "Khuyên dùng: Nhập mã này trong App Music-C trên Điện thoại (Cài đặt → Liên kết TV) để gửi kèm cả phiên Google Drive + Khóa E2E!",
                 style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold
               )
 
               Surface(

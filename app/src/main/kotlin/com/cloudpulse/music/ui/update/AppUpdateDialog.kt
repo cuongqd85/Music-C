@@ -53,9 +53,9 @@ fun AppUpdateDialog(
           Column(
             modifier = Modifier
               .fillMaxWidth()
-              .heightIn(max = 260.dp)
+              .heightIn(max = 195.dp)
               .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
           ) {
             Text(
               text = "Phiên bản: ${release.versionName} (Build ${release.versionCode})" +
@@ -88,9 +88,7 @@ fun AppUpdateDialog(
         },
         dismissButton = {
           if (!release.isMandatory) {
-            TextButton(onClick = onDismiss) {
-              Text("Để sau")
-            }
+            DpadSecondaryDialogButton(text = "Để sau", onClick = onDismiss)
           }
         }
       )
@@ -238,5 +236,21 @@ private fun DpadPrimaryDialogButton(
     modifier = Modifier.focusRequester(focusRequester)
   ) {
     Text(text)
+  }
+}
+
+@Composable
+private fun DpadSecondaryDialogButton(
+  text: String,
+  onClick: () -> Unit
+) {
+  val interactionSource = remember { MutableInteractionSource() }
+  val isFocused by interactionSource.collectIsFocusedAsState()
+  TextButton(
+    onClick = onClick,
+    interactionSource = interactionSource,
+    border = if (isFocused) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null
+  ) {
+    Text(text, fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium)
   }
 }

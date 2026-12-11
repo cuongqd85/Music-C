@@ -8,6 +8,8 @@ data class LyricsSourceInfo(
   val displayOrigin: String
     get() = when (origin) {
       "lrclib" -> "LRCLIB"
+      "user_picked" -> "Đã chọn chuẩn"
+      "ai_fingerprint" -> "AI / Sóng âm"
       "manual" -> "Tự nhập"
       "sidecar_lrc" -> "File .lrc"
       "flac_vorbis", "id3_uslt", "embedded" -> "Nhúng trong file"

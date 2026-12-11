@@ -62,6 +62,18 @@ class PlaybackController(
   private val _uiState = MutableStateFlow(PlaybackUiState())
   val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
 
+  private val _positionMs = MutableStateFlow(0L)
+  val positionMsFlow: StateFlow<Long> = _positionMs.asStateFlow()
+
+  private val _bufferedPositionMs = MutableStateFlow(0L)
+  val bufferedPositionMsFlow: StateFlow<Long> = _bufferedPositionMs.asStateFlow()
+
+  val currentPositionMsSnapshot: Long
+    get() = _positionMs.value
+
+  private var lastQueueMediaIds: List<String> = emptyList()
+  private var cachedQueueItems: List<QueueTrackItem> = emptyList()
+
   private var controllerFuture: ListenableFuture<MediaController>? = null
   private var mediaController: MediaController? = null
   private val pendingActions = mutableListOf<(MediaController) -> Unit>()
@@ -556,6 +568,7 @@ class PlaybackController(
       val duration = controller.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
       val target = positionMs.coerceIn(0L, duration)
       controller.seekTo(target)
+      _positionMs.value = target
       _uiState.update { it.copy(currentPositionMs = target) }
     }
   }
@@ -732,12 +745,25 @@ class PlaybackController(
   }
 
   private fun syncStateFromPlayer(player: Player) {
-    val queueItems = (0 until player.mediaItemCount).map { index ->
-      applyOverride(MediaItemMapper.toQueueTrackItem(player.getMediaItemAt(index)))
+    val count = player.mediaItemCount
+    val currentIds = List(count) { idx -> player.getMediaItemAt(idx).mediaId }
+    val queueItems = if (currentIds == lastQueueMediaIds && cachedQueueItems.size == count) {
+      cachedQueueItems.map(::applyOverride)
+    } else {
+      List(count) { index ->
+        applyOverride(MediaItemMapper.toQueueTrackItem(player.getMediaItemAt(index)))
+      }.also {
+        lastQueueMediaIds = currentIds
+        cachedQueueItems = it
+      }
     }
     val currentIdx = player.currentMediaItemIndex.takeIf { it in queueItems.indices } ?: -1
     val currentTrack = queueItems.getOrNull(currentIdx)
     val duration = player.duration.takeIf { it > 0L } ?: currentTrack?.durationMs ?: 0L
+    val currentPos = player.currentPosition.coerceAtLeast(0L)
+    val bufferedPos = player.bufferedPosition.coerceAtLeast(0L)
+    _positionMs.value = currentPos
+    _bufferedPositionMs.value = bufferedPos
 
     _uiState.update { prev ->
       prev.copy(
@@ -747,8 +773,8 @@ class PlaybackController(
         currentIndex = currentIdx,
         isPlaying = player.isPlaying,
         isBuffering = player.playbackState == Player.STATE_BUFFERING,
-        currentPositionMs = player.currentPosition.coerceAtLeast(0L),
-        bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0L),
+        currentPositionMs = currentPos,
+        bufferedPositionMs = bufferedPos,
         durationMs = duration.coerceAtLeast(0L),
         repeatMode = MediaItemMapper.toDomainRepeatMode(player.repeatMode),
         shuffleEnabled = player.shuffleModeEnabled,
@@ -763,8 +789,13 @@ class PlaybackController(
       while (isActive) {
         val player = mediaController ?: break
         val currentPos = player.currentPosition.coerceAtLeast(0L)
+        val bufferedPos = player.bufferedPosition.coerceAtLeast(0L)
         val duration = player.duration.takeIf { it > 0L } ?: _uiState.value.durationMs
         val currentSleep = _uiState.value.sleepTimer
+
+        // Publish high-frequency position strictly on leaf flows — zero root UI recomposition!
+        _positionMs.value = currentPos
+        _bufferedPositionMs.value = bufferedPos
 
         val updatedSleep = if (currentSleep.mode == SleepTimerMode.END_OF_TRACK && !currentSleep.isFadingOut) {
           val remaining = if (duration > 0L) (duration - currentPos).coerceAtLeast(0L) else 0L
@@ -776,15 +807,18 @@ class PlaybackController(
           currentSleep
         }
 
-        _uiState.update { state ->
-          state.copy(
-            currentPositionMs = currentPos,
-            bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0L),
-            durationMs = duration.coerceAtLeast(0L),
-            sleepTimer = if (state.sleepTimer.isFadingOut) state.sleepTimer else updatedSleep
-          )
+        val prev = _uiState.value
+        val durationChanged = duration.coerceAtLeast(0L) != prev.durationMs
+        val sleepChanged = !prev.sleepTimer.isFadingOut && updatedSleep != prev.sleepTimer
+        if (durationChanged || sleepChanged) {
+          _uiState.update { state ->
+            state.copy(
+              durationMs = duration.coerceAtLeast(0L),
+              sleepTimer = if (state.sleepTimer.isFadingOut) state.sleepTimer else updatedSleep
+            )
+          }
         }
-        delay(250L)
+        delay(300L)
       }
     }
   }

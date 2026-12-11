@@ -10,9 +10,13 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.cloudpulse.music.audio.AdaptiveAudioProfileResolver
+import com.cloudpulse.music.audio.AudioDecoderMode
 import com.cloudpulse.music.audio.AudioEqDefaults
+import com.cloudpulse.music.audio.AudioOutputMode
 import com.cloudpulse.music.audio.AudioProHelper
 import com.cloudpulse.music.audio.AudioProSettings
+import com.cloudpulse.music.audio.AudioRouteProfile
 import com.cloudpulse.music.domain.model.ThemeMode
 import com.cloudpulse.music.playback.PlaybackSpeedHelper
 import kotlinx.coroutines.flow.Flow
@@ -31,7 +35,10 @@ data class StoredEqPreferences(
   val trebleDb: Float = 0f,
   val limiterEnabled: Boolean = true,
   val autoEqEnabled: Boolean = true,
-  val bandsDb: List<Float> = AudioEqDefaults.FLAT_BANDS
+  val bandsDb: List<Float> = AudioEqDefaults.FLAT_BANDS,
+  val outputModeDb: String = AudioOutputMode.AUTO_ADAPTIVE.dbValue,
+  val decoderModeDb: String = AudioDecoderMode.FFMPEG_PREFER.dbValue,
+  val routeProfiles: Map<String, AudioRouteProfile> = emptyMap()
 )
 
 /**
@@ -70,6 +77,14 @@ class PlaybackPreferences(private val appContext: Context) {
     prefs[KEY_SYNC_TRACKS_METADATA] ?: false
   }
 
+  val syncLyricsFlow: Flow<Boolean> = appContext.playbackDataStore.data.map { prefs ->
+    prefs[KEY_SYNC_LYRICS] ?: true
+  }
+
+  val autoAiLyricsOnTvFlow: Flow<Boolean> = appContext.playbackDataStore.data.map { prefs ->
+    prefs[KEY_AUTO_AI_LYRICS_TV] ?: true
+  }
+
   val settingsUpdatedAtFlow: Flow<Long> = appContext.playbackDataStore.data.map { prefs ->
     prefs[KEY_SETTINGS_UPDATED_AT] ?: 0L
   }
@@ -103,7 +118,10 @@ class PlaybackPreferences(private val appContext: Context) {
       ),
       limiterEnabled = prefs[KEY_EQ_LIMITER] ?: true,
       autoEqEnabled = prefs[KEY_EQ_AUTO_DEVICE] ?: true,
-      bandsDb = AudioEqDefaults.decodeBandsJson(prefs[KEY_EQ_BANDS_JSON])
+      bandsDb = AudioEqDefaults.decodeBandsJson(prefs[KEY_EQ_BANDS_JSON]),
+      outputModeDb = AudioOutputMode.fromDb(prefs[KEY_AUDIO_OUTPUT_MODE]).dbValue,
+      decoderModeDb = AudioDecoderMode.fromDb(prefs[KEY_AUDIO_DECODER_MODE]).dbValue,
+      routeProfiles = AdaptiveAudioProfileResolver.decodeRouteProfilesJson(prefs[KEY_AUDIO_ROUTE_PROFILES_JSON])
     )
   }
 
@@ -148,6 +166,19 @@ class PlaybackPreferences(private val appContext: Context) {
     }
   }
 
+  suspend fun saveSyncLyrics(enabled: Boolean, updatedAtEpochMs: Long = System.currentTimeMillis()) {
+    appContext.playbackDataStore.edit { prefs ->
+      prefs[KEY_SYNC_LYRICS] = enabled
+      prefs[KEY_SETTINGS_UPDATED_AT] = updatedAtEpochMs
+    }
+  }
+
+  suspend fun saveAutoAiLyricsOnTv(enabled: Boolean) {
+    appContext.playbackDataStore.edit { prefs ->
+      prefs[KEY_AUTO_AI_LYRICS_TV] = enabled
+    }
+  }
+
   suspend fun markSecretsUpdated(epochMs: Long = System.currentTimeMillis()) {
     appContext.playbackDataStore.edit { prefs ->
       prefs[KEY_SECRETS_UPDATED_AT] = epochMs
@@ -180,6 +211,9 @@ class PlaybackPreferences(private val appContext: Context) {
       prefs[KEY_EQ_LIMITER] = stored.limiterEnabled
       prefs[KEY_EQ_AUTO_DEVICE] = stored.autoEqEnabled
       prefs[KEY_EQ_BANDS_JSON] = AudioEqDefaults.encodeBandsJson(stored.bandsDb)
+      prefs[KEY_AUDIO_OUTPUT_MODE] = AudioOutputMode.fromDb(stored.outputModeDb).dbValue
+      prefs[KEY_AUDIO_DECODER_MODE] = AudioDecoderMode.fromDb(stored.decoderModeDb).dbValue
+      prefs[KEY_AUDIO_ROUTE_PROFILES_JSON] = AdaptiveAudioProfileResolver.encodeRouteProfilesJson(stored.routeProfiles)
       prefs[KEY_SETTINGS_UPDATED_AT] = updatedAtEpochMs
     }
   }
@@ -191,6 +225,8 @@ class PlaybackPreferences(private val appContext: Context) {
     private val KEY_TV_PREVIEW_MODE = booleanPreferencesKey("tv_preview_mode_local")
     private val KEY_LAST_CLOUD_SYNC_AT = longPreferencesKey("last_cloud_sync_at_ms")
     private val KEY_SYNC_TRACKS_METADATA = booleanPreferencesKey("sync_tracks_metadata")
+    private val KEY_SYNC_LYRICS = booleanPreferencesKey("sync_lyrics_enabled")
+    private val KEY_AUTO_AI_LYRICS_TV = booleanPreferencesKey("auto_ai_lyrics_tv_enabled")
     private val KEY_SETTINGS_UPDATED_AT = longPreferencesKey("settings_updated_at_ms")
     private val KEY_SECRETS_UPDATED_AT = longPreferencesKey("secrets_updated_at_ms")
     private val KEY_SKIP_SILENCE = booleanPreferencesKey("audio_pro_skip_silence")
@@ -204,5 +240,8 @@ class PlaybackPreferences(private val appContext: Context) {
     private val KEY_EQ_LIMITER = booleanPreferencesKey("eq_limiter_enabled")
     private val KEY_EQ_AUTO_DEVICE = booleanPreferencesKey("eq_auto_device_enabled")
     private val KEY_EQ_BANDS_JSON = stringPreferencesKey("eq_bands_json")
+    private val KEY_AUDIO_OUTPUT_MODE = stringPreferencesKey("audio_output_mode")
+    private val KEY_AUDIO_DECODER_MODE = stringPreferencesKey("audio_decoder_mode")
+    private val KEY_AUDIO_ROUTE_PROFILES_JSON = stringPreferencesKey("audio_route_profiles_json")
   }
 }
