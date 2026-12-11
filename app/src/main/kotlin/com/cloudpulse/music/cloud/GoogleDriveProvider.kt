@@ -924,6 +924,17 @@ class GoogleDriveProvider(
     }
   }
 
+  data class DriveCopyProgress(
+    val processed: Int,
+    val total: Int,
+    val succeeded: Int,
+    val failed: Int,
+    val currentFileName: String
+  ) {
+    val percent: Int
+      get() = if (total <= 0) 0 else ((processed * 100) / total).coerceIn(0, 100)
+  }
+
   data class PersonalDriveCopyResult(
     val accountId: String,
     val folderId: String,
@@ -958,6 +969,9 @@ class GoogleDriveProvider(
       .get()
       .build()
     okHttpClient.newCall(searchReq).execute().use { resp ->
+      if (resp.code == 401) {
+        throw IOException("HTTP_401_UNAUTHORIZED")
+      }
       if (resp.isSuccessful) {
         val body = resp.body?.string().orEmpty()
         val existingId = Regex(""""id"\s*:\s*"([^"]+)"""").find(body)?.groupValues?.getOrNull(1)
@@ -974,6 +988,9 @@ class GoogleDriveProvider(
       .build()
     return okHttpClient.newCall(createReq).execute().use { resp ->
       val respText = resp.body?.string().orEmpty()
+      if (resp.code == 401) {
+        throw IOException("HTTP_401_UNAUTHORIZED")
+      }
       if (!resp.isSuccessful) {
         val detail = GoogleDriveStreamHelper.parseDriveApiErrorMessage(resp.code, respText.toByteArray())
         throw IOException(detail ?: "Không thể tạo thư mục \"$cleanName\" trên Google Drive cá nhân (HTTP ${resp.code}).")
@@ -985,12 +1002,16 @@ class GoogleDriveProvider(
 
   /**
    * Server-side copies a list of Google Drive audio files `(remoteFileId, displayFileName)` into
-   * `Music-C Personal/<targetFolderName>` on the user's own Google Drive (zero phone download/upload bandwidth!).
+   * either a user-chosen [destinationParentFolderId] or `Music-C Personal/<targetFolderName>` on
+   * the user's own Google Drive (zero phone download/upload bandwidth!). Automatically refreshes
+   * expired access tokens on HTTP 401.
    */
   suspend fun copyFilesToPersonalDrive(
     targetFolderName: String,
     sourceFiles: List<Pair<String, String>>,
-    onProgress: suspend (copied: Int, total: Int, fileName: String) -> Unit = { _, _, _ -> }
+    destinationParentFolderId: String? = null,
+    destinationParentPath: String? = null,
+    onProgress: suspend (DriveCopyProgress) -> Unit = {}
   ): Result<PersonalDriveCopyResult> = withContext(Dispatchers.IO) {
     runCatching {
       val effectiveAccountId = resolveEffectiveAccountId(GoogleDriveConfig.AUTO_ACCOUNT_ID)
@@ -1006,33 +1027,74 @@ class GoogleDriveProvider(
         throw IllegalStateException("Không tìm thấy file Google Drive hợp lệ để sao chép.")
       }
 
-      val accessToken = getValidAccessToken(effectiveAccountId)
-      val rootFolderId = findOrCreateDriveFolderSync(accessToken, "Music-C Personal", parentFolderId = null)
+      var accessToken = getValidAccessToken(effectiveAccountId)
       val cleanAlbumName = targetFolderName.trim().ifBlank { "Album Sao Chép" }
-      val albumFolderId = findOrCreateDriveFolderSync(accessToken, cleanAlbumName, parentFolderId = rootFolderId)
+
+      suspend fun resolveDestinationAlbumFolder(): Pair<String, String> {
+        return try {
+          if (!destinationParentFolderId.isNullOrBlank()) {
+            val albumId = findOrCreateDriveFolderSync(accessToken, cleanAlbumName, parentFolderId = destinationParentFolderId)
+            val basePath = destinationParentPath?.trim()?.takeIf { it.isNotBlank() } ?: "Google Drive"
+            albumId to "$basePath / $cleanAlbumName"
+          } else {
+            val rootFolderId = findOrCreateDriveFolderSync(accessToken, "Music-C Personal", parentFolderId = null)
+            val albumId = findOrCreateDriveFolderSync(accessToken, cleanAlbumName, parentFolderId = rootFolderId)
+            albumId to "Google Drive / Music-C Personal / $cleanAlbumName"
+          }
+        } catch (e: IOException) {
+          if (e.message == "HTTP_401_UNAUTHORIZED") {
+            accessToken = refreshAccessTokenAfterUnauthorized(effectiveAccountId, accessToken).getOrThrow()
+            if (!destinationParentFolderId.isNullOrBlank()) {
+              val albumId = findOrCreateDriveFolderSync(accessToken, cleanAlbumName, parentFolderId = destinationParentFolderId)
+              val basePath = destinationParentPath?.trim()?.takeIf { it.isNotBlank() } ?: "Google Drive"
+              albumId to "$basePath / $cleanAlbumName"
+            } else {
+              val rootFolderId = findOrCreateDriveFolderSync(accessToken, "Music-C Personal", parentFolderId = null)
+              val albumId = findOrCreateDriveFolderSync(accessToken, cleanAlbumName, parentFolderId = rootFolderId)
+              albumId to "Google Drive / Music-C Personal / $cleanAlbumName"
+            }
+          } else {
+            throw e
+          }
+        }
+      }
+
+      val (albumFolderId, albumFolderPath) = resolveDestinationAlbumFolder()
 
       val copiedItems = mutableListOf<CloudItem>()
       var failedCount = 0
       var firstError: String? = null
 
       sourceFiles.forEachIndexed { idx, (fileId, fileName) ->
-        onProgress(idx + 1, sourceFiles.size, fileName)
-        val payload = """{"name":"${escapeJsonString(fileName)}","parents":["${escapeJsonString(albumFolderId)}"]}"""
-        val req = Request.Builder()
-          .url("${GoogleDriveConfig.DRIVE_FILES_ENDPOINT}/$fileId/copy?supportsAllDrives=true&fields=id,name,mimeType,size")
-          .header("Authorization", "Bearer $accessToken")
-          .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-          .build()
+        onProgress(
+          DriveCopyProgress(
+            processed = idx,
+            total = sourceFiles.size,
+            succeeded = copiedItems.size,
+            failed = failedCount,
+            currentFileName = fileName
+          )
+        )
 
-        runCatching {
-          okHttpClient.newCall(req).execute().use { resp ->
+        suspend fun executeCopyOnce(): CloudItem {
+          val payload = """{"name":"${escapeJsonString(fileName)}","parents":["${escapeJsonString(albumFolderId)}"]}"""
+          val req = Request.Builder()
+            .url("${GoogleDriveConfig.DRIVE_FILES_ENDPOINT}/$fileId/copy?supportsAllDrives=true&fields=id,name,mimeType,size")
+            .header("Authorization", "Bearer $accessToken")
+            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+
+          return okHttpClient.newCall(req).execute().use { resp ->
             val respText = resp.body?.string().orEmpty()
+            if (resp.code == 401) {
+              throw IOException("HTTP_401_UNAUTHORIZED")
+            }
             if (!resp.isSuccessful) {
               val detail = GoogleDriveStreamHelper.parseDriveApiErrorMessage(resp.code, respText.toByteArray())
               throw IOException(detail ?: "HTTP ${resp.code}")
             }
             val parsed = json.decodeFromString<DriveFileDto>(respText)
-            copiedItems += CloudItem(
+            CloudItem(
               remoteId = parsed.id,
               name = parsed.name.ifBlank { fileName },
               mimeType = parsed.mimeType,
@@ -1040,12 +1102,37 @@ class GoogleDriveProvider(
               isFolder = false
             )
           }
+        }
+
+        runCatching {
+          try {
+            executeCopyOnce()
+          } catch (e: IOException) {
+            if (e.message == "HTTP_401_UNAUTHORIZED") {
+              accessToken = refreshAccessTokenAfterUnauthorized(effectiveAccountId, accessToken).getOrThrow()
+              executeCopyOnce()
+            } else {
+              throw e
+            }
+          }
+        }.onSuccess { item ->
+          copiedItems += item
         }.onFailure { err ->
           failedCount++
           if (firstError == null) {
             firstError = err.localizedMessage ?: err.message
           }
         }
+
+        onProgress(
+          DriveCopyProgress(
+            processed = idx + 1,
+            total = sourceFiles.size,
+            succeeded = copiedItems.size,
+            failed = failedCount,
+            currentFileName = fileName
+          )
+        )
       }
 
       if (copiedItems.isEmpty()) {
@@ -1058,7 +1145,7 @@ class GoogleDriveProvider(
         accountId = effectiveAccountId,
         folderId = albumFolderId,
         folderName = cleanAlbumName,
-        folderPath = "Google Drive / Music-C Personal / $cleanAlbumName",
+        folderPath = albumFolderPath,
         copiedItems = copiedItems,
         failedCount = failedCount,
         firstErrorMessage = firstError

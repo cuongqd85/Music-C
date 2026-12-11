@@ -72,9 +72,13 @@ data class RescanAllSummary(
 
 data class CopyToPersonalDriveOutcome(
   val newFolderName: String,
+  val destinationFolderPath: String,
+  val totalTracksCount: Int,
   val copiedTracksCount: Int,
   val failedTracksCount: Int,
-  val removedOldTrackIds: Set<String>
+  val firstErrorMessage: String? = null,
+  val deletedOldSource: Boolean = true,
+  val removedOldTrackIds: Set<String> = emptySet()
 )
 
 data class SourceOriginGroup(
@@ -393,7 +397,8 @@ class LibraryRepository(
     customArtist: String = "",
     googleDriveProvider: GoogleDriveProvider,
     multiHostCloudProvider: MultiHostCloudProvider? = null,
-    megaPublicProvider: MegaPublicProvider? = null
+    megaPublicProvider: MegaPublicProvider? = null,
+    mergeSubfoldersIntoParentAlbum: Boolean = false
   ): Result<AddedLinkOutcome> = withContext(Dispatchers.IO) {
     runCatching {
       val resolved = ShareLinkResolver.resolve(rawUrl).getOrThrow()
@@ -419,7 +424,17 @@ class LibraryRepository(
             ).getOrNull()
 
             if (!scannedAlbums.isNullOrEmpty()) {
-              val resolvedAlbums = FolderAlbumPlanner.resolveDisplayNames(scannedAlbums, customTitle)
+              val resolvedAlbums = if (mergeSubfoldersIntoParentAlbum) {
+                FolderAlbumPlanner.flattenToSingleParentAlbum(
+                  folderAlbums = scannedAlbums,
+                  rootFolderId = folderId,
+                  rootFolderName = remoteFolderName,
+                  rootPath = "Google Drive / $remoteFolderName",
+                  customSingleAlbumTitle = customTitle
+                )
+              } else {
+                FolderAlbumPlanner.resolveDisplayNames(scannedAlbums, customTitle)
+              }
               val savedTracks = saveCloudFolderAlbums(
                 account = account,
                 folderAlbums = resolvedAlbums,
@@ -447,7 +462,21 @@ class LibraryRepository(
             )
           }
 
-          val resolvedAlbums = FolderAlbumPlanner.resolveDisplayNames(publicAlbums, customTitle)
+          val resolvedAlbums = if (mergeSubfoldersIntoParentAlbum) {
+            val inferredRoot = publicAlbums.firstOrNull()?.folderPath
+              ?.split('/')?.map { it.trim() }?.filter { it.isNotBlank() }?.getOrNull(1)
+              ?: publicAlbums.firstOrNull()?.folderName
+              ?: "Thư mục Google Drive"
+            FolderAlbumPlanner.flattenToSingleParentAlbum(
+              folderAlbums = publicAlbums,
+              rootFolderId = folderId,
+              rootFolderName = inferredRoot,
+              rootPath = "Google Drive (Chia sẻ) / $inferredRoot",
+              customSingleAlbumTitle = customTitle
+            )
+          } else {
+            FolderAlbumPlanner.resolveDisplayNames(publicAlbums, customTitle)
+          }
           val savedTracks = savePublicDriveFolderAlbums(
             folderAlbums = resolvedAlbums,
             originalRootUrl = resolved.originalUrl,
@@ -493,7 +522,20 @@ class LibraryRepository(
               if (inspection.albums.isEmpty()) {
                 throw IllegalStateException("Không tìm thấy file nhạc hỗ trợ trong thư mục OneDrive này.")
               }
-              val resolvedAlbums = FolderAlbumPlanner.resolveDisplayNames(inspection.albums, customTitle)
+              val resolvedAlbums = if (mergeSubfoldersIntoParentAlbum) {
+                val rootName = inspection.albums.firstOrNull()?.folderPath
+                  ?.split('/')?.map { it.trim() }?.filter { it.isNotBlank() }?.getOrNull(1)
+                  ?: inspection.albums.firstOrNull()?.folderName ?: "OneDrive"
+                FolderAlbumPlanner.flattenToSingleParentAlbum(
+                  folderAlbums = inspection.albums,
+                  rootFolderId = resolved.remoteFileId ?: inspection.albums.first().folderId,
+                  rootFolderName = rootName,
+                  rootPath = "OneDrive / $rootName",
+                  customSingleAlbumTitle = customTitle
+                )
+              } else {
+                FolderAlbumPlanner.resolveDisplayNames(inspection.albums, customTitle)
+              }
               val savedTracks = saveExternalFolderAlbums(
                 provider = CloudProviderType.ONEDRIVE,
                 folderAlbums = resolvedAlbums,
@@ -553,7 +595,20 @@ class LibraryRepository(
           if (scannedAlbums.isEmpty()) {
             throw IllegalStateException("Không tìm thấy file nhạc hỗ trợ trong thư mục MediaFire này.")
           }
-          val resolvedAlbums = FolderAlbumPlanner.resolveDisplayNames(scannedAlbums, customTitle)
+          val resolvedAlbums = if (mergeSubfoldersIntoParentAlbum) {
+            val rootName = scannedAlbums.firstOrNull()?.folderPath
+              ?.split('/')?.map { it.trim() }?.filter { it.isNotBlank() }?.getOrNull(1)
+              ?: scannedAlbums.firstOrNull()?.folderName ?: "MediaFire"
+            FolderAlbumPlanner.flattenToSingleParentAlbum(
+              folderAlbums = scannedAlbums,
+              rootFolderId = folderKey,
+              rootFolderName = rootName,
+              rootPath = "MediaFire / $rootName",
+              customSingleAlbumTitle = customTitle
+            )
+          } else {
+            FolderAlbumPlanner.resolveDisplayNames(scannedAlbums, customTitle)
+          }
           val savedTracks = saveExternalFolderAlbums(
             provider = CloudProviderType.MEDIAFIRE,
             folderAlbums = resolvedAlbums,
@@ -609,7 +664,20 @@ class LibraryRepository(
           if (scannedAlbums.isEmpty()) {
             throw IllegalStateException("Không tìm thấy file nhạc hỗ trợ trong thư mục MEGA này.")
           }
-          val resolvedAlbums = FolderAlbumPlanner.resolveDisplayNames(scannedAlbums, customTitle)
+          val resolvedAlbums = if (mergeSubfoldersIntoParentAlbum) {
+            val rootName = scannedAlbums.firstOrNull()?.folderPath
+              ?.split('/')?.map { it.trim() }?.filter { it.isNotBlank() }?.getOrNull(1)
+              ?: scannedAlbums.firstOrNull()?.folderName ?: "MEGA"
+            FolderAlbumPlanner.flattenToSingleParentAlbum(
+              folderAlbums = scannedAlbums,
+              rootFolderId = folderId,
+              rootFolderName = rootName,
+              rootPath = "MEGA / $rootName",
+              customSingleAlbumTitle = customTitle
+            )
+          } else {
+            FolderAlbumPlanner.resolveDisplayNames(scannedAlbums, customTitle)
+          }
           val savedTracks = saveExternalFolderAlbums(
             provider = CloudProviderType.MEGA,
             folderAlbums = resolvedAlbums,
@@ -661,7 +729,20 @@ class LibraryRepository(
           if (scannedAlbums.isEmpty()) {
             throw IllegalStateException("Không tìm thấy file nhạc hỗ trợ trong thư mục Fshare này.")
           }
-          val resolvedAlbums = FolderAlbumPlanner.resolveDisplayNames(scannedAlbums, customTitle)
+          val resolvedAlbums = if (mergeSubfoldersIntoParentAlbum) {
+            val rootName = scannedAlbums.firstOrNull()?.folderPath
+              ?.split('/')?.map { it.trim() }?.filter { it.isNotBlank() }?.getOrNull(1)
+              ?: scannedAlbums.firstOrNull()?.folderName ?: "Fshare"
+            FolderAlbumPlanner.flattenToSingleParentAlbum(
+              folderAlbums = scannedAlbums,
+              rootFolderId = folderCode,
+              rootFolderName = rootName,
+              rootPath = "Fshare / $rootName",
+              customSingleAlbumTitle = customTitle
+            )
+          } else {
+            FolderAlbumPlanner.resolveDisplayNames(scannedAlbums, customTitle)
+          }
           val savedTracks = saveExternalFolderAlbums(
             provider = CloudProviderType.FSHARE,
             folderAlbums = resolvedAlbums,
@@ -1375,13 +1456,18 @@ class LibraryRepository(
   }
 
   /**
-   * Server-side copies all Google Drive tracks belonging to [source] into `Music-C Personal/<source.displayName>`
-   * on the user's own Google Drive, saves the new personal album source, and deletes the old shared link source.
+   * Server-side copies all Google Drive tracks belonging to [source] into a chosen destination
+   * folder on the user's own Google Drive, saves the new personal album source, and optionally
+   * deletes the old shared link source.
    */
   suspend fun copyGoogleDriveSourceToPersonalDrive(
     source: SavedSourceEntity,
     googleDriveProvider: GoogleDriveProvider,
-    onProgress: suspend (copied: Int, total: Int, fileName: String) -> Unit = { _, _, _ -> }
+    targetAlbumName: String = source.displayName,
+    destinationParentFolderId: String? = null,
+    destinationParentPath: String? = null,
+    deleteOldSourceAfterCopy: Boolean = true,
+    onProgress: suspend (GoogleDriveProvider.DriveCopyProgress) -> Unit = {}
   ): Result<CopyToPersonalDriveOutcome> = withContext(Dispatchers.IO) {
     runCatching {
       val tracks = database.trackDao().getBySourceId(source.id)
@@ -1420,8 +1506,10 @@ class LibraryRepository(
       }
 
       val copyRes = googleDriveProvider.copyFilesToPersonalDrive(
-        targetFolderName = source.displayName,
+        targetFolderName = targetAlbumName.trim().ifBlank { source.displayName },
         sourceFiles = filesToCopy,
+        destinationParentFolderId = destinationParentFolderId,
+        destinationParentPath = destinationParentPath,
         onProgress = onProgress
       ).getOrThrow()
 
@@ -1436,12 +1524,16 @@ class LibraryRepository(
       )
       saveCloudFolderAlbums(account = account, folderAlbums = listOf(newAlbum)).getOrThrow()
 
-      val removedOldIds = deleteSource(source.id)
+      val removedOldIds = if (deleteOldSourceAfterCopy) deleteSource(source.id) else emptySet()
 
       CopyToPersonalDriveOutcome(
         newFolderName = copyRes.folderName,
+        destinationFolderPath = copyRes.folderPath,
+        totalTracksCount = filesToCopy.size,
         copiedTracksCount = copyRes.copiedItems.size,
         failedTracksCount = copyRes.failedCount,
+        firstErrorMessage = copyRes.firstErrorMessage,
+        deletedOldSource = deleteOldSourceAfterCopy,
         removedOldTrackIds = removedOldIds
       )
     }

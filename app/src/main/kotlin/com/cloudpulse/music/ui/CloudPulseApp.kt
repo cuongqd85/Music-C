@@ -81,6 +81,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -114,10 +115,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cloudpulse.music.BuildConfig
 import com.cloudpulse.music.audio.AudioProSettings
 import com.cloudpulse.music.audio.EqState
+import com.cloudpulse.music.cloud.CloudItem
+import com.cloudpulse.music.cloud.GoogleDriveProvider
 import com.cloudpulse.music.cloud.MultiHostUriCodec
 import com.cloudpulse.music.cloud.NativeDriveAuthOutcome
 import com.cloudpulse.music.cloud.ShareLinkResolver
 import com.cloudpulse.music.cloud.ShareLinkSource
+import com.cloudpulse.music.data.repository.CopyToPersonalDriveOutcome
 import com.cloudpulse.music.data.artwork.ArtworkExtractor
 import com.cloudpulse.music.data.local.CloudAccountEntity
 import com.cloudpulse.music.data.local.PlaylistEntity
@@ -181,8 +185,10 @@ import com.cloudpulse.music.ui.settings.ThemeSettingsCard
 import com.cloudpulse.music.ui.update.AppUpdateDialog
 import com.cloudpulse.music.update.AppReleaseInfo
 import com.cloudpulse.music.update.AppUpdateState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -276,8 +282,11 @@ fun CloudPulseApp(appContainer: AppContainer) {
   var pendingDeleteSource by remember { mutableStateOf<SavedSourceEntity?>(null) }
   var pendingDeleteSourcesBatch by remember { mutableStateOf<List<SavedSourceEntity>>(emptyList()) }
   var pendingDeleteOriginGroup by remember { mutableStateOf<SourceOriginGroup?>(null) }
+  var pendingCopyDriveSource by remember { mutableStateOf<SavedSourceEntity?>(null) }
   var copyingDriveSource by remember { mutableStateOf<SavedSourceEntity?>(null) }
-  var copyingDriveProgressText by remember { mutableStateOf<String?>(null) }
+  var copyingDriveProgress by remember { mutableStateOf<GoogleDriveProvider.DriveCopyProgress?>(null) }
+  var copyDriveResultOutcome by remember { mutableStateOf<CopyToPersonalDriveOutcome?>(null) }
+  var copyDriveResultError by remember { mutableStateOf<String?>(null) }
   var offlineCacheStats by remember { mutableStateOf(OfflineCacheStats()) }
   var isBackupBusy by remember { mutableStateOf(false) }
   var editingTrack by remember { mutableStateOf<TrackEntity?>(null) }
@@ -963,28 +972,7 @@ fun CloudPulseApp(appContainer: AppContainer) {
           onDeleteOriginGroup = { group -> pendingDeleteOriginGroup = group },
           onCopySourceToPersonalDrive = { source ->
             if (copyingDriveSource == null) {
-              scope.launch {
-                copyingDriveSource = source
-                copyingDriveProgressText = "Đang tạo thư mục trên Google Drive cá nhân..."
-                libraryRepo.copyGoogleDriveSourceToPersonalDrive(
-                  source = source,
-                  googleDriveProvider = googleDriveProvider,
-                  onProgress = { copied, total, fileName ->
-                    copyingDriveProgressText = "Đang sao chép ($copied/$total): $fileName"
-                  }
-                ).onSuccess { outcome ->
-                  playbackController.removeTracksFromQueue(outcome.removedOldTrackIds)
-                  offlineCacheStats = offlineDownloadManager.calculateCacheStats()
-                  val failNote = if (outcome.failedTracksCount > 0) " (${outcome.failedTracksCount} bài lỗi)" else ""
-                  snackbarHostState.showSnackbar(
-                    "Đã chép ${outcome.copiedTracksCount} bài vào Drive cá nhân \"${outcome.newFolderName}\"$failNote và xóa nguồn link cũ!"
-                  )
-                }.onFailure { err ->
-                  snackbarHostState.showSnackbar(err.localizedMessage ?: "Không thể sao chép về Drive cá nhân")
-                }
-                copyingDriveSource = null
-                copyingDriveProgressText = null
-              }
+              pendingCopyDriveSource = source
             }
           }
         )
@@ -1640,31 +1628,312 @@ fun CloudPulseApp(appContainer: AppContainer) {
       )
     }
 
+    pendingCopyDriveSource?.let { sourceToCopy ->
+      val activeDriveAccount = remember(driveAccounts) {
+        driveAccounts.firstOrNull { googleDriveProvider.hasValidStoredSession(it.id) }
+      }
+      val hasWritePermission = remember(activeDriveAccount, driveQuotaBypassEnabled) {
+        activeDriveAccount != null && googleDriveProvider.hasWriteScopeForQuotaBypass(activeDriveAccount.id)
+      }
+      var targetAlbumName by remember(sourceToCopy.id) { mutableStateOf(sourceToCopy.displayName) }
+      var deleteOldAfterCopy by remember(sourceToCopy.id) { mutableStateOf(true) }
+      var folderStack by remember(sourceToCopy.id) {
+        mutableStateOf(listOf("root" to "Drive của tôi (Mặc định: Music-C Personal)"))
+      }
+      var childFolders by remember(sourceToCopy.id) { mutableStateOf<List<CloudItem>>(emptyList()) }
+      var isLoadingFolders by remember(sourceToCopy.id) { mutableStateOf(false) }
+      var folderLoadError by remember(sourceToCopy.id) { mutableStateOf<String?>(null) }
+
+      val currentParentId = folderStack.last().first
+      LaunchedEffect(activeDriveAccount?.id, currentParentId) {
+        if (activeDriveAccount != null) {
+          isLoadingFolders = true
+          folderLoadError = null
+          googleDriveProvider.listFolder(activeDriveAccount.id, currentParentId)
+            .onSuccess { page ->
+              childFolders = page.items.filter { it.isFolder }
+            }
+            .onFailure { err ->
+              folderLoadError = err.localizedMessage ?: "Không tải được danh sách thư mục Drive"
+              childFolders = emptyList()
+            }
+          isLoadingFolders = false
+        }
+      }
+
+      AlertDialog(
+        onDismissRequest = { pendingCopyDriveSource = null },
+        title = { Text("Chọn thư mục lưu trên Drive cá nhân") },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (activeDriveAccount == null) {
+              Text(
+                text = "⚠ Bạn chưa đăng nhập Google Drive. Hãy vào tab Nguồn Cloud → Đăng nhập Google Drive trước.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+              )
+            } else if (!hasWritePermission) {
+              Text(
+                text = "⚠ Tài khoản ${activeDriveAccount.accountLabel} hiện đang ở chế độ chỉ đọc (drive.readonly).\n" +
+                  "Để chép bài về Drive cá nhân: vào Cài đặt → bật \"Vượt giới hạn lượt tải Google Drive\", sau đó vào Nguồn Cloud → ngắt kết nối và Đăng nhập lại Google Drive.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+              )
+            } else {
+              OutlinedTextField(
+                value = targetAlbumName,
+                onValueChange = { targetAlbumName = it },
+                label = { Text("Tên thư mục Album mới") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+              )
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Text(
+                  text = if (currentParentId == "root") "Vị trí: Music-C Personal (mặc định)"
+                  else "Vị trí: ${folderStack.drop(1).joinToString(" / ") { it.second }}",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.weight(1f),
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis
+                )
+                if (folderStack.size > 1) {
+                  TextButton(
+                    onClick = { folderStack = folderStack.dropLast(1) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                  ) {
+                    Text("↑ Lên trên", style = MaterialTheme.typography.labelSmall)
+                  }
+                }
+              }
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(160.dp)
+              ) {
+                when {
+                  isLoadingFolders -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                  }
+                  folderLoadError != null -> Box(Modifier.padding(12.dp), contentAlignment = Alignment.Center) {
+                    Text(folderLoadError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                  }
+                  childFolders.isEmpty() -> Box(Modifier.padding(12.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                      "Thư mục này không có thư mục con. Bấm \"Bắt đầu chép\" để lưu trực tiếp vào đây.",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                  }
+                  else -> LazyColumn(
+                    contentPadding = PaddingValues(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                  ) {
+                    itemsIndexed(childFolders, key = { _, f -> f.remoteId }) { _, folder ->
+                      Row(
+                        modifier = Modifier
+                          .fillMaxWidth()
+                          .clickable { folderStack = folderStack + (folder.remoteId to folder.name) }
+                          .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                      ) {
+                        Icon(
+                          Icons.Rounded.FolderOpen,
+                          contentDescription = null,
+                          modifier = Modifier.size(18.dp),
+                          tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                          text = folder.name,
+                          style = MaterialTheme.typography.bodySmall,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis
+                        )
+                      }
+                    }
+                  }
+                }
+              }
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clickable { deleteOldAfterCopy = !deleteOldAfterCopy }
+              ) {
+                Checkbox(
+                  checked = deleteOldAfterCopy,
+                  onCheckedChange = { deleteOldAfterCopy = it }
+                )
+                Text(
+                  text = "Tự động xóa nguồn link cũ sau khi chép xong",
+                  style = MaterialTheme.typography.bodySmall
+                )
+              }
+            }
+          }
+        },
+        confirmButton = {
+          Button(
+            enabled = hasWritePermission && targetAlbumName.isNotBlank(),
+            onClick = {
+              val destParentId = if (currentParentId == "root") null else currentParentId
+              val destParentPath = if (currentParentId == "root") null
+              else "Google Drive / " + folderStack.drop(1).joinToString(" / ") { it.second }
+              val chosenName = targetAlbumName.trim()
+              val shouldDeleteOld = deleteOldAfterCopy
+              pendingCopyDriveSource = null
+              copyingDriveSource = sourceToCopy
+              copyingDriveProgress = GoogleDriveProvider.DriveCopyProgress(0, 0, 0, 0, "Đang tạo thư mục trên Google Drive...")
+              scope.launch {
+                val res = libraryRepo.copyGoogleDriveSourceToPersonalDrive(
+                  source = sourceToCopy,
+                  googleDriveProvider = googleDriveProvider,
+                  targetAlbumName = chosenName,
+                  destinationParentFolderId = destParentId,
+                  destinationParentPath = destParentPath,
+                  deleteOldSourceAfterCopy = shouldDeleteOld,
+                  onProgress = { progress ->
+                    withContext(Dispatchers.Main) {
+                      copyingDriveProgress = progress
+                    }
+                  }
+                )
+                copyingDriveSource = null
+                copyingDriveProgress = null
+                res.onSuccess { outcome ->
+                  if (outcome.removedOldTrackIds.isNotEmpty()) {
+                    playbackController.removeTracksFromQueue(outcome.removedOldTrackIds)
+                  }
+                  offlineCacheStats = offlineDownloadManager.calculateCacheStats()
+                  copyDriveResultOutcome = outcome
+                }.onFailure { err ->
+                  copyDriveResultError = err.localizedMessage ?: "Không thể sao chép về Google Drive cá nhân."
+                }
+              }
+            }
+          ) {
+            Text("Bắt đầu chép")
+          }
+        },
+        dismissButton = {
+          TextButton(onClick = { pendingCopyDriveSource = null }) { Text("Hủy") }
+        }
+      )
+    }
+
     copyingDriveSource?.let { src ->
+      val prog = copyingDriveProgress
       AlertDialog(
         onDismissRequest = {},
         title = { Text("Đang sao chép về Drive cá nhân") },
         text = {
           Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-              text = "Nguồn: ${src.displayName}\nChạy trực tiếp trên máy chủ Google (không tốn mạng điện thoại). Xong sẽ tự động xóa link cũ.",
+              text = "Nguồn: ${src.displayName}\nChạy trực tiếp trên máy chủ Google (không tốn mạng điện thoại).",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-              CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            if (prog != null && prog.total > 0) {
+              LinearProgressIndicator(
+                progress = { (prog.processed.toFloat() / prog.total.toFloat()).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth()
+              )
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+              ) {
+                Text(
+                  text = "Tiến độ: ${prog.processed}/${prog.total} bài (${prog.percent}%)",
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                  text = "✓ ${prog.succeeded} • ✕ ${prog.failed}",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+              }
               Text(
-                text = copyingDriveProgressText ?: "Đang xử lý...",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium
+                text = "Đang xử lý: ${prog.currentFileName}",
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+              )
+            } else {
+              LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+              Text(
+                text = prog?.currentFileName ?: "Đang chuẩn bị thư mục đích...",
+                style = MaterialTheme.typography.bodySmall
               )
             }
           }
         },
         confirmButton = {}
+      )
+    }
+
+    copyDriveResultOutcome?.let { outcome ->
+      val pct = if (outcome.totalTracksCount > 0) {
+        (outcome.copiedTracksCount * 100) / outcome.totalTracksCount
+      } else 100
+      AlertDialog(
+        onDismissRequest = { copyDriveResultOutcome = null },
+        title = { Text("Sao chép hoàn tất ($pct%)") },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+              text = "✓ Đã chép thành công: ${outcome.copiedTracksCount}/${outcome.totalTracksCount} bài hát",
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+              text = "📁 Nơi lưu: ${outcome.destinationFolderPath}",
+              style = MaterialTheme.typography.bodySmall
+            )
+            Text(
+              text = if (outcome.deletedOldSource) "🗑️ Đã tự động xóa nguồn link cũ khỏi thư viện."
+              else "ℹ️ Nguồn link cũ vẫn được giữ nguyên theo lựa chọn của bạn.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (outcome.failedTracksCount > 0) {
+              Text(
+                text = "⚠ Có ${outcome.failedTracksCount} bài không chép được${outcome.firstErrorMessage?.let { ": $it" } ?: "."}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+              )
+            }
+          }
+        },
+        confirmButton = {
+          Button(onClick = { copyDriveResultOutcome = null }) { Text("Đóng") }
+        }
+      )
+    }
+
+    copyDriveResultError?.let { errMsg ->
+      AlertDialog(
+        onDismissRequest = { copyDriveResultError = null },
+        title = { Text("Không thể sao chép về Drive") },
+        text = {
+          Text(
+            text = errMsg,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.error
+          )
+        },
+        confirmButton = {
+          Button(onClick = { copyDriveResultError = null }) { Text("Đã hiểu") }
+        }
       )
     }
 
@@ -1919,7 +2188,7 @@ fun CloudPulseApp(appContainer: AppContainer) {
       AddDirectUrlDialog(
         isSubmitting = isAddingLink,
         onDismiss = { if (!isAddingLink) showAddUrlDialog = false },
-        onConfirm = { title, artist, url ->
+        onConfirm = { title, artist, url, mergeParentAlbum ->
           scope.launch {
             isAddingLink = true
             libraryRepo.addSharedLinkOrFolder(
@@ -1928,7 +2197,8 @@ fun CloudPulseApp(appContainer: AppContainer) {
               customArtist = artist,
               googleDriveProvider = googleDriveProvider,
               multiHostCloudProvider = multiHostCloudProvider,
-              megaPublicProvider = megaPublicProvider
+              megaPublicProvider = megaPublicProvider,
+              mergeSubfoldersIntoParentAlbum = mergeParentAlbum
             )
               .onSuccess { outcome ->
                 isAddingLink = false
@@ -4178,11 +4448,12 @@ private fun TrackRowItem(
 private fun AddDirectUrlDialog(
   isSubmitting: Boolean = false,
   onDismiss: () -> Unit,
-  onConfirm: (title: String, artist: String, url: String) -> Unit
+  onConfirm: (title: String, artist: String, url: String, mergeSubfoldersIntoParentAlbum: Boolean) -> Unit
 ) {
   var url by rememberSaveable { mutableStateOf("") }
   var title by rememberSaveable { mutableStateOf("") }
   var artist by rememberSaveable { mutableStateOf("") }
+  var mergeSubfoldersIntoParentAlbum by rememberSaveable { mutableStateOf(false) }
 
   val resolvedPreview = remember(url) {
     if (url.isBlank()) null else ShareLinkResolver.resolve(url).getOrNull()
@@ -4286,11 +4557,39 @@ private fun AddDirectUrlDialog(
           enabled = !isSubmitting,
           modifier = Modifier.fillMaxWidth()
         )
+        if (resolvedPreview?.isFolder == true) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable(enabled = !isSubmitting) {
+                mergeSubfoldersIntoParentAlbum = !mergeSubfoldersIntoParentAlbum
+              }
+          ) {
+            Checkbox(
+              checked = mergeSubfoldersIntoParentAlbum,
+              onCheckedChange = { mergeSubfoldersIntoParentAlbum = it },
+              enabled = !isSubmitting
+            )
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "Gộp tất cả thư mục con thành 1 Album (lấy thư mục mẹ)",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium
+              )
+              Text(
+                text = "Dùng khi thư mục mẹ có nhiều thư mục con nhưng mỗi thư mục chỉ có 1–2 bài.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
+            }
+          }
+        }
       }
     },
     confirmButton = {
       Button(
-        onClick = { onConfirm(title, artist, url) },
+        onClick = { onConfirm(title, artist, url, mergeSubfoldersIntoParentAlbum) },
         enabled = url.isNotBlank() && !isSubmitting
       ) {
         if (isSubmitting) {

@@ -69,6 +69,44 @@ object FolderAlbumPlanner {
       album.copy(folderName = resolvedName)
     }
   }
+
+  /**
+   * Flattens all subfolders' audio files into a single [ScannedFolderAlbum] named after the parent folder.
+   * Useful when a shared parent folder has many tiny subfolders (1–2 songs each).
+   */
+  fun flattenToSingleParentAlbum(
+    folderAlbums: List<ScannedFolderAlbum>,
+    rootFolderId: String,
+    rootFolderName: String,
+    rootPath: String,
+    customSingleAlbumTitle: String = ""
+  ): List<ScannedFolderAlbum> {
+    val allAudio = folderAlbums
+      .flatMap { it.audioItems }
+      .filterNot { it.isFolder }
+      .distinctBy { it.remoteId }
+    if (allAudio.isEmpty()) return emptyList()
+
+    val effectiveName = customSingleAlbumTitle.trim().takeIf { it.isNotBlank() }
+      ?: rootFolderName.trim().takeIf { it.isNotBlank() }
+      ?: folderAlbums.firstOrNull()?.folderName?.trim()?.takeIf { it.isNotBlank() }
+      ?: "Album Thư Mục"
+
+    val effectiveId = rootFolderId.trim().takeIf { it.isNotBlank() }
+      ?: folderAlbums.first().folderId
+
+    val effectivePath = rootPath.trim().takeIf { it.isNotBlank() }
+      ?: folderAlbums.first().folderPath
+
+    return listOf(
+      ScannedFolderAlbum(
+        folderId = effectiveId,
+        folderName = effectiveName,
+        folderPath = effectivePath,
+        audioItems = allAudio
+      )
+    )
+  }
 }
 
 /**
