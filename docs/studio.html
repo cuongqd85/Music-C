@@ -8,7 +8,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" href="./ic_cloudpulse_512.png" />
   <link rel="apple-touch-icon" href="./ic_cloudpulse_512.png" />
-  <link rel="stylesheet" href="./studio.css?v=2.2.2-r11" />
+  <link rel="stylesheet" href="./studio.css?v=2.2.2-r12" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -425,6 +425,29 @@
                     <div class="col" style="min-width: 130px;"><input id="lrclibArtist" type="text" placeholder="Ca sĩ" /></div>
                     <div style="flex: 0 1 150px; min-width: 120px;"><input id="lrclibAlbum" type="text" placeholder="Album (tùy chọn)" /></div>
                     <div style="flex: 0 0 92px;"><input id="lrclibDuration" type="number" placeholder="Giây" title="Thời lượng (giây)" /></div>
+                  </div>
+                  <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                    <div class="row" style="gap: 6px; flex-wrap: wrap; flex: 1;">
+                      <select id="aiTranscribeFormat" title="Định dạng lời xuất ra" style="width: auto; height: 32px; padding: 4px 8px; font-size: 12px;">
+                        <option value="lrc">Xuất: LRC có mốc [mm:ss.xx]</option>
+                        <option value="plain">Xuất: Text thuần (để Tap-Sync)</option>
+                      </select>
+                      <select id="aiTranscribeLang" title="Ngôn ngữ bài hát" style="width: auto; height: 32px; padding: 4px 8px; font-size: 12px;">
+                        <option value="auto">Ngôn ngữ: Tự động</option>
+                        <option value="vi">Tiếng Việt</option>
+                        <option value="en">English</option>
+                        <option value="zh">Tiếng Trung (中文)</option>
+                        <option value="ja">Tiếng Nhật (日本語)</option>
+                        <option value="ko">Tiếng Hàn (한국어)</option>
+                      </select>
+                      <select id="aiTranscribeEngine" title="Chọn AI nghe nhạc" style="width: auto; height: 32px; padding: 4px 8px; font-size: 12px;">
+                        <option value="auto">AI: Tự động (Groq → Gemini → OpenAI)</option>
+                        <option value="GROQ">AI: Groq Whisper (nhanh &amp; chuẩn mốc)</option>
+                        <option value="GEMINI">AI: Google Gemini (nghe đa phương thức)</option>
+                        <option value="OPENAI">AI: OpenAI Whisper</option>
+                      </select>
+                    </div>
+                    <button id="btnAiTranscribeAudio" class="sm">Nghe nhạc &amp; Chép lời (AI)</button>
                   </div>
                   <div id="lrclibResultsBox" style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px;"></div>
                 </div>
@@ -935,6 +958,6 @@
   <div id="toast" class="toast"></div>
   <audio id="audioEngine" preload="metadata" playsinline></audio>
 
-  <script src="./studio.js?v=2.2.2-r11"></script>
+  <script src="./studio.js?v=2.2.2-r12"></script>
 </body>
 </html>

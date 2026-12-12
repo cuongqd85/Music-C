@@ -3816,6 +3816,295 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
+  function encodeMonoWavFromFloat32(samples, sampleRate) {
+    const numSamples = samples.length;
+    const buffer = new ArrayBuffer(44 + numSamples * 2);
+    const view = new DataView(buffer);
+    const writeStr = (offset, str) => {
+      for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + numSamples * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, 1, true); // mono
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, numSamples * 2, true);
+    let offset = 44;
+    for (let i = 0; i < numSamples; i++, offset += 2) {
+      const s = Math.max(-1, Math.min(1, samples[i]));
+      view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    }
+    return new Uint8Array(buffer);
+  }
+
+  function uint8ToBase64Chunked(bytes) {
+    const chunkSize = 0x8000;
+    const parts = [];
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+    }
+    return btoa(parts.join(''));
+  }
+
+  async function compressAudioBufferToLightWav(arrayBuffer, targetMaxBytes = 18 * 1024 * 1024) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) throw new Error('Trình duyệt không hỗ trợ Web Audio API để nén file nhạc.');
+    const ctx = new AudioCtx();
+    try {
+      const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+      const durationSec = decoded.duration || 1;
+      // Pick 16kHz mono (crisp for vocals) or downsample to 12kHz/8kHz for very long tracks (> 9 min)
+      let targetRate = 16000;
+      if (durationSec * targetRate * 2 > targetMaxBytes) targetRate = 12000;
+      if (durationSec * targetRate * 2 > targetMaxBytes) targetRate = 8000;
+      const maxDurationSec = Math.floor((targetMaxBytes - 44) / (targetRate * 2));
+      const renderDuration = Math.min(durationSec, maxDurationSec);
+      const frameCount = Math.max(1, Math.ceil(renderDuration * targetRate));
+      const offline = new OfflineAudioContext(1, frameCount, targetRate);
+      const src = offline.createBufferSource();
+      src.buffer = decoded;
+      src.connect(offline.destination);
+      src.start(0);
+      const rendered = await offline.startRendering();
+      const wavBytes = encodeMonoWavFromFloat32(rendered.getChannelData(0), targetRate);
+      return { wavBytes, sampleRate: targetRate, durationSec: renderDuration, truncated: renderDuration < durationSec - 1 };
+    } finally {
+      ctx.close().catch(() => {});
+    }
+  }
+
+  async function transcribeAudioWithWhisperApi(entry, wavBytes, { format, lang, trackTitle }) {
+    const provider = String(entry.provider || 'GROQ').toUpperCase();
+    const defaults = PROVIDER_DEFAULTS[provider] || PROVIDER_DEFAULTS.GROQ;
+    const baseUrl = String(entry.baseUrl || defaults.baseUrl || '').trim().replace(/\/+$/, '');
+    const apiKey = String(entry.apiKey || '').trim();
+    const model = provider === 'GROQ' ? 'whisper-large-v3-turbo' : 'whisper-1';
+
+    const form = new FormData();
+    form.append('file', new Blob([wavBytes], { type: 'audio/wav' }), 'track.wav');
+    form.append('model', model);
+    form.append('response_format', 'verbose_json');
+    if (lang && lang !== 'auto') form.append('language', lang);
+    if (trackTitle) form.append('prompt', `Lời bài hát: ${trackTitle}`);
+
+    const res = await fetch(`${baseUrl}/audio/transcriptions`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + apiKey },
+      body: form
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error((data && data.error && data.error.message) || `${provider} Whisper HTTP ${res.status}`);
+    }
+
+    const segments = Array.isArray(data && data.segments) ? data.segments : [];
+    let outputText = '';
+    if (format === 'lrc' && segments.length > 0) {
+      outputText = segments
+        .map((seg) => {
+          const line = String(seg.text || '').trim();
+          if (!line) return '';
+          return `${formatLrcTimestamp(Number(seg.start || 0))} ${line}`;
+        })
+        .filter(Boolean)
+        .join('\n');
+    } else if (segments.length > 0) {
+      outputText = segments.map((seg) => String(seg.text || '').trim()).filter(Boolean).join('\n');
+    } else {
+      outputText = String((data && data.text) || '').trim();
+    }
+    if (!outputText) throw new Error(`${provider} Whisper không nghe thấy lời hát trong file.`);
+    return { lyrics: outputText, providerLabel: `${defaults.label} (${model})`, hasTimestamps: format === 'lrc' && segments.length > 0 };
+  }
+
+  async function transcribeAudioWithGemini(entry, wavBytes, { format, lang, trackTitle, trackArtist }) {
+    const defaults = PROVIDER_DEFAULTS.GEMINI;
+    const baseUrl = String(entry.baseUrl || defaults.baseUrl).trim().replace(/\/+$/, '');
+    const apiKey = String(entry.apiKey || '').trim();
+    const requestedModel = String(entry.model || 'auto').trim();
+    const candidateModels = (!requestedModel || requestedModel.toLowerCase() === 'auto')
+      ? ['gemini-2.5-flash', 'gemini-2.0-flash']
+      : [requestedModel];
+
+    const langHint = lang && lang !== 'auto' ? `Ngôn ngữ bài hát: ${lang}. ` : '';
+    const prompt = format === 'lrc'
+      ? `Hãy nghe kỹ đoạn âm thanh bài hát "${trackTitle || ''}" (${trackArtist || ''}) và chuyển toàn bộ lời hát thành định dạng LRC chuẩn có mốc thời gian chính xác [mm:ss.xx] ở đầu mỗi câu hát. ${langHint}Chỉ trả về nội dung lời bài hát định dạng LRC, không thêm giải thích, không bọc markdown.`
+      : `Hãy nghe kỹ đoạn âm thanh bài hát "${trackTitle || ''}" (${trackArtist || ''}) và chép lại toàn bộ lời bài hát chính xác từng câu theo từng dòng (không cần mốc thời gian). ${langHint}Chỉ trả về lời bài hát thuần túy, không thêm giải thích.`;
+
+    const b64Audio = uint8ToBase64Chunked(wavBytes);
+    let lastErr = null;
+    for (const model of candidateModels) {
+      const url = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{
+            role: 'user',
+            parts: [
+              { text: prompt },
+              { inlineData: { mimeType: 'audio/wav', data: b64Audio } }
+            ]
+          }],
+          generationConfig: { temperature: 0.1, maxOutputTokens: 8192 }
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        lastErr = new Error((data && data.error && data.error.message) || `Gemini HTTP ${res.status}`);
+        continue;
+      }
+      const rawText = (data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts)
+        ? data.candidates[0].content.parts.map((p) => p.text || '').join('\n').trim()
+        : '';
+      const cleaned = rawText.replace(/^```(?:lrc|text)?\s*/i, '').replace(/\s*```$/i, '').trim();
+      if (cleaned) {
+        return { lyrics: cleaned, providerLabel: `Gemini (${model})`, hasTimestamps: /\[\d{1,2}:\d{2}/.test(cleaned) };
+      }
+    }
+    throw lastErr || new Error('Gemini không trả về lời bài hát từ âm thanh.');
+  }
+
+  async function transcribeCurrentTrackWithAi() {
+    const track = allTracks.find((t) => t.id === selectedLyricsTrackId);
+    if (!track) return showToast('Vui lòng chọn 1 bài hát ở cột bên trái trước.', true);
+
+    const box = $('lrclibResultsBox');
+    const format = ($('aiTranscribeFormat') && $('aiTranscribeFormat').value) || 'lrc';
+    const lang = ($('aiTranscribeLang') && $('aiTranscribeLang').value) || 'auto';
+    const engineChoice = ($('aiTranscribeEngine') && $('aiTranscribeEngine').value) || 'auto';
+
+    const allEnabledKeys = (unlockedVault && Array.isArray(unlockedVault.aiKeys))
+      ? unlockedVault.aiKeys.filter((k) => k && k.enabled !== false && String(k.apiKey || '').trim())
+      : [];
+
+    const audioSupportedProviders = ['GROQ', 'GEMINI', 'OPENAI'];
+    let candidateKeys = allEnabledKeys.filter((k) => audioSupportedProviders.includes(String(k.provider || '').toUpperCase()));
+    if (engineChoice !== 'auto') {
+      candidateKeys = candidateKeys.filter((k) => String(k.provider || '').toUpperCase() === engineChoice);
+    } else {
+      const order = { GROQ: 0, GEMINI: 1, OPENAI: 2 };
+      candidateKeys.sort((a, b) => (order[String(a.provider || '').toUpperCase()] ?? 9) - (order[String(b.provider || '').toUpperCase()] ?? 9));
+    }
+
+    if (candidateKeys.length === 0) {
+      box.innerHTML = `
+        <div class="lrclib-item" style="border-color: var(--primary);">
+          <div class="row" style="justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+            <div style="flex: 1; min-width: 220px;">
+              <b style="font-size: 13px;">Cần API Key Groq, Gemini hoặc OpenAI để nghe nhạc &amp; chép lời</b>
+              <div class="sub" style="font-size: 12px;">
+                Khuyên dùng <b>Groq API Key (miễn phí, Whisper v3 Turbo cực nhanh &amp; chuẩn mốc [mm:ss])</b> hoặc <b>Google Gemini API Key</b> trong <b>Cài đặt → Kho API Keys (E2E)</b>.
+              </div>
+            </div>
+            <button class="sm" data-open-ai-keys="1">Mở Kho API Keys</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    const btn = $('btnAiTranscribeAudio');
+    btn.disabled = true;
+    btn.textContent = 'Đang xử lý...';
+
+    try {
+      const rawRemote = String(track.remote_file_id || '').trim();
+      const isDriveTrack = track.provider === 'google_drive' || rawRemote.includes('drive.google.com') || rawRemote.includes('drive.usercontent.google.com');
+      let audioArrayBuffer = null;
+
+      if (isDriveTrack) {
+        const fileId = extractDriveFileId(rawRemote);
+        if (!fileId) throw new Error('Không tìm thấy File ID Google Drive của bài hát này.');
+        box.innerHTML = '<div class="sub">Bước 1/3: Đang tải âm thanh từ Google Drive...</div>';
+        await ensureValidDriveToken({ forceRefresh: false, interactive: false });
+        const streamUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
+        const res = await gdriveFetchWithRetry(streamUrl);
+        audioArrayBuffer = await res.arrayBuffer();
+      } else if (/^https?:\/\//i.test(rawRemote)) {
+        box.innerHTML = '<div class="sub">Bước 1/3: Đang tải âm thanh từ URL trực tiếp...</div>';
+        const res = await fetch(rawRemote);
+        if (!res.ok) throw new Error(`Không tải được file nhạc (HTTP ${res.status}).`);
+        audioArrayBuffer = await res.arrayBuffer();
+      } else {
+        throw new Error(`Nguồn "${track.provider}" chưa hỗ trợ tải trực tiếp trên trình duyệt.`);
+      }
+
+      const rawMb = (audioArrayBuffer.byteLength / (1024 * 1024)).toFixed(1);
+      box.innerHTML = `<div class="sub">Bước 2/3: Đang nén file nhạc (${rawMb} MB) về WAV 16kHz mono siêu nhẹ ngay trên trình duyệt...</div>`;
+      const { wavBytes, sampleRate, truncated } = await compressAudioBufferToLightWav(audioArrayBuffer);
+      const wavMb = (wavBytes.byteLength / (1024 * 1024)).toFixed(1);
+
+      let result = null;
+      const errors = [];
+      for (const keyEntry of candidateKeys) {
+        const prov = String(keyEntry.provider || '').toUpperCase();
+        box.innerHTML = `<div class="sub">Bước 3/3: Đang gửi âm thanh (${wavMb} MB, ${sampleRate / 1000}kHz) sang <b>${escapeHtml(keyEntry.label || prov)}</b> để nghe &amp; chép lời...</div>`;
+        try {
+          if (prov === 'GROQ' || prov === 'OPENAI') {
+            result = await transcribeAudioWithWhisperApi(keyEntry, wavBytes, {
+              format,
+              lang,
+              trackTitle: $('lrclibTitle').value.trim() || track.title
+            });
+          } else if (prov === 'GEMINI') {
+            result = await transcribeAudioWithGemini(keyEntry, wavBytes, {
+              format,
+              lang,
+              trackTitle: $('lrclibTitle').value.trim() || track.title,
+              trackArtist: $('lrclibArtist').value.trim() || track.artist
+            });
+          }
+          if (result && result.lyrics) break;
+        } catch (err) {
+          errors.push(`${keyEntry.label || prov}: ${err.message}`);
+        }
+      }
+
+      if (!result || !result.lyrics) {
+        throw new Error(errors.join(' | ') || 'AI không chuyển được lời từ file âm thanh.');
+      }
+
+      window.__aiTranscribedLyrics = result.lyrics;
+      $('lyEditorTextarea').value = result.lyrics;
+      stopTapSync();
+      renderKaraokePreview();
+
+      const lineCount = result.lyrics.split(/\r?\n/).filter((l) => l.trim()).length;
+      const truncNote = truncated ? ' · Lưu ý: bài quá dài nên chỉ xử lý phần đầu.' : '';
+      box.innerHTML = `
+        <div class="lrclib-item" style="border-color: var(--primary);">
+          <div class="row" style="justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+            <div>
+              <span class="pill">AI Audio → Lyric · ${escapeHtml(result.providerLabel)}</span>
+              <span class="sub" style="margin-left: 6px; font-size: 12px;">
+                Đã chép xong <b>${lineCount} dòng</b> ${result.hasTimestamps ? '(có mốc [mm:ss.xx])' : '(text thuần)'} và nạp sẵn vào khung biên tập!${truncNote}
+              </span>
+            </div>
+          </div>
+          <div class="sub" style="font-size: 11.5px;">Hãy nghe thử Karaoke Preview bên dưới, chỉnh chính tả / dịch offset nếu cần, rồi bấm <b>Lưu &amp; Khóa Studio</b> để đồng bộ sang Điện thoại &amp; TV.</div>
+        </div>
+      `;
+      showToast(`AI đã chép xong ${lineCount} dòng lời và nạp vào khung biên tập!`);
+    } catch (e) {
+      if (isDriveQuotaError(e)) {
+        showQuotaRecoveryBanner(track);
+      }
+      box.innerHTML = `<div class="sub" style="color: var(--danger);">Lỗi AI chép lời từ nhạc: ${escapeHtml(e.message)}</div>`;
+      showToast('AI chép lời thất bại: ' + e.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Nghe nhạc & Chép lời (AI)';
+    }
+  }
+
   function renderKaraokePreview() {
     const raw = $('lyEditorTextarea').value;
     const lines = parseLrcLines(raw);
@@ -4928,6 +5217,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     });
     $('btnSearchLrclib').addEventListener('click', searchLrclib);
     $('btnSearchAiLyrics').addEventListener('click', searchLyricsWithAi);
+    $('btnAiTranscribeAudio').addEventListener('click', transcribeCurrentTrackWithAi);
     $('lrclibResultsBox').addEventListener('click', (e) => {
       if (e.target.closest('[data-open-ai-keys]')) {
         switchView('settings');
