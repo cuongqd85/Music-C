@@ -1395,6 +1395,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         }
         const err = new Error(msg);
         err.status = res.status;
+        err.reason = reasons[0] || '';
+        err.reasons = reasons;
         err.isNetworkError = false;
         throw err;
       }
@@ -1421,7 +1423,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     do {
       const params = new URLSearchParams({
         q,
-        fields: 'nextPageToken,files(id,name,mimeType,size,parents,thumbnailLink)',
+        fields: 'nextPageToken,files(id,name,mimeType,size,parents,thumbnailLink,capabilities(canCopy,canDownload))',
         pageSize: '200',
         supportsAllDrives: 'true',
         includeItemsFromAllDrives: 'true',
@@ -2575,11 +2577,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     if (!banner || !track) return;
     const alb = albums.find((a) => a.id === track.saved_source_id) ||
       albums.find((a) => (a.tracks || []).some((t) => t.id === track.id));
-    if (!alb || !extractSharedDriveFolderIdPure(alb)) return;
+    const srcFolderId = extractSharedDriveFolderIdPure(alb);
+    if (!alb || !srcFolderId) return;
 
     quotaRecoveryContext = {
       albumId: alb.id,
       albumName: alb.name,
+      srcFolderId,
       trackId: track.id,
       oldRemoteFileId: String(track.remote_file_id || '').trim(),
       trackTitle: track.title || 'Bài hát'
@@ -2588,11 +2592,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     $('quotaRecoveryText').textContent =
       `Bài "${quotaRecoveryContext.trackTitle}" thuộc album "${alb.name}"${countLabel}. ` +
       `Bấm nút bên cạnh để chép nguyên album về Google Drive cá nhân, tự xóa nguồn cũ tránh trùng lặp và đồng bộ ngay sang Điện thoại & Android TV.`;
+    const openLink = $('btnQuotaOpenDriveFolder');
+    if (openLink) {
+      openLink.href = `https://drive.google.com/drive/folders/${encodeURIComponent(srcFolderId)}`;
+      openLink.classList.remove('hidden');
+    }
     const prog = $('quotaRecoveryProgress');
     prog.classList.add('hidden');
     prog.textContent = '';
     $('btnQuotaCopyAlbum').disabled = false;
     banner.classList.remove('hidden');
+  }
+
+  function formatGb(bytes) {
+    return (Number(bytes || 0) / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
   }
 
   async function copySharedAlbumToPersonalDrive(albumId, options = {}) {
@@ -2626,7 +2639,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     };
 
     isBulkScanning = true;
-    reportProgress(`Đang đọc danh sách bài trong "${alb.name}"...`);
+    reportProgress(`Đang kiểm tra dung lượng Drive & đọc danh sách bài trong "${alb.name}"...`);
+
+    let createdFolder = null;
+    let createdFreshFolder = false;
 
     try {
       const files = await listDriveFolderFiles(srcFolderId, true);
@@ -2634,8 +2650,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         throw new Error('Thư mục chia sẻ không có file nhạc hoặc không có quyền đọc.');
       }
 
+      // Check owner copy restrictions upfront
+      const ownerBlockedCount = files.filter((f) => f.capabilities && f.capabilities.canCopy === false).length;
+      if (ownerBlockedCount === files.length) {
+        throw new Error('Chủ sở hữu thư mục chia sẻ đã tắt quyền sao chép/tải xuống (canCopy = false) cho toàn bộ file trong album này.');
+      }
+
       // Smart resume: reuse existing My Drive folder with exact same name if a previous attempt was interrupted
-      let createdFolder = null;
       const existingByNameLower = new Map();
       try {
         const safeFolderName = String(alb.name || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
@@ -2650,13 +2671,39 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         const matchFolder = existingFolders && existingFolders.files && existingFolders.files.find((x) => x.id !== srcFolderId);
         if (matchFolder) {
           createdFolder = matchFolder;
-          reportProgress(`Tìm thấy thư mục "${alb.name}" trên Drive cá nhân — đang kiểm tra các bài đã chép sẵn...`);
+          reportProgress(`Tìm thấy thư mục "${alb.name}" trên Drive cá nhân — đang kiểm tra bài đã chép sẵn...`);
           const alreadyCopied = await listDriveFolderFiles(createdFolder.id, true);
           for (const ef of alreadyCopied) {
             existingByNameLower.set(String(ef.name || '').toLowerCase(), ef);
           }
         }
       } catch (_) {}
+
+      // Check personal Google Drive free storage quota against remaining files to copy
+      let freeDriveBytes = null;
+      let driveLimitBytes = null;
+      try {
+        const about = await gdriveFetchJson('https://www.googleapis.com/drive/v3/about?fields=storageQuota');
+        const sq = about && about.storageQuota;
+        if (sq && Number(sq.limit || 0) > 0) {
+          driveLimitBytes = Number(sq.limit);
+          freeDriveBytes = Math.max(0, driveLimitBytes - Number(sq.usage || 0));
+          const neededBytes = files.reduce((sum, f) => {
+            if (existingByNameLower.has(String(f.name || '').toLowerCase())) return sum;
+            return sum + Number(f.size || 0);
+          }, 0);
+          if (neededBytes > 0 && freeDriveBytes < neededBytes) {
+            throw new Error(
+              `Google Drive cá nhân không đủ dung lượng trống: còn ${formatGb(freeDriveBytes)} / ${formatGb(driveLimitBytes)}, ` +
+              `trong khi album cần chép thêm ${formatGb(neededBytes)}. Hãy dọn bớt Drive hoặc nâng gói dung lượng.`
+            );
+          }
+        }
+      } catch (quotaCheckErr) {
+        if (quotaCheckErr && String(quotaCheckErr.message || '').includes('không đủ dung lượng')) {
+          throw quotaCheckErr;
+        }
+      }
 
       if (!createdFolder) {
         reportProgress(`Đang tạo thư mục "${alb.name}" trên Google Drive cá nhân...`);
@@ -2667,8 +2714,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name: alb.name, mimeType: 'application/vnd.google-apps.folder' })
           },
-          { maxRetries: 5 }
+          { maxRetries: 3 }
         );
+        createdFreshFolder = true;
       }
 
       const oldTrackByRemoteId = new Map();
@@ -2677,37 +2725,80 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         if (rid) oldTrackByRemoteId.set(rid, t);
       }
 
+      // Reuse existing personal saved_source if one already points to createdFolder.id
+      const existingPersonalSource = rawSources.find(
+        (s) => !s.deleted_at && s.id !== alb.id && String(s.remote_id || '').trim() === createdFolder.id
+      );
+      const newSourceId = (existingPersonalSource && existingPersonalSource.id) || makeUuid();
+
       const copiedTracks = [];
+      const skippedFiles = [];
       const oldToNewFileId = new Map();
       const nowIso = new Date().toISOString();
-      const newSourceId = makeUuid();
       let resumedCount = 0;
+      let freshlyCopiedCount = 0;
+      let consecutiveRateLimited = 0;
+      let stoppedEarlyReason = '';
 
       for (let i = 0; i < files.length; i++) {
         const f = files[i];
         const existingHit = existingByNameLower.get(String(f.name || '').toLowerCase());
-        let copied;
+        let copied = null;
+
         if (existingHit) {
           copied = existingHit;
           resumedCount++;
+          consecutiveRateLimited = 0;
           reportProgress(`Đã có sẵn (${i + 1}/${files.length}): ${f.name}`);
+        } else if (f.capabilities && f.capabilities.canCopy === false) {
+          skippedFiles.push({ index: i + 1, name: f.name, reason: 'cannotCopyFile', message: 'Chủ sở hữu tắt quyền sao chép' });
+          continue;
         } else {
-          const resumeTag = resumedCount > 0 ? ` · bỏ qua ${resumedCount} bài đã có` : '';
-          reportProgress(`Đang chép server-side (${i + 1}/${files.length}${resumeTag}): ${f.name}...`);
-          copied = await gdriveFetchJson(
-            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}/copy?supportsAllDrives=true&fields=id,name,mimeType,size,thumbnailLink`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name: f.name, parents: [createdFolder.id] })
-            },
-            { maxRetries: 5 }
-          );
-          // Gentle pacing to avoid Google Drive per-user write burst limit on large albums
-          if (files.length > 5 && i < files.length - 1) {
-            await sleepMs(350);
+          const skipTag = skippedFiles.length > 0 ? ` · bỏ qua ${skippedFiles.length} bài bị chặn` : '';
+          const resumeTag = resumedCount > 0 ? ` · có sẵn ${resumedCount}` : '';
+          reportProgress(`Đang chép server-side (${i + 1}/${files.length}${resumeTag}${skipTag}): ${f.name}...`);
+          try {
+            copied = await gdriveFetchJson(
+              `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}/copy?supportsAllDrives=true&fields=id,name,mimeType,size,thumbnailLink`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: f.name, parents: [createdFolder.id] })
+              },
+              { maxRetries: 2 }
+            );
+            freshlyCopiedCount++;
+            consecutiveRateLimited = 0;
+            // Gentle pacing to stay below Google Drive write burst cap on large albums
+            if (files.length > 5 && i < files.length - 1) {
+              await sleepMs(350);
+            }
+          } catch (copyErr) {
+            const errReason = String((copyErr && copyErr.reason) || '').toLowerCase();
+            const errMsg = String((copyErr && copyErr.message) || copyErr || '');
+            skippedFiles.push({ index: i + 1, name: f.name, reason: errReason, message: errMsg });
+
+            if (errReason === 'storagequotaexceeded' || errMsg.toLowerCase().includes('storage quota')) {
+              stoppedEarlyReason = 'Google Drive cá nhân đã hết dung lượng lưu trữ (storageQuotaExceeded).';
+              break;
+            }
+            const isRateOrQuota = errReason.includes('ratelimit') || errReason.includes('quota') ||
+              errMsg.toLowerCase().includes('rate limit') || errMsg.toLowerCase().includes('quota');
+            if (isRateOrQuota) {
+              consecutiveRateLimited++;
+              if (consecutiveRateLimited >= 5) {
+                stoppedEarlyReason =
+                  `Google Drive chặn liên tiếp ${consecutiveRateLimited} bài (HTTP ${copyErr.status || 403} ${errReason || 'userRateLimitExceeded'}). ` +
+                  `Nguyên nhân: file chia sẻ công khai đang bị Google khóa cả tải lẫn sao chép trong 24h, hoặc tài khoản vừa đạt hạn mức sao chép liên tục trong ngày. ` +
+                  `Cách xử lý: bấm "Mở trên Drive" để kiểm tra trực tiếp trên Google Drive Web, đổi sang tài khoản Gmail khác, hoặc thử lại sau 24h.` +
+                  (freeDriveBytes !== null ? ` (Drive cá nhân hiện còn ${formatGb(freeDriveBytes)} trống).` : '');
+                break;
+              }
+            }
+            continue;
           }
         }
+
         oldToNewFileId.set(f.id, copied.id);
         const oldT = oldTrackByRemoteId.get(f.id);
         copiedTracks.push({
@@ -2731,7 +2822,23 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         });
       }
 
-      reportProgress(`Đang lưu Album mới lên Supabase để đồng bộ Điện thoại & TV...`);
+      // If 0 tracks could be copied, clean up empty folder if freshly created and explain exact cause
+      if (copiedTracks.length === 0) {
+        if (createdFreshFolder && createdFolder && createdFolder.id) {
+          try {
+            await gdriveFetchJson(
+              `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(createdFolder.id)}?supportsAllDrives=true`,
+              { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }
+            );
+          } catch (_) {}
+        }
+        const firstErr = skippedFiles[0];
+        const detail = stoppedEarlyReason ||
+          (firstErr ? `Không chép được bài nào (bài #${firstErr.index} "${firstErr.name}": ${firstErr.message}).` : 'Không chép được bài nào.');
+        throw new Error(detail);
+      }
+
+      reportProgress(`Đang lưu ${copiedTracks.length}/${files.length} bài lên Supabase để đồng bộ Điện thoại & TV...`);
       await supaFetch('/rest/v1/saved_sources', {
         method: 'POST',
         headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
@@ -2750,17 +2857,25 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         }])
       });
 
-      for (let i = 0; i < copiedTracks.length; i += 80) {
+      // Avoid duplicating track rows when resuming into an already-saved personal source
+      const existingRemoteIdsInTarget = new Set(
+        allTracks.filter((t) => t.saved_source_id === newSourceId).map((t) => String(t.remote_file_id || '').trim())
+      );
+      const tracksToInsert = copiedTracks.filter((t) => !existingRemoteIdsInTarget.has(t.remote_file_id));
+      for (let i = 0; i < tracksToInsert.length; i += 80) {
         await supaFetch('/rest/v1/tracks', {
           method: 'POST',
           headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
-          body: JSON.stringify(copiedTracks.slice(i, i + 80))
+          body: JSON.stringify(tracksToInsert.slice(i, i + 80))
         });
       }
 
-      reportProgress(`Đang xóa nguồn album cũ "${alb.name}" khỏi Supabase (tránh trùng lặp)...`);
-      await softDeleteSourcesOnSupabase([alb.id]);
-      readOnlyAuditMap.delete(alb.id);
+      const isComplete = copiedTracks.length >= files.length && skippedFiles.length === 0;
+      if (isComplete) {
+        reportProgress(`Đang xóa nguồn album cũ "${alb.name}" khỏi Supabase (tránh trùng lặp)...`);
+        await softDeleteSourcesOnSupabase([alb.id]);
+        readOnlyAuditMap.delete(alb.id);
+      }
       await refreshAll();
 
       const newAlbumTracks = allTracks.filter((t) => t.saved_source_id === newSourceId);
@@ -2780,9 +2895,19 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         playTrackList(newAlbumTracks, targetIdx);
       }
 
-      reportProgress(`✓ Đã chép xong "${alb.name}" (${copiedTracks.length} bài) về Drive cá nhân, xóa nguồn cũ & sẵn sàng đồng bộ Điện thoại/TV!`);
-      showToast(`Chép xong "${alb.name}" (${copiedTracks.length} bài), đã xóa nguồn cũ & đồng bộ!`);
-      return { newSourceId, targetTrack, copiedCount: copiedTracks.length };
+      if (isComplete) {
+        reportProgress(`✓ Đã chép xong toàn bộ "${alb.name}" (${copiedTracks.length} bài) về Drive cá nhân, xóa nguồn cũ & sẵn sàng đồng bộ Điện thoại/TV!`);
+        showToast(`Chép xong "${alb.name}" (${copiedTracks.length} bài), đã xóa nguồn cũ & đồng bộ!`);
+      } else {
+        const remainCount = files.length - copiedTracks.length;
+        const partialMsg =
+          `⚠ Đã chép được ${copiedTracks.length}/${files.length} bài về Drive cá nhân (mới chép ${freshlyCopiedCount}, có sẵn ${resumedCount}). ` +
+          `Còn ${remainCount} bài tạm bị Google Drive chặn — đã giữ nguồn cũ để chép nối tiếp sau 24h.` +
+          (stoppedEarlyReason ? ` ${stoppedEarlyReason}` : '');
+        reportProgress(partialMsg);
+        showToast(`Chép được ${copiedTracks.length}/${files.length} bài (còn ${remainCount} bài bị Google chặn tạm thời).`, true);
+      }
+      return { newSourceId, targetTrack, copiedCount: copiedTracks.length, skippedCount: files.length - copiedTracks.length, isComplete };
     } catch (e) {
       reportProgress(`Lỗi chép "${alb.name}": ${e.message}`);
       showToast('Chép về Drive thất bại: ' + e.message, true);
@@ -4295,7 +4420,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           prog.textContent = msg;
         }
       });
-      if (result) {
+      if (result && result.isComplete) {
         hideQuotaRecoveryBanner();
       } else {
         btn.disabled = false;
