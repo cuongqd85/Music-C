@@ -68,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cloudpulse.music.audio.AudioSignalPath
 import com.cloudpulse.music.data.repository.AutoLyricsResult
 import com.cloudpulse.music.data.repository.LyricsRepository
 import com.cloudpulse.music.domain.lyrics.AiLyricsService
@@ -95,6 +96,7 @@ fun FullPlayerScreen(
   aiKeyConfigured: Boolean,
   fingerprintConfigured: Boolean = false,
   eqEnabled: Boolean,
+  signalPath: AudioSignalPath? = null,
   positionMsFlow: StateFlow<Long>? = null,
   onDismiss: () -> Unit,
   onTogglePlayPause: () -> Unit,
@@ -131,6 +133,7 @@ fun FullPlayerScreen(
   var showSearchLyricsDialog by remember { mutableStateOf(false) }
   var startSearchWithAudio by remember { mutableStateOf(false) }
   var selectedLanguageHint by rememberSaveable { mutableStateOf(LyricsLanguageHint.AUTO) }
+  var showSignalPathDialog by remember { mutableStateOf(false) }
 
   val lyricsEntity by lyricsRepository
     .observeLyrics(track.trackId)
@@ -156,7 +159,9 @@ fun FullPlayerScreen(
         forceRemoteRefresh = forceRemote,
         localFilePath = headerSource?.first,
         remoteHeaderUrl = headerSource?.second,
-        remoteHeaders = headerSource?.third.orEmpty()
+        remoteHeaders = headerSource?.third.orEmpty(),
+        isCueTrack = track.isCueTrack,
+        cueTrackNumber = track.cueTrackNumber
       ).onSuccess { result ->
         when (result) {
           is AutoLyricsResult.Found -> {
@@ -187,7 +192,9 @@ fun FullPlayerScreen(
                   artist = aiId.artist,
                   album = track.album,
                   durationMs = state.durationMs.takeIf { it > 0L } ?: track.durationMs,
-                  forceRemoteRefresh = true
+                  forceRemoteRefresh = true,
+                  isCueTrack = track.isCueTrack,
+                  cueTrackNumber = track.cueTrackNumber
                 ).getOrNull()
                 if (aiLookup is AutoLyricsResult.Found) {
                   resolvedByAi = true
@@ -453,6 +460,13 @@ fun FullPlayerScreen(
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
             )
           }
+        }
+        if (signalPath != null) {
+          Spacer(modifier = Modifier.height(6.dp))
+          SignalPathBadge(
+            signalPath = signalPath,
+            onClick = { showSignalPathDialog = true }
+          )
         }
       }
 
@@ -757,6 +771,14 @@ fun FullPlayerScreen(
           }
         }
       }
+    )
+  }
+
+  if (showSignalPathDialog && signalPath != null) {
+    SignalPathDialog(
+      signalPath = signalPath,
+      onDismiss = { showSignalPathDialog = false },
+      onOpenEqualizer = onOpenEqualizer
     )
   }
 }

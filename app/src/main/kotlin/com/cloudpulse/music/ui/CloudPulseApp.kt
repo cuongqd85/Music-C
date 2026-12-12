@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -134,6 +135,7 @@ import com.cloudpulse.music.data.repository.RescanSourceStatus
 import com.cloudpulse.music.data.repository.SourceOriginGroup
 import com.cloudpulse.music.data.repository.SourceOriginGrouper
 import com.cloudpulse.music.di.AppContainer
+import com.cloudpulse.music.domain.model.AlbumDuplicateFinder
 import com.cloudpulse.music.domain.model.AlbumGroup
 import com.cloudpulse.music.domain.model.AlbumGrouper
 import com.cloudpulse.music.domain.model.AlbumSortOption
@@ -142,6 +144,7 @@ import com.cloudpulse.music.domain.model.ArtistGrouper
 import com.cloudpulse.music.domain.model.AudioFormatHelper
 import com.cloudpulse.music.domain.model.CloudProviderType
 import com.cloudpulse.music.domain.model.DownloadState
+import com.cloudpulse.music.domain.model.LibraryDuplicateSummary
 import com.cloudpulse.music.domain.model.ListeningStats
 import com.cloudpulse.music.domain.model.ListeningStatsCalculator
 import com.cloudpulse.music.domain.model.SourceType
@@ -155,6 +158,7 @@ import com.cloudpulse.music.ui.cloud.GoogleDriveBrowserScreen
 import com.cloudpulse.music.ui.eq.EqualizerScreen
 import com.cloudpulse.music.ui.home.ListeningStatsCard
 import com.cloudpulse.music.ui.library.AlbumCollectionView
+import com.cloudpulse.music.ui.library.AlbumDuplicateCleanupDialog
 import com.cloudpulse.music.ui.library.ArtistCollectionView
 import com.cloudpulse.music.ui.library.ArtistDetailContent
 import com.cloudpulse.music.ui.player.FullPlayerScreen
@@ -289,6 +293,7 @@ fun CloudPulseApp(appContainer: AppContainer) {
   var renameAlbumRequest by remember { mutableStateOf<RenameAlbumRequest?>(null) }
   var pendingDeleteAlbum by remember { mutableStateOf<AlbumGroup?>(null) }
   var pendingDeleteAlbumsBatch by remember { mutableStateOf<List<AlbumGroup>>(emptyList()) }
+  var pendingDuplicateCleanup by remember { mutableStateOf<Pair<LibraryDuplicateSummary, String?>?>(null) }
   var pendingDeleteSource by remember { mutableStateOf<SavedSourceEntity?>(null) }
   var pendingDeleteSourcesBatch by remember { mutableStateOf<List<SavedSourceEntity>>(emptyList()) }
   var pendingDeleteOriginGroup by remember { mutableStateOf<SourceOriginGroup?>(null) }
@@ -839,6 +844,26 @@ fun CloudPulseApp(appContainer: AppContainer) {
           onDeleteAlbumsBatch = { selectedAlbums ->
             pendingDeleteAlbumsBatch = selectedAlbums
           },
+          onCleanupAlbumDuplicates = { album ->
+            val report = AlbumDuplicateFinder.findDuplicatesInAlbum(album)
+            if (report != null) {
+              pendingDuplicateCleanup = LibraryDuplicateSummary(listOf(report)) to album.name
+            } else {
+              scope.launch {
+                snackbarHostState.showSnackbar("Album \"${album.name}\" không có bài trùng")
+              }
+            }
+          },
+          onCleanupAllAlbumDuplicates = {
+            val summary = AlbumDuplicateFinder.findDuplicatesAcrossAlbums(albums)
+            if (summary.hasDuplicates) {
+              pendingDuplicateCleanup = summary to null
+            } else {
+              scope.launch {
+                snackbarHostState.showSnackbar("Không phát hiện bài trùng trong các Album")
+              }
+            }
+          },
           onDownloadAlbum = { album ->
             scope.launch {
               val queued = offlineDownloadManager.enqueueAlbumDownload(album.tracks)
@@ -1161,6 +1186,7 @@ fun CloudPulseApp(appContainer: AppContainer) {
         aiKeyConfigured = aiKeyConfigured,
         fingerprintConfigured = fingerprintConfigured,
         eqEnabled = eqState.enabled,
+        signalPath = eqState.audioSignalPath,
         positionMsFlow = playbackController.positionMsFlow,
         onDismiss = { showFullPlayer = false },
         onTogglePlayPause = playbackController::togglePlayPause,
@@ -1617,6 +1643,28 @@ fun CloudPulseApp(appContainer: AppContainer) {
         },
         dismissButton = {
           TextButton(onClick = { pendingDeleteAlbumsBatch = emptyList() }) { Text("Hủy") }
+        }
+      )
+    }
+
+    pendingDuplicateCleanup?.let { (dupSummary, singleAlbumName) ->
+      AlbumDuplicateCleanupDialog(
+        summary = dupSummary,
+        singleAlbumTitle = singleAlbumName,
+        onDismiss = { pendingDuplicateCleanup = null },
+        onConfirmDelete = { trackIdsToDelete ->
+          pendingDuplicateCleanup = null
+          if (trackIdsToDelete.isNotEmpty()) {
+            scope.launch {
+              val removedIds = libraryRepo.deleteTracksBatch(trackIdsToDelete)
+              playbackController.removeTracksFromQueue(removedIds)
+              offlineCacheStats = offlineDownloadManager.calculateCacheStats()
+              cloudSyncManager.triggerBackgroundSyncIfSignedIn()
+              snackbarHostState.showSnackbar(
+                "Đã xóa ${removedIds.size} bài trùng, giữ lại bản chất lượng cao hơn"
+              )
+            }
+          }
         }
       )
     }
@@ -2753,6 +2801,8 @@ private fun LibraryTab(
   onRescanAlbum: (AlbumGroup) -> Unit,
   onDeleteAlbum: (AlbumGroup) -> Unit,
   onDeleteAlbumsBatch: (List<AlbumGroup>) -> Unit = {},
+  onCleanupAlbumDuplicates: (AlbumGroup) -> Unit = {},
+  onCleanupAllAlbumDuplicates: () -> Unit = {},
   onDownloadAlbum: (AlbumGroup) -> Unit,
   onCancelDownloadAlbum: (AlbumGroup) -> Unit,
   onRemoveOfflineAlbum: (AlbumGroup) -> Unit,
@@ -2787,6 +2837,7 @@ private fun LibraryTab(
       isRescanningAlbum = isRescanningAlbum,
       onRescanAlbum = { onRescanAlbum(selectedAlbum) },
       onDeleteAlbum = { onDeleteAlbum(selectedAlbum) },
+      onCleanupAlbumDuplicates = { onCleanupAlbumDuplicates(selectedAlbum) },
       onDownloadAlbum = { onDownloadAlbum(selectedAlbum) },
       onCancelDownloadAlbum = { onCancelDownloadAlbum(selectedAlbum) },
       onRemoveOfflineAlbum = { onRemoveOfflineAlbum(selectedAlbum) },
@@ -3004,7 +3055,9 @@ private fun LibraryTab(
             onCancelDownloadAlbum = onCancelDownloadAlbum,
             onRemoveOfflineAlbum = onRemoveOfflineAlbum,
             onDeleteAlbum = onDeleteAlbum,
-            onDeleteAlbumsBatch = onDeleteAlbumsBatch
+            onDeleteAlbumsBatch = onDeleteAlbumsBatch,
+            onCleanupAlbumDuplicates = onCleanupAlbumDuplicates,
+            onCleanupAllAlbumDuplicates = onCleanupAllAlbumDuplicates
           )
         }
       }
@@ -3091,6 +3144,7 @@ private fun AlbumDetailContent(
   isRescanningAlbum: Boolean,
   onRescanAlbum: () -> Unit,
   onDeleteAlbum: () -> Unit,
+  onCleanupAlbumDuplicates: () -> Unit = {},
   onDownloadAlbum: () -> Unit,
   onCancelDownloadAlbum: () -> Unit,
   onRemoveOfflineAlbum: () -> Unit,
@@ -3104,6 +3158,7 @@ private fun AlbumDetailContent(
   onDeleteTrack: (TrackEntity) -> Unit
 ) {
   val dlSummary = remember(album.tracks) { AlbumDownloadSummary.fromTracks(album.tracks) }
+  val albumDuplicates = remember(album) { AlbumDuplicateFinder.findDuplicatesInAlbum(album) }
   var showConfirmClearAlbumOffline by remember { mutableStateOf(false) }
 
   if (showConfirmClearAlbumOffline) {
@@ -3326,6 +3381,21 @@ private fun AlbumDetailContent(
                   Text("Xóa đã tải")
                 }
               }
+            }
+          }
+
+          if (albumDuplicates != null) {
+            FilledTonalButton(
+              onClick = onCleanupAlbumDuplicates,
+              modifier = Modifier.fillMaxWidth()
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.HighQuality,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+              )
+              Spacer(Modifier.width(6.dp))
+              Text("Lọc ${albumDuplicates.duplicateTrackCount} bài trùng (giữ bản chất lượng hơn)")
             }
           }
         }

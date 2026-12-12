@@ -71,7 +71,7 @@ data class SavedSourceEntity(
   indices = [
     Index("saved_source_id"),
     Index("cloud_account_id"),
-    Index(value = ["provider", "remote_file_id"], unique = true),
+    Index(value = ["provider", "remote_file_id", "cue_track_number"], unique = true),
     Index("is_favorite"),
     Index("download_state"),
     Index("sync_state")
@@ -101,10 +101,17 @@ data class TrackEntity(
   // Local-only offline download state
   @ColumnInfo(name = "local_file_path") val localFilePath: String? = null,
   @ColumnInfo(name = "download_state") val downloadState: String = DownloadState.NOT_DOWNLOADED.name,
+  // CUE Sheet virtual track boundaries (null / 0 for regular single-song files)
+  @ColumnInfo(name = "cue_start_ms") val cueStartMs: Long? = null,
+  @ColumnInfo(name = "cue_end_ms") val cueEndMs: Long? = null,
+  @ColumnInfo(name = "cue_track_number", defaultValue = "0") val cueTrackNumber: Int = 0,
   @ColumnInfo(name = "updated_at") val updatedAtEpochMs: Long = System.currentTimeMillis(),
   @ColumnInfo(name = "deleted_at") val deletedAtEpochMs: Long? = null,
   @ColumnInfo(name = "sync_state") val syncState: String = SyncState.DIRTY.name
-)
+) {
+  val isCueTrack: Boolean
+    get() = cueStartMs != null || cueTrackNumber > 0
+}
 
 @Entity(
   tableName = "playlists",
@@ -164,6 +171,7 @@ data class EqPresetEntity(
   @ColumnInfo(name = "virtualizer_strength") val virtualizerStrength: Int = 0,
   @ColumnInfo(name = "limiter_enabled") val limiterEnabled: Boolean = true,
   @ColumnInfo(name = "bands_db_json") val bandsDbJson: String = "[0,0,0,0,0,0,0,0,0,0]",
+  @ColumnInfo(name = "peq_bands_json") val peqBandsJson: String? = null,
   @ColumnInfo(name = "assigned_device_key") val assignedDeviceKey: String? = null,
   @ColumnInfo(name = "updated_at") val updatedAtEpochMs: Long = System.currentTimeMillis(),
   @ColumnInfo(name = "deleted_at") val deletedAtEpochMs: Long? = null,

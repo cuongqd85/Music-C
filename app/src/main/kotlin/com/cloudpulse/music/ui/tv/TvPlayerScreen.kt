@@ -774,14 +774,20 @@ fun TvPlayerScreen(
             selected = eqState.enabled,
             modifier = Modifier.fillMaxWidth()
           ) {
+            val eqModeLabel = if (eqState.peqBands.isNotEmpty()) {
+              "PEQ (${eqState.peqBands.count { it.enabled }} filter)"
+            } else {
+              "EQ 10-band"
+            }
             Text(
-              text = if (eqState.enabled) "EQ 10-band: ĐANG BẬT (bấm để Tắt)" else "EQ 10-band: ĐANG TẮT (bấm để Bật)",
+              text = if (eqState.enabled) "$eqModeLabel: ĐANG BẬT (bấm để Tắt)" else "$eqModeLabel: ĐANG TẮT (bấm để Bật)",
               fontWeight = FontWeight.SemiBold,
               fontSize = 13.sp
             )
           }
           eqPresets.forEach { preset ->
             val isSelected = eqState.enabled && eqState.activePresetId == preset.id
+            val label = if (!preset.peqBandsJson.isNullOrBlank()) "PEQ • ${preset.name}" else preset.name
             TvActionButton(
               onClick = {
                 onSelectEqPreset(preset)
@@ -792,7 +798,7 @@ fun TvPlayerScreen(
               contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
             ) {
               Text(
-                text = if (isSelected) "✓ ${preset.name}" else preset.name,
+                text = if (isSelected) "✓ $label" else label,
                 fontSize = 13.sp,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
               )

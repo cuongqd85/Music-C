@@ -309,13 +309,14 @@ fun TvSettingsScreen(
                   }
                   eqPresets.forEach { preset ->
                     val isSelected = eqState.enabled && eqState.activePresetId == preset.id
+                    val isPeq = !preset.peqBandsJson.isNullOrBlank()
                     TvActionButton(
                       onClick = { onSelectEqPreset(preset) },
                       selected = isSelected,
                       contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                       Text(
-                        text = preset.name,
+                        text = if (isPeq) "PEQ • ${preset.name}" else preset.name,
                         fontSize = 13.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                       )

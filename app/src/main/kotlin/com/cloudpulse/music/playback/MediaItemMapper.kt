@@ -21,6 +21,20 @@ object MediaItemMapper {
   private const val EXTRA_MIME_TYPE = "cloudpulse.mime_type"
   private const val EXTRA_BITRATE_KBPS = "cloudpulse.bitrate_kbps"
   private const val EXTRA_SAMPLE_RATE_HZ = "cloudpulse.sample_rate_hz"
+  private const val EXTRA_CUE_START_MS = "cloudpulse.cue_start_ms"
+  private const val EXTRA_CUE_END_MS = "cloudpulse.cue_end_ms"
+  private const val EXTRA_CUE_TRACK_NUMBER = "cloudpulse.cue_track_number"
+
+  /**
+   * Computes normalized `(startPositionMs, endPositionMs?)` clipping bounds for a CUE virtual track,
+   * or `null` for regular full-file tracks (100% JVM unit-testable).
+   */
+  fun computeCueClippingBounds(track: TrackEntity): Pair<Long, Long?>? {
+    if (!track.isCueTrack) return null
+    val startMs = (track.cueStartMs ?: 0L).coerceAtLeast(0L)
+    val endMs = track.cueEndMs?.takeIf { it > startMs }
+    return startMs to endMs
+  }
 
   fun resolvePlaybackUri(track: TrackEntity): String {
     val localPath = track.localFilePath
@@ -53,6 +67,11 @@ object MediaItemMapper {
       track.mimeType?.let { putString(EXTRA_MIME_TYPE, it) }
       track.bitrateKbps?.let { putInt(EXTRA_BITRATE_KBPS, it) }
       track.sampleRateHz?.let { putInt(EXTRA_SAMPLE_RATE_HZ, it) }
+      track.cueStartMs?.let { putLong(EXTRA_CUE_START_MS, it) }
+      track.cueEndMs?.let { putLong(EXTRA_CUE_END_MS, it) }
+      if (track.cueTrackNumber > 0) {
+        putInt(EXTRA_CUE_TRACK_NUMBER, track.cueTrackNumber)
+      }
     }
 
     val metadata = MediaMetadata.Builder()
@@ -61,20 +80,35 @@ object MediaItemMapper {
       .setAlbumTitle(track.album)
       .apply {
         track.artworkUrl?.takeIf { it.isNotBlank() }?.let { setArtworkUri(Uri.parse(it)) }
+        if (track.cueTrackNumber > 0) {
+          setTrackNumber(track.cueTrackNumber)
+        }
       }
       .setExtras(extras)
       .build()
 
-    return MediaItem.Builder()
+    val itemBuilder = MediaItem.Builder()
       .setMediaId(track.id)
       .setUri(resolvePlaybackUri(track))
       .setMediaMetadata(metadata)
-      .build()
+
+    computeCueClippingBounds(track)?.let { (startMs, endMs) ->
+      val clipBuilder = MediaItem.ClippingConfiguration.Builder()
+        .setStartPositionMs(startMs)
+      if (endMs != null) {
+        clipBuilder.setEndPositionMs(endMs)
+      }
+      itemBuilder.setClippingConfiguration(clipBuilder.build())
+    }
+
+    return itemBuilder.build()
   }
 
   fun toQueueTrackItem(item: MediaItem): QueueTrackItem {
     val meta = item.mediaMetadata
     val extras = meta.extras
+    val hasCueStart = extras?.containsKey(EXTRA_CUE_START_MS) == true
+    val hasCueEnd = extras?.containsKey(EXTRA_CUE_END_MS) == true
     return QueueTrackItem(
       trackId = item.mediaId,
       title = meta.title?.toString().orEmpty().ifBlank { "Không rõ tên bài" },
@@ -87,7 +121,10 @@ object MediaItemMapper {
       fileSizeBytes = extras?.getLong(EXTRA_FILE_SIZE_BYTES, 0L) ?: 0L,
       mimeType = extras?.getString(EXTRA_MIME_TYPE),
       bitrateKbps = extras?.getInt(EXTRA_BITRATE_KBPS, 0)?.takeIf { it > 0 },
-      sampleRateHz = extras?.getInt(EXTRA_SAMPLE_RATE_HZ, 0)?.takeIf { it > 0 }
+      sampleRateHz = extras?.getInt(EXTRA_SAMPLE_RATE_HZ, 0)?.takeIf { it > 0 },
+      cueStartMs = if (hasCueStart) extras.getLong(EXTRA_CUE_START_MS) else null,
+      cueEndMs = if (hasCueEnd) extras.getLong(EXTRA_CUE_END_MS) else null,
+      cueTrackNumber = extras?.getInt(EXTRA_CUE_TRACK_NUMBER, 0) ?: 0
     )
   }
 

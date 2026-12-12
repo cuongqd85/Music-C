@@ -19,6 +19,11 @@ import com.cloudpulse.music.data.local.CloudAccountEntity
 import com.cloudpulse.music.data.local.CloudPulseDatabase
 import com.cloudpulse.music.data.local.SavedSourceEntity
 import com.cloudpulse.music.data.local.TrackEntity
+import com.cloudpulse.music.domain.cue.CueAlbumExpander
+import com.cloudpulse.music.domain.cue.CueSheet
+import com.cloudpulse.music.domain.cue.CueSheetMatcher
+import com.cloudpulse.music.domain.cue.CueSheetParser
+import com.cloudpulse.music.domain.cue.ParsedCueEntry
 import com.cloudpulse.music.domain.model.AlbumGroup
 import com.cloudpulse.music.domain.model.CloudProviderType
 import com.cloudpulse.music.domain.model.DownloadState
@@ -147,14 +152,23 @@ object TrackRescanMerger {
       artist = if (wasActive && existing.artist.isNotBlank()) existing.artist else incoming.artist,
       albumArtist = existing.albumArtist ?: incoming.albumArtist,
       genre = existing.genre ?: incoming.genre,
-      durationMs = if (existing.durationMs > 0L) existing.durationMs else incoming.durationMs,
+      durationMs = if (incoming.isCueTrack && incoming.durationMs > 0L) {
+        incoming.durationMs
+      } else if (existing.durationMs > 0L) {
+        existing.durationMs
+      } else {
+        incoming.durationMs
+      },
       fileSizeBytes = if (incoming.fileSizeBytes > 0L) incoming.fileSizeBytes else existing.fileSizeBytes,
       mimeType = incoming.mimeType ?: existing.mimeType,
       bitrateKbps = existing.bitrateKbps ?: incoming.bitrateKbps,
       sampleRateHz = existing.sampleRateHz ?: incoming.sampleRateHz,
       artworkUrl = existing.artworkUrl?.takeIf { it.isNotBlank() } ?: incoming.artworkUrl,
-      localFilePath = existing.localFilePath,
+      localFilePath = existing.localFilePath ?: incoming.localFilePath,
       downloadState = existing.downloadState,
+      cueStartMs = incoming.cueStartMs ?: existing.cueStartMs,
+      cueEndMs = incoming.cueEndMs ?: existing.cueEndMs,
+      cueTrackNumber = if (incoming.cueTrackNumber > 0) incoming.cueTrackNumber else existing.cueTrackNumber,
       isFavorite = existing.isFavorite,
       playCount = existing.playCount,
       lastPositionMs = existing.lastPositionMs,
@@ -232,7 +246,10 @@ class LibraryRepository(
 
   /**
    * Scans device audio via MediaStore and stores tracks into Room DB for unified search & playback.
+   * Automatically detects accompanying `.cue` sheets in the same folder and splits full-disc
+   * `.flac` / `.wav` / `.ape` images into virtual tracks with exact `cueStartMs` / `cueEndMs`.
    */
+  @Suppress("DEPRECATION")
   suspend fun scanLocalAudio(): Result<Int> = withContext(Dispatchers.IO) {
     runCatching {
       val projection = arrayOf(
@@ -243,12 +260,20 @@ class LibraryRepository(
         MediaStore.Audio.Media.ALBUM_ID,
         MediaStore.Audio.Media.DURATION,
         MediaStore.Audio.Media.SIZE,
-        MediaStore.Audio.Media.MIME_TYPE
+        MediaStore.Audio.Media.MIME_TYPE,
+        MediaStore.Audio.Media.DATA,
+        MediaStore.Audio.Media.DISPLAY_NAME
       )
       val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 5000"
       val sortOrder = "${MediaStore.Audio.Media.TITLE} ASC"
 
-      val scanned = mutableListOf<TrackEntity>()
+      data class LocalScannedEntry(
+        val track: TrackEntity,
+        val file: File?,
+        val fileName: String
+      )
+
+      val rawEntries = mutableListOf<LocalScannedEntry>()
       val albumArtBaseUri = Uri.parse("content://media/external/audio/albumart")
 
       appContext.contentResolver.query(
@@ -266,6 +291,8 @@ class LibraryRepository(
         val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
         val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
         val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+        val dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+        val displayNameCol = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
 
         while (cursor.moveToNext()) {
           val mediaId = cursor.getLong(idCol)
@@ -284,8 +311,13 @@ class LibraryRepository(
           val artist = if (rawArtist.isBlank() || rawArtist == "<unknown>") "Nghệ sĩ chưa rõ" else rawArtist
           val rawAlbum = cursor.getString(albumCol).orEmpty()
           val album = if (rawAlbum.isBlank() || rawAlbum == "<unknown>") "Bộ nhớ máy" else rawAlbum
+          val dataPath = if (dataCol >= 0) cursor.getString(dataCol)?.takeIf { it.isNotBlank() } else null
+          val localFile = dataPath?.let(::File)?.takeIf { it.exists() && it.isFile }
+          val displayName = if (displayNameCol >= 0) {
+            cursor.getString(displayNameCol)?.takeIf { it.isNotBlank() }
+          } else null
 
-          scanned += TrackEntity(
+          val track = TrackEntity(
             id = UUID.nameUUIDFromBytes("local:$contentUri".toByteArray()).toString(),
             provider = CloudProviderType.LOCAL.dbValue,
             remoteFileId = contentUri,
@@ -296,13 +328,98 @@ class LibraryRepository(
             fileSizeBytes = cursor.getLong(sizeCol).coerceAtLeast(0L),
             mimeType = cursor.getString(mimeCol),
             artworkUrl = artworkUri,
+            localFilePath = localFile?.absolutePath,
             downloadState = DownloadState.DOWNLOADED.name
+          )
+          rawEntries += LocalScannedEntry(
+            track = track,
+            file = localFile,
+            fileName = localFile?.name ?: displayName ?: track.title
           )
         }
       }
 
+      val scanned = mutableListOf<TrackEntity>()
+      val matchedDiscTrackIds = HashSet<String>()
+      val processedCueFiles = HashSet<String>()
+      val parsedCuesByDir = HashMap<File, List<Pair<File, CueSheet>>>()
+
+      fun loadDirCues(dir: File): List<Pair<File, CueSheet>> = parsedCuesByDir.getOrPut(dir) {
+        val cueFiles = runCatching {
+          dir.listFiles { f -> f.isFile && CueSheetMatcher.isCueFileName(f.name) && f.length() in 1L..512_000L }
+        }.getOrNull().orEmpty()
+        cueFiles.mapNotNull { cueFile ->
+          runCatching { CueSheetParser.parse(cueFile.readBytes()).getOrNull() }
+            .getOrNull()
+            ?.let { cueFile to it }
+        }
+      }
+
+      // Group entries that have a readable parent directory so sibling .cue files can split full-disc images
+      val entriesByDir = rawEntries.filter { it.file?.parentFile != null }.groupBy { it.file!!.parentFile!! }
+      for ((dir, dirEntries) in entriesByDir) {
+        val cues = loadDirCues(dir)
+        if (cues.isEmpty()) continue
+
+        for ((cueFile, sheet) in cues) {
+          if (!processedCueFiles.add(cueFile.absolutePath)) continue
+          val tracksByRefFile = sheet.tracks.groupBy { it.fileName }
+          for ((refFile, cueTracks) in tracksByRefFile) {
+            val matched = CueSheetMatcher.matchAudioItem(
+              cueFileName = cueFile.name,
+              referencedFileName = refFile.ifBlank { null },
+              candidates = dirEntries,
+              nameOf = { it.fileName },
+              totalCueFilesInFolder = cues.size
+            )
+            if (matched != null && matchedDiscTrackIds.add(matched.track.id)) {
+              val subSheet = sheet.copy(tracks = cueTracks)
+              scanned += CueAlbumExpander.expandLocalDiscTrack(
+                baseTrack = matched.track,
+                sheet = subSheet,
+                totalDiscDurationMs = matched.track.durationMs.takeIf { it > 0L }
+              )
+            } else if (matched == null && refFile.isNotBlank()) {
+              // Fallback for formats MediaStore skips (e.g. .ape): check direct file next to the .cue
+              val refBase = CueSheetParser.extractBaseFileName(refFile)
+              val directFile = File(dir, refBase).takeIf { it.exists() && it.isFile }
+                ?: dir.listFiles { f ->
+                  f.isFile && CueSheetParser.fileStem(f.name).equals(CueSheetParser.fileStem(refBase), ignoreCase = true) &&
+                    !CueSheetMatcher.isCueFileName(f.name)
+                }?.firstOrNull()
+              if (directFile != null) {
+                val fileUri = Uri.fromFile(directFile).toString()
+                val baseTrack = TrackEntity(
+                  id = UUID.nameUUIDFromBytes("local:$fileUri".toByteArray()).toString(),
+                  provider = CloudProviderType.LOCAL.dbValue,
+                  remoteFileId = fileUri,
+                  title = CueSheetParser.fileStem(directFile.name),
+                  artist = sheet.albumPerformer?.takeIf { it.isNotBlank() } ?: "Nghệ sĩ chưa rõ",
+                  album = sheet.albumTitle?.takeIf { it.isNotBlank() } ?: dir.name.ifBlank { "Bộ nhớ máy" },
+                  fileSizeBytes = directFile.length(),
+                  mimeType = MegaPublicProvider.guessAudioMimeFromName(directFile.name),
+                  localFilePath = directFile.absolutePath,
+                  downloadState = DownloadState.DOWNLOADED.name
+                )
+                scanned += CueAlbumExpander.expandLocalDiscTrack(
+                  baseTrack = baseTrack,
+                  sheet = sheet.copy(tracks = cueTracks)
+                )
+              }
+            }
+          }
+        }
+      }
+
+      // Append all regular non-CUE tracks untouched
+      for (entry in rawEntries) {
+        if (entry.track.id !in matchedDiscTrackIds) {
+          scanned += entry.track
+        }
+      }
+
       if (scanned.isNotEmpty()) {
-        database.trackDao().upsertAll(scanned)
+        upsertPreservingUserState(scanned)
       }
       scanned.size
     }
@@ -440,7 +557,10 @@ class LibraryRepository(
               val savedTracks = saveCloudFolderAlbums(
                 account = account,
                 folderAlbums = resolvedAlbums,
-                artistOverride = customArtist.trim()
+                artistOverride = customArtist.trim(),
+                cueDownloader = { cueItem ->
+                  googleDriveProvider.downloadSmallFileBytes(cueItem.remoteId, accountId = account.id)
+                }
               ).getOrThrow()
               return@runCatching AddedLinkOutcome(
                 sourceTitle = resolvedAlbums.first().folderName,
@@ -482,7 +602,10 @@ class LibraryRepository(
           val savedTracks = savePublicDriveFolderAlbums(
             folderAlbums = resolvedAlbums,
             originalRootUrl = resolved.originalUrl,
-            customArtist = customArtist.trim()
+            customArtist = customArtist.trim(),
+            cueDownloader = { cueItem ->
+              googleDriveProvider.downloadSmallFileBytes(cueItem.remoteId, accountId = null)
+            }
           ).getOrThrow()
 
           AddedLinkOutcome(
@@ -542,7 +665,8 @@ class LibraryRepository(
                 provider = CloudProviderType.ONEDRIVE,
                 folderAlbums = resolvedAlbums,
                 originalRootUrl = resolved.originalUrl,
-                customArtist = customArtist.trim()
+                customArtist = customArtist.trim(),
+                cueDownloader = { cueItem -> provider.downloadSmallFileBytes(cueItem.remoteId) }
               ).getOrThrow()
               AddedLinkOutcome(
                 sourceTitle = resolvedAlbums.first().folderName,
@@ -615,7 +739,8 @@ class LibraryRepository(
             provider = CloudProviderType.MEDIAFIRE,
             folderAlbums = resolvedAlbums,
             originalRootUrl = resolved.originalUrl,
-            customArtist = customArtist.trim()
+            customArtist = customArtist.trim(),
+            cueDownloader = { cueItem -> provider.downloadSmallFileBytes(cueItem.remoteId) }
           ).getOrThrow()
           AddedLinkOutcome(
             sourceTitle = resolvedAlbums.first().folderName,
@@ -684,7 +809,8 @@ class LibraryRepository(
             provider = CloudProviderType.MEGA,
             folderAlbums = resolvedAlbums,
             originalRootUrl = resolved.originalUrl,
-            customArtist = customArtist.trim()
+            customArtist = customArtist.trim(),
+            cueDownloader = { cueItem -> mega.downloadSmallDecryptedFileBytes(cueItem.remoteId) }
           ).getOrThrow()
           AddedLinkOutcome(
             sourceTitle = resolvedAlbums.first().folderName,
@@ -749,7 +875,8 @@ class LibraryRepository(
             provider = CloudProviderType.FSHARE,
             folderAlbums = resolvedAlbums,
             originalRootUrl = resolved.originalUrl,
-            customArtist = customArtist.trim()
+            customArtist = customArtist.trim(),
+            cueDownloader = { cueItem -> provider.downloadSmallFileBytes(cueItem.remoteId) }
           ).getOrThrow()
           val notice = if (!provider.hasFshareCredentials()) {
             "Đã quét xong ${resolvedAlbums.size} Album Fshare (${savedTracks.size} bài). Đăng nhập tài khoản Fshare VIP trong tab Nguồn Cloud để phát nhạc!"
@@ -785,7 +912,8 @@ class LibraryRepository(
     provider: CloudProviderType,
     folderAlbums: List<ScannedFolderAlbum>,
     originalRootUrl: String,
-    customArtist: String = ""
+    customArtist: String = "",
+    cueDownloader: (suspend (CloudItem) -> ByteArray?)? = null
   ): Result<List<TrackEntity>> = withContext(Dispatchers.IO) {
     runCatching {
       val now = System.currentTimeMillis()
@@ -814,27 +942,32 @@ class LibraryRepository(
           )
         )
 
-        val tracks = folderAlbum.audioItems
-          .filterNot { it.isFolder }
-          .map { item ->
-            val cleanBaseName = stripAudioExtension(item.name)
-            val (parsedArtist, parsedTitle) = splitArtistAndTitle(cleanBaseName, fallbackArtist)
-            TrackEntity(
-              id = UUID.nameUUIDFromBytes("track:${provider.dbValue}:${item.remoteId}".toByteArray()).toString(),
-              savedSourceId = sourceId,
-              cloudAccountId = null,
-              provider = provider.dbValue,
-              remoteFileId = item.remoteId,
-              title = parsedTitle,
-              artist = if (customArtist.isNotBlank()) customArtist else parsedArtist,
-              album = folderAlbum.folderName,
-              fileSizeBytes = item.sizeBytes,
-              mimeType = item.mimeType,
-              updatedAtEpochMs = now,
-              deletedAtEpochMs = null,
-              syncState = SyncState.DIRTY.name
-            )
-          }
+        val parsedCues = downloadAndParseCues(folderAlbum.cueItems, cueDownloader)
+        val tracks = CueAlbumExpander.expandCloudFolder(
+          audioItems = folderAlbum.audioItems,
+          parsedCues = parsedCues,
+          defaultAlbumName = folderAlbum.folderName,
+          fallbackArtist = fallbackArtist,
+          artistOverride = customArtist
+        ) { item ->
+          val cleanBaseName = stripAudioExtension(item.name)
+          val (parsedArtist, parsedTitle) = splitArtistAndTitle(cleanBaseName, fallbackArtist)
+          TrackEntity(
+            id = UUID.nameUUIDFromBytes("track:${provider.dbValue}:${item.remoteId}".toByteArray()).toString(),
+            savedSourceId = sourceId,
+            cloudAccountId = null,
+            provider = provider.dbValue,
+            remoteFileId = item.remoteId,
+            title = parsedTitle,
+            artist = if (customArtist.isNotBlank()) customArtist else parsedArtist,
+            album = folderAlbum.folderName,
+            fileSizeBytes = item.sizeBytes,
+            mimeType = item.mimeType,
+            updatedAtEpochMs = now,
+            deletedAtEpochMs = null,
+            syncState = SyncState.DIRTY.name
+          )
+        }
 
         if (tracks.isNotEmpty()) {
           val (merged, _) = upsertPreservingUserState(tracks)
@@ -911,7 +1044,10 @@ class LibraryRepository(
               folderAlbums = resolvedAlbums,
               overrideRootSourceId = src.id,
               rootFolderId = remoteFolderId,
-              preserveRootSyncStateSynced = true
+              preserveRootSyncStateSynced = true,
+              cueDownloader = { cueItem ->
+                googleDriveProvider.downloadSmallFileBytes(cueItem.remoteId, accountId = driveAccount.id)
+              }
             ).getOrNull()
             if (!savedTracks.isNullOrEmpty()) {
               val now = System.currentTimeMillis()
@@ -960,7 +1096,8 @@ class LibraryRepository(
   suspend fun savePublicDriveFolderAlbums(
     folderAlbums: List<ScannedFolderAlbum>,
     originalRootUrl: String,
-    customArtist: String = ""
+    customArtist: String = "",
+    cueDownloader: (suspend (CloudItem) -> ByteArray?)? = null
   ): Result<List<TrackEntity>> = withContext(Dispatchers.IO) {
     runCatching {
       val allSaved = mutableListOf<TrackEntity>()
@@ -971,7 +1108,9 @@ class LibraryRepository(
           originalUrl = "https://drive.google.com/drive/folders/${folderAlbum.folderId}",
           customArtist = customArtist,
           audioItems = folderAlbum.audioItems,
-          remotePath = folderAlbum.folderPath
+          remotePath = folderAlbum.folderPath,
+          cueItems = folderAlbum.cueItems,
+          cueDownloader = cueDownloader
         ).getOrThrow()
         allSaved += tracks
       }
@@ -991,7 +1130,9 @@ class LibraryRepository(
     originalUrl: String,
     customArtist: String = "",
     audioItems: List<CloudItem>,
-    remotePath: String = "Google Drive (Chia sẻ) / $folderName"
+    remotePath: String = "Google Drive (Chia sẻ) / $folderName",
+    cueItems: List<CloudItem> = emptyList(),
+    cueDownloader: (suspend (CloudItem) -> ByteArray?)? = null
   ): Result<List<TrackEntity>> = withContext(Dispatchers.IO) {
     runCatching {
       val now = System.currentTimeMillis()
@@ -1015,26 +1156,31 @@ class LibraryRepository(
       )
 
       val fallbackArtist = customArtist.ifBlank { "Google Drive (Chia sẻ)" }
-      val tracks = audioItems
-        .filterNot { it.isFolder }
-        .map { item ->
-          val streamUrl = ShareLinkResolver.buildGoogleDriveDirectDownloadUrl(item.remoteId)
-          val cleanBaseName = stripAudioExtension(item.name)
-          val (parsedArtist, parsedTitle) = splitArtistAndTitle(cleanBaseName, fallbackArtist)
-          TrackEntity(
-            id = UUID.nameUUIDFromBytes("track:direct:$streamUrl".toByteArray()).toString(),
-            savedSourceId = sourceId,
-            cloudAccountId = null,
-            provider = CloudProviderType.DIRECT_URL.dbValue,
-            remoteFileId = streamUrl,
-            title = parsedTitle,
-            artist = if (customArtist.isNotBlank()) customArtist else parsedArtist,
-            album = folderName,
-            fileSizeBytes = item.sizeBytes,
-            mimeType = item.mimeType,
-            updatedAtEpochMs = now
-          )
-        }
+      val parsedCues = downloadAndParseCues(cueItems, cueDownloader)
+      val tracks = CueAlbumExpander.expandCloudFolder(
+        audioItems = audioItems,
+        parsedCues = parsedCues,
+        defaultAlbumName = folderName,
+        fallbackArtist = fallbackArtist,
+        artistOverride = customArtist
+      ) { item ->
+        val streamUrl = ShareLinkResolver.buildGoogleDriveDirectDownloadUrl(item.remoteId)
+        val cleanBaseName = stripAudioExtension(item.name)
+        val (parsedArtist, parsedTitle) = splitArtistAndTitle(cleanBaseName, fallbackArtist)
+        TrackEntity(
+          id = UUID.nameUUIDFromBytes("track:direct:$streamUrl".toByteArray()).toString(),
+          savedSourceId = sourceId,
+          cloudAccountId = null,
+          provider = CloudProviderType.DIRECT_URL.dbValue,
+          remoteFileId = streamUrl,
+          title = parsedTitle,
+          artist = if (customArtist.isNotBlank()) customArtist else parsedArtist,
+          album = folderName,
+          fileSizeBytes = item.sizeBytes,
+          mimeType = item.mimeType,
+          updatedAtEpochMs = now
+        )
+      }
 
       if (tracks.isNotEmpty()) {
         val (merged, _) = upsertPreservingUserState(tracks)
@@ -1053,7 +1199,8 @@ class LibraryRepository(
     artistOverride: String = "",
     overrideRootSourceId: String? = null,
     rootFolderId: String? = null,
-    preserveRootSyncStateSynced: Boolean = false
+    preserveRootSyncStateSynced: Boolean = false,
+    cueDownloader: (suspend (CloudItem) -> ByteArray?)? = null
   ): Result<List<TrackEntity>> = withContext(Dispatchers.IO) {
     runCatching {
       val allSaved = mutableListOf<TrackEntity>()
@@ -1068,7 +1215,9 @@ class LibraryRepository(
           audioItems = folderAlbum.audioItems,
           artistOverride = artistOverride,
           overrideSourceId = if (isRootMatch) overrideRootSourceId else null,
-          preserveSyncStateSynced = isRootMatch && preserveRootSyncStateSynced
+          preserveSyncStateSynced = isRootMatch && preserveRootSyncStateSynced,
+          cueItems = folderAlbum.cueItems,
+          cueDownloader = cueDownloader
         ).getOrThrow()
         allSaved += tracks
       }
@@ -1102,7 +1251,9 @@ class LibraryRepository(
     audioItems: List<CloudItem>,
     artistOverride: String = "",
     overrideSourceId: String? = null,
-    preserveSyncStateSynced: Boolean = false
+    preserveSyncStateSynced: Boolean = false,
+    cueItems: List<CloudItem> = emptyList(),
+    cueDownloader: (suspend (CloudItem) -> ByteArray?)? = null
   ): Result<List<TrackEntity>> = withContext(Dispatchers.IO) {
     runCatching {
       val now = System.currentTimeMillis()
@@ -1131,24 +1282,41 @@ class LibraryRepository(
         )
       )
 
-      val tracks = audioItems
-        .filterNot { it.isFolder }
-        .map { item ->
-          val baseTrack = buildCloudTrackEntity(
-            account = account,
-            item = item,
-            folderName = folderName,
-            savedSourceId = sourceId,
-            nowEpochMs = now
-          )
-          if (artistOverride.isNotBlank()) baseTrack.copy(artist = artistOverride) else baseTrack
-        }
+      val parsedCues = downloadAndParseCues(cueItems, cueDownloader)
+      val tracks = CueAlbumExpander.expandCloudFolder(
+        audioItems = audioItems,
+        parsedCues = parsedCues,
+        defaultAlbumName = folderName,
+        fallbackArtist = account.accountLabel,
+        artistOverride = artistOverride
+      ) { item ->
+        val baseTrack = buildCloudTrackEntity(
+          account = account,
+          item = item,
+          folderName = folderName,
+          savedSourceId = sourceId,
+          nowEpochMs = now
+        )
+        if (artistOverride.isNotBlank()) baseTrack.copy(artist = artistOverride) else baseTrack
+      }
 
       if (tracks.isNotEmpty()) {
         val (merged, _) = upsertPreservingUserState(tracks)
         return@runCatching merged
       }
       tracks
+    }
+  }
+
+  private suspend fun downloadAndParseCues(
+    cueItems: List<CloudItem>,
+    cueDownloader: (suspend (CloudItem) -> ByteArray?)?
+  ): List<ParsedCueEntry> {
+    if (cueItems.isEmpty() || cueDownloader == null) return emptyList()
+    return cueItems.mapNotNull { cueItem ->
+      val bytes = runCatching { cueDownloader(cueItem) }.getOrNull() ?: return@mapNotNull null
+      val sheet = CueSheetParser.parse(bytes).getOrNull() ?: return@mapNotNull null
+      ParsedCueEntry(cueFileName = cueItem.name, sheet = sheet)
     }
   }
 
@@ -1200,7 +1368,10 @@ class LibraryRepository(
               account = account,
               folderAlbums = resolvedAlbums,
               overrideRootSourceId = source.id,
-              rootFolderId = remoteFolderId
+              rootFolderId = remoteFolderId,
+              cueDownloader = { cueItem ->
+                googleDriveProvider.downloadSmallFileBytes(cueItem.remoteId, accountId = account.id)
+              }
             ).getOrThrow()
             val newlyAdded = savedTracks.count { it.id !in beforeActiveIds }
             return@runCatching RescanSourceOutcome(
@@ -1449,11 +1620,40 @@ class LibraryRepository(
     database.trackDao().clearRecentlyPlayed()
   }
 
+  private suspend fun deleteOfflineFileIfUnreferenced(track: TrackEntity?) {
+    if (track == null || track.provider == CloudProviderType.LOCAL.dbValue) return
+    val path = track.localFilePath?.takeIf { it.isNotBlank() } ?: return
+    val others = database.trackDao().countOtherActiveTracksUsingLocalFile(path, track.id)
+    if (others == 0) {
+      runCatching { File(path).delete() }
+    }
+  }
+
   suspend fun deleteTrack(trackId: String): Set<String> = withContext(Dispatchers.IO) {
     val existing = database.trackDao().getById(trackId)
-    existing?.localFilePath?.let { path -> runCatching { File(path).delete() } }
     database.trackDao().softDelete(trackId)
+    deleteOfflineFileIfUnreferenced(existing)
     setOf(trackId)
+  }
+
+  /**
+   * Atomically soft-deletes a batch of tracks (and removes any unreferenced local offline cache files)
+   * with `PENDING_DELETE` so Supabase & other devices stay in sync.
+   */
+  suspend fun deleteTracksBatch(trackIds: Collection<String>): Set<String> = withContext(Dispatchers.IO) {
+    val uniqueIds = trackIds.distinct()
+    if (uniqueIds.isEmpty()) return@withContext emptySet()
+
+    val existingTracks = uniqueIds.mapNotNull { database.trackDao().getById(it) }
+
+    val now = System.currentTimeMillis()
+    database.withTransaction {
+      uniqueIds.chunked(200).forEach { batch ->
+        database.trackDao().softDeleteByIds(batch, now)
+      }
+    }
+    existingTracks.forEach { deleteOfflineFileIfUnreferenced(it) }
+    uniqueIds.toSet()
   }
 
   /**
@@ -1470,11 +1670,12 @@ class LibraryRepository(
         .forEach { allSourceIds += it.id }
     }
 
+    val removedTracks = mutableListOf<TrackEntity>()
     val removedTrackIds = mutableSetOf<String>()
     allSourceIds.forEach { srcId ->
       val linkedTracks = database.trackDao().getBySourceId(srcId)
       linkedTracks.forEach { track ->
-        track.localFilePath?.let { path -> runCatching { File(path).delete() } }
+        removedTracks += track
         removedTrackIds += track.id
       }
     }
@@ -1486,15 +1687,19 @@ class LibraryRepository(
         database.savedSourceDao().softDelete(srcId, now)
       }
     }
+    removedTracks.forEach { deleteOfflineFileIfUnreferenced(it) }
     removedTrackIds
   }
 
   /**
    * Atomically soft-deletes an entire Album, all its tracks, any linked folder source (and
-   * duplicate folder rows sharing the same `remoteId`), and local offline cache files.
+   * duplicate folder rows sharing the same `remoteId`), and unreferenced local offline cache files.
    */
   suspend fun deleteAlbum(album: AlbumGroup): Set<String> = withContext(Dispatchers.IO) {
     val trackIds = album.tracks.map { it.id }.toMutableSet()
+    val candidateTracks = LinkedHashMap<String, TrackEntity>().apply {
+      album.tracks.forEach { put(it.id, it) }
+    }
     val sourceIds = album.tracks.mapNotNull { it.savedSourceId }.toMutableSet().apply {
       album.savedSourceId?.let { add(it) }
     }
@@ -1509,12 +1714,9 @@ class LibraryRepository(
       }
     }
 
-    album.tracks.forEach { track ->
-      track.localFilePath?.let { path -> runCatching { File(path).delete() } }
-    }
     expandedSourceIds.forEach { srcId ->
       database.trackDao().getBySourceId(srcId).forEach { track ->
-        track.localFilePath?.let { path -> runCatching { File(path).delete() } }
+        candidateTracks[track.id] = track
         trackIds += track.id
       }
     }
@@ -1531,6 +1733,7 @@ class LibraryRepository(
         database.savedSourceDao().softDelete(srcId, now)
       }
     }
+    candidateTracks.values.forEach { deleteOfflineFileIfUnreferenced(it) }
     trackIds
   }
 

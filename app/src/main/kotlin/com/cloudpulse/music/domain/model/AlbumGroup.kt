@@ -32,7 +32,8 @@ object AlbumGrouper {
         cleanName.lowercase()
       }
       .map { (key, groupedTracks) ->
-        val sortedTracks = groupedTracks.sortedBy { it.title.lowercase() }
+        // Original release order: disc/track numbers first, then natural Vietnamese-aware titles.
+        val sortedTracks = AlbumTrackOrder.sortTracks(groupedTracks)
         val first = sortedTracks.first()
         val displayName = first.album.trim().ifBlank { "Album chưa rõ" }
         val distinctSources = sortedTracks.mapNotNull { it.savedSourceId }.distinct()

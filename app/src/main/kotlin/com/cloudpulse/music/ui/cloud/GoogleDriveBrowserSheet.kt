@@ -360,7 +360,10 @@ fun GoogleDriveBrowserScreen(
                         val resolved = FolderAlbumPlanner.resolveDisplayNames(scannedAlbums, customName)
                         libraryRepository.saveCloudFolderAlbums(
                           account = account,
-                          folderAlbums = resolved
+                          folderAlbums = resolved,
+                          cueDownloader = { cueItem ->
+                            googleDriveProvider.downloadSmallFileBytes(cueItem.remoteId, accountId = account.id)
+                          }
                         ).onSuccess { savedTracks ->
                           onFolderSaved(resolved.first().folderName, resolved.size, savedTracks.size)
                         }.onFailure { err ->

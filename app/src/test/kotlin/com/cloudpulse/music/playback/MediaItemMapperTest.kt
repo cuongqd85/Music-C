@@ -51,4 +51,39 @@ class MediaItemMapperTest {
     )
     assertEquals(publicShareTrack.remoteFileId, MediaItemMapper.resolvePlaybackUri(publicShareTrack))
   }
+
+  @Test
+  fun computeCueClippingBounds_returnsExactBoundsForCueTracksAndNullForRegularTracks() {
+    val regular = TrackEntity(
+      id = "reg1",
+      provider = CloudProviderType.LOCAL.dbValue,
+      remoteFileId = "content://media/external/audio/media/42",
+      title = "Normal Song",
+      artist = "Artist",
+      album = "Album"
+    )
+    assertEquals(null, MediaItemMapper.computeCueClippingBounds(regular))
+
+    val cueMiddle = TrackEntity(
+      id = "cue2",
+      provider = CloudProviderType.GOOGLE_DRIVE.dbValue,
+      remoteFileId = "disc_file_id",
+      title = "Hạ Trắng",
+      artist = "Khánh Ly",
+      album = "Sơn Ca 7",
+      cueStartMs = 254_507L,
+      cueEndMs = 545_200L,
+      cueTrackNumber = 2
+    )
+    assertEquals(254_507L to 545_200L, MediaItemMapper.computeCueClippingBounds(cueMiddle))
+
+    val cueLastOpenEnd = cueMiddle.copy(
+      id = "cue4",
+      title = "Ướt Mi",
+      cueStartMs = 870_000L,
+      cueEndMs = null,
+      cueTrackNumber = 4
+    )
+    assertEquals(870_000L to null, MediaItemMapper.computeCueClippingBounds(cueLastOpenEnd))
+  }
 }

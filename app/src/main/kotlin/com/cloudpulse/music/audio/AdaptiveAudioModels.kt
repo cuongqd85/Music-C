@@ -114,6 +114,7 @@ data class AudioRouteProfile(
   val trebleDb: Float = 0f,
   val limiterEnabled: Boolean = true,
   val bandsDb: List<Float> = AudioEqDefaults.FLAT_BANDS,
+  val peqBands: List<PeqBand> = emptyList(),
   val updatedAtEpochMs: Long = 0L
 ) {
   val outputMode: AudioOutputMode

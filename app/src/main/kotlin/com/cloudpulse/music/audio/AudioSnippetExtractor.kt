@@ -56,6 +56,8 @@ class AudioSnippetExtractor(
         windowMs = clipDurationMs
       )
       val chosenStart = starts.firstOrNull() ?: 0L
+      val cueBaseOffsetMs = (track.cueStartMs ?: 0L).coerceAtLeast(0L)
+      val absoluteStartMs = cueBaseOffsetMs + chosenStart
 
       val extractor = MediaExtractor()
       try {
@@ -75,7 +77,7 @@ class AudioSnippetExtractor(
         }
         extractor.selectTrack(audioTrackIndex)
         val mime = audioFormat.getString(MediaFormat.KEY_MIME).orEmpty().lowercase()
-        val startUs = chosenStart * 1_000L
+        val startUs = absoluteStartMs * 1_000L
 
         if (mime == MediaFormat.MIMETYPE_AUDIO_MPEG) {
           extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
@@ -175,12 +177,14 @@ class AudioSnippetExtractor(
         val mime = audioFormat.getString(MediaFormat.KEY_MIME).orEmpty().lowercase()
 
         // Fast path for MP3: concatenate raw compressed frames from each window (~0.3s, ~240-360 KB)
+        val cueBaseOffsetMs = (track.cueStartMs ?: 0L).coerceAtLeast(0L)
         if (mime == MediaFormat.MIMETYPE_AUDIO_MPEG) {
           val mp3Out = ByteArrayOutputStream()
           val perWindowMax = MAX_MP3_COLLAGE_BYTES / windowStarts.size.coerceAtLeast(1)
           for (startMs in windowStarts) {
-            extractor.seekTo(startMs * 1_000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-            val chunk = readRawPackets(extractor, startMs * 1_000L, effectiveWindowMs * 1_000L, perWindowMax)
+            val absStartUs = (cueBaseOffsetMs + startMs) * 1_000L
+            extractor.seekTo(absStartUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            val chunk = readRawPackets(extractor, absStartUs, effectiveWindowMs * 1_000L, perWindowMax)
             if (chunk.isNotEmpty()) mp3Out.write(chunk)
           }
           val mp3Bytes = mp3Out.toByteArray()
@@ -207,7 +211,7 @@ class AudioSnippetExtractor(
             extractor = extractor,
             format = audioFormat,
             mime = mime,
-            startUs = startMs * 1_000L,
+            startUs = (cueBaseOffsetMs + startMs) * 1_000L,
             durationUs = effectiveWindowMs * 1_000L,
             maxPcmBytes = perWindowPcmCap
           )
@@ -219,7 +223,7 @@ class AudioSnippetExtractor(
                 extractor = extractor,
                 format = audioFormat,
                 mime = mime,
-                startUs = shifted * 1_000L,
+                startUs = (cueBaseOffsetMs + shifted) * 1_000L,
                 durationUs = effectiveWindowMs * 1_000L,
                 maxPcmBytes = perWindowPcmCap
               )

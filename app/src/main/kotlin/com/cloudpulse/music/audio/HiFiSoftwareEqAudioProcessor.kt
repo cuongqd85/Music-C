@@ -9,6 +9,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -20,15 +21,55 @@ data class SoftwareDspConfig(
   val eqEnabled: Boolean = false,
   val preampDb: Float = 0f,
   val effectiveBandsDb: List<Float> = AudioEqDefaults.FLAT_BANDS,
+  /** Optional Parametric EQ bands (up to 10: PK / LS / HS with custom Fc & Q). When non-empty, supersedes [effectiveBandsDb]. */
+  val peqBands: List<PeqBand> = emptyList(),
   val limiterEnabled: Boolean = true,
   val limiterCeilingDb: Float = -0.5f,
-  val enableTpdfDither: Boolean = false
+  val enableTpdfDither: Boolean = false,
+  /** Per-track ReplayGain (already clamped to `[-15, +12]` dB by [ReplayGainResolver]). */
+  val replayGainDb: Float = 0f,
+  /** `-1f` (left) .. `+1f` (right); stereo only. */
+  val balance: Float = 0f,
+  /** Headphone crossfeed (700 Hz low-passed L↔R difference mix); stereo only. */
+  val crossfeedEnabled: Boolean = false,
+  val crossfeedLevel: CrossfeedLevel = CrossfeedLevel.MEDIUM
 ) {
+  val isParametricEqMode: Boolean
+    get() = peqBands.isNotEmpty()
+
   val hasActiveEqOrPreamp: Boolean
-    get() = eqEnabled && (abs(preampDb) >= 0.05f || effectiveBandsDb.any { abs(it) >= 0.05f })
+    get() = eqEnabled && (
+      abs(preampDb) >= 0.05f ||
+        if (peqBands.isNotEmpty()) peqBands.any { it.isEffective }
+        else effectiveBandsDb.any { abs(it) >= 0.05f }
+      )
+
+  val hasReplayGain: Boolean
+    get() = abs(replayGainDb) >= 0.05f
+
+  val hasBalance: Boolean
+    get() = abs(balance) >= 0.005f
+
+  /** Any gain/filter stage that alters samples (independent of channel layout). */
+  val hasActiveProcessing: Boolean
+    get() = hasActiveEqOrPreamp || hasReplayGain || hasBalance || crossfeedEnabled
+
+  /** Whether sample-altering stages actually apply for a stream with [channels] channels. */
+  fun requiresProcessing(channels: Int): Boolean =
+    hasActiveEqOrPreamp || hasReplayGain || (channels == 2 && (hasBalance || crossfeedEnabled))
 
   val isZeroCopyBypass: Boolean
-    get() = !hasActiveEqOrPreamp && !limiterEnabled && !enableTpdfDither
+    get() = !hasActiveProcessing && !limiterEnabled && !enableTpdfDither
+
+  /** Zero-copy decision for a concrete stream layout/encoding. */
+  fun isBypassFor(channels: Int, isFloat: Boolean): Boolean {
+    val processing = requiresProcessing(channels)
+    return if (isFloat) {
+      !processing && !limiterEnabled
+    } else {
+      !processing && !limiterEnabled && !enableTpdfDither
+    }
+  }
 }
 
 /**
@@ -55,7 +96,8 @@ class HiFiDspCore {
     }
 
     fun configurePeak(sampleRate: Double, freqHz: Double, gainDb: Double, q: Double = 1.41) {
-      if (abs(gainDb) < 0.05 || freqHz <= 10.0 || freqHz >= sampleRate * 0.46) {
+      val safeQ = q.coerceIn(0.1, 24.0)
+      if (abs(gainDb) < 0.05 || freqHz <= 10.0 || freqHz >= sampleRate * 0.48) {
         active = false
         b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0
         return
@@ -64,7 +106,7 @@ class HiFiDspCore {
       val w0 = 2.0 * PI * freqHz / sampleRate
       val cosW0 = cos(w0)
       val sinW0 = sin(w0)
-      val alpha = sinW0 / (2.0 * q)
+      val alpha = sinW0 / (2.0 * safeQ)
 
       val a0 = 1.0 + alpha / a
       b0 = (1.0 + alpha * a) / a0
@@ -86,8 +128,27 @@ class HiFiDspCore {
       val cosW0 = cos(w0)
       val sinW0 = sin(w0)
       val alpha = sinW0 / 2.0 * sqrt((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0)
-      val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+      applyLowShelfFromAlpha(a, cosW0, alpha)
+    }
 
+    /** RBJ / Equalizer APO Low-Shelf (`LS` / `LSC`) parameterized directly by Q (`0.7071` = Butterworth). */
+    fun configureLowShelfQ(sampleRate: Double, freqHz: Double, gainDb: Double, q: Double = 0.7071) {
+      val safeQ = q.coerceIn(0.1, 20.0)
+      if (abs(gainDb) < 0.05 || freqHz <= 10.0 || freqHz >= sampleRate * 0.48) {
+        active = false
+        b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0
+        return
+      }
+      val a = 10.0.pow(gainDb / 40.0)
+      val w0 = 2.0 * PI * freqHz / sampleRate
+      val cosW0 = cos(w0)
+      val sinW0 = sin(w0)
+      val alpha = sinW0 / (2.0 * safeQ)
+      applyLowShelfFromAlpha(a, cosW0, alpha)
+    }
+
+    private fun applyLowShelfFromAlpha(a: Double, cosW0: Double, alpha: Double) {
+      val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
       val a0 = (a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha
       b0 = (a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha)) / a0
       b1 = (2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0)) / a0
@@ -108,14 +169,79 @@ class HiFiDspCore {
       val cosW0 = cos(w0)
       val sinW0 = sin(w0)
       val alpha = sinW0 / 2.0 * sqrt((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0)
-      val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+      applyHighShelfFromAlpha(a, cosW0, alpha)
+    }
 
+    /** RBJ / Equalizer APO High-Shelf (`HS` / `HSC`) parameterized directly by Q (`0.7071` = Butterworth). */
+    fun configureHighShelfQ(sampleRate: Double, freqHz: Double, gainDb: Double, q: Double = 0.7071) {
+      val safeQ = q.coerceIn(0.1, 20.0)
+      if (abs(gainDb) < 0.05 || freqHz <= 10.0 || freqHz >= sampleRate * 0.48) {
+        active = false
+        b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0
+        return
+      }
+      val a = 10.0.pow(gainDb / 40.0)
+      val w0 = 2.0 * PI * freqHz / sampleRate
+      val cosW0 = cos(w0)
+      val sinW0 = sin(w0)
+      val alpha = sinW0 / (2.0 * safeQ)
+      applyHighShelfFromAlpha(a, cosW0, alpha)
+    }
+
+    private fun applyHighShelfFromAlpha(a: Double, cosW0: Double, alpha: Double) {
+      val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
       val a0 = (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha
       b0 = (a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)) / a0
       b1 = (-2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)) / a0
       b2 = (a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)) / a0
       a1 = (2.0 * ((a - 1.0) - (a + 1.0) * cosW0)) / a0
       a2 = ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha) / a0
+      active = true
+    }
+
+    fun configurePeqBand(sampleRate: Double, band: PeqBand) {
+      if (!band.enabled) {
+        active = false
+        b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0
+        return
+      }
+      val safe = band.sanitized()
+      when (safe.filterType) {
+        PeqFilterType.PEAK -> configurePeak(sampleRate, safe.freqHz.toDouble(), safe.gainDb.toDouble(), safe.q.toDouble())
+        PeqFilterType.LOW_SHELF -> configureLowShelfQ(sampleRate, safe.freqHz.toDouble(), safe.gainDb.toDouble(), safe.q.toDouble())
+        PeqFilterType.HIGH_SHELF -> configureHighShelfQ(sampleRate, safe.freqHz.toDouble(), safe.gainDb.toDouble(), safe.q.toDouble())
+      }
+    }
+
+    /** Evaluates exact steady-state frequency response magnitude (dB) at [freqHz]. */
+    fun magnitudeDbAt(freqHz: Double, sampleRate: Double): Double {
+      if (!active) return 0.0
+      val w = 2.0 * PI * freqHz / sampleRate
+      val cosW = cos(w)
+      val sinW = sin(w)
+      val cos2W = cos(2.0 * w)
+      val sin2W = sin(2.0 * w)
+      val numRe = b0 + b1 * cosW + b2 * cos2W
+      val numIm = -b1 * sinW - b2 * sin2W
+      val denRe = 1.0 + a1 * cosW + a2 * cos2W
+      val denIm = -a1 * sinW - a2 * sin2W
+      val numSq = numRe * numRe + numIm * numIm
+      val denSq = (denRe * denRe + denIm * denIm).coerceAtLeast(1e-24)
+      return 10.0 * log10((numSq / denSq).coerceAtLeast(1e-24))
+    }
+
+    /** RBJ 2nd-order low-pass (Butterworth at q = 0.7071). */
+    fun configureLowPass(sampleRate: Double, freqHz: Double, q: Double = 0.7071) {
+      val safeFreq = freqHz.coerceIn(20.0, sampleRate * 0.45)
+      val w0 = 2.0 * PI * safeFreq / sampleRate
+      val cosW0 = cos(w0)
+      val alpha = sin(w0) / (2.0 * q)
+      val a0 = 1.0 + alpha
+      b0 = ((1.0 - cosW0) / 2.0) / a0
+      b1 = (1.0 - cosW0) / a0
+      b2 = ((1.0 - cosW0) / 2.0) / a0
+      a1 = (-2.0 * cosW0) / a0
+      a2 = (1.0 - alpha) / a0
       active = true
     }
 
@@ -139,6 +265,11 @@ class HiFiDspCore {
   private var releaseCoeff: Double = 0.0
   private var activeBandCount: Int = 0
   private var prngState: Long = 0x5DEECE66DL
+  private var replayGainLinear: Double = 1.0
+  private var balanceLeftGain: Double = 1.0
+  private var balanceRightGain: Double = 1.0
+  private var crossfeedMix: Double = 0.0
+  private val crossfeedLowPass = BiquadFilter()
 
   fun configureStream(sampleRate: Int, channels: Int) {
     sampleRateHz = sampleRate.coerceAtLeast(8_000).toDouble()
@@ -152,6 +283,7 @@ class HiFiDspCore {
 
   fun resetState() {
     bands.forEach { it.resetState() }
+    crossfeedLowPass.resetState()
     limiterGain = 1.0
   }
 
@@ -164,18 +296,40 @@ class HiFiDspCore {
   private fun applyCoefficients(config: SoftwareDspConfig) {
     preampLinear = if (config.eqEnabled) dbToLinear(config.preampDb.toDouble()) else 1.0
     limiterCeilingLinear = dbToLinear(config.limiterCeilingDb.coerceIn(-6f, -0.1f).toDouble())
+    replayGainLinear = if (config.hasReplayGain) {
+      dbToLinear(ReplayGainResolver.clampGainDb(config.replayGainDb).toDouble())
+    } else {
+      1.0
+    }
+    val (balL, balR) = BalanceMath.channelGains(config.balance)
+    balanceLeftGain = balL
+    balanceRightGain = balR
+    crossfeedMix = if (config.crossfeedEnabled) config.crossfeedLevel.mixAmount else 0.0
+    crossfeedLowPass.configureLowPass(sampleRateHz, CROSSFEED_CUTOFF_HZ)
 
     var active = 0
     if (config.eqEnabled) {
-      for (i in 0 until AudioEqDefaults.BAND_COUNT) {
-        val gainDb = config.effectiveBandsDb.getOrElse(i) { 0f }.toDouble()
-        val centerHz = AudioEqDefaults.BAND_CENTER_HZ[i].toDouble()
-        when (i) {
-          0 -> bands[i].configureLowShelf(sampleRateHz, centerHz * 1.35, gainDb)
-          AudioEqDefaults.BAND_COUNT - 1 -> bands[i].configureHighShelf(sampleRateHz, centerHz * 0.72, gainDb)
-          else -> bands[i].configurePeak(sampleRateHz, centerHz, gainDb, q = 1.41)
+      if (config.peqBands.isNotEmpty()) {
+        for (i in 0 until AudioEqDefaults.BAND_COUNT) {
+          val peqBand = config.peqBands.getOrNull(i)
+          if (peqBand != null) {
+            bands[i].configurePeqBand(sampleRateHz, peqBand)
+            if (bands[i].active) active++
+          } else {
+            bands[i].active = false
+          }
         }
-        if (bands[i].active) active++
+      } else {
+        for (i in 0 until AudioEqDefaults.BAND_COUNT) {
+          val gainDb = config.effectiveBandsDb.getOrElse(i) { 0f }.toDouble()
+          val centerHz = AudioEqDefaults.BAND_CENTER_HZ[i].toDouble()
+          when (i) {
+            0 -> bands[i].configureLowShelf(sampleRateHz, centerHz * 1.35, gainDb)
+            AudioEqDefaults.BAND_COUNT - 1 -> bands[i].configureHighShelf(sampleRateHz, centerHz * 0.72, gainDb)
+            else -> bands[i].configurePeak(sampleRateHz, centerHz, gainDb, q = 1.41)
+          }
+          if (bands[i].active) active++
+        }
       }
     } else {
       bands.forEach { it.active = false }
@@ -191,9 +345,15 @@ class HiFiDspCore {
     ensureConfig(config)
     val safeCh = channels.coerceIn(1, MAX_CHANNELS)
 
-    if (config.hasActiveEqOrPreamp) {
+    val eqActive = config.hasActiveEqOrPreamp
+    if (eqActive || config.hasReplayGain) {
+      val inputGain = replayGainLinear * (if (eqActive) preampLinear else 1.0)
       for (ch in 0 until safeCh) {
-        var s = frame[ch] * preampLinear
+        var s = frame[ch] * inputGain
+        if (!eqActive) {
+          frame[ch] = s
+          continue
+        }
         if (activeBandCount > 0) {
           for (b in 0 until AudioEqDefaults.BAND_COUNT) {
             if (bands[b].active) {
@@ -202,6 +362,23 @@ class HiFiDspCore {
           }
         }
         frame[ch] = s
+      }
+    }
+
+    if (safeCh == 2) {
+      if (config.crossfeedEnabled && crossfeedMix > 0.0) {
+        // Difference-signal crossfeed: L' = L + k·LP(R−L), R' = R − k·LP(R−L).
+        // Mono (L == R) content is untouched → no bass build-up / level change; only the
+        // low-passed (<700 Hz) stereo difference bleeds across like natural speaker listening.
+        val left = frame[0]
+        val right = frame[1]
+        val bleed = crossfeedMix * crossfeedLowPass.process(right - left, 0)
+        frame[0] = left + bleed
+        frame[1] = right - bleed
+      }
+      if (config.hasBalance) {
+        frame[0] *= balanceLeftGain
+        frame[1] *= balanceRightGain
       }
     }
 
@@ -263,7 +440,30 @@ class HiFiDspCore {
 
   companion object {
     const val MAX_CHANNELS = 8
+    const val CROSSFEED_CUTOFF_HZ = 700.0
     fun dbToLinear(db: Double): Double = 10.0.pow(db / 20.0)
+
+    /**
+     * Evaluates the composite frequency response (in dB) of [peqBands] at each frequency in [frequenciesHz],
+     * useful for plotting the real PEQ curve in `EqualizerScreen` and verifying filter behavior in unit tests.
+     */
+    fun samplePeqCurveDb(
+      peqBands: List<PeqBand>,
+      frequenciesHz: List<Double>,
+      sampleRateHz: Double = 48_000.0,
+      preampDb: Float = 0f
+    ): List<Float> {
+      val filters = peqBands.take(PeqBand.MAX_BANDS).map { band ->
+        BiquadFilter().apply { configurePeqBand(sampleRateHz, band) }
+      }
+      return frequenciesHz.map { f ->
+        var totalDb = preampDb.toDouble()
+        for (filter in filters) {
+          totalDb += filter.magnitudeDbAt(f, sampleRateHz)
+        }
+        totalDb.toFloat()
+      }
+    }
   }
 }
 
@@ -301,7 +501,7 @@ class HiFiSoftwareEqAudioProcessor : BaseAudioProcessor() {
     return inputAudioFormat
   }
 
-  @Suppress("DEPRECATION")
+  @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
   override fun onFlush() {
     dspCore.resetState()
   }
@@ -319,7 +519,7 @@ class HiFiSoftwareEqAudioProcessor : BaseAudioProcessor() {
     val channels = inputAudioFormat.channelCount
 
     // Zero-overhead passthrough when pure bypass is active
-    if (activeConfig.isZeroCopyBypass || (encoding == C.ENCODING_PCM_FLOAT && !activeConfig.hasActiveEqOrPreamp && !activeConfig.limiterEnabled)) {
+    if (activeConfig.isZeroCopyBypass || activeConfig.isBypassFor(channels, encoding == C.ENCODING_PCM_FLOAT)) {
       val out = replaceOutputBuffer(remaining)
       out.put(inputBuffer)
       out.flip()

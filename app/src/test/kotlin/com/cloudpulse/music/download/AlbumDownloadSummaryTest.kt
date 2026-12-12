@@ -57,4 +57,37 @@ class AlbumDownloadSummaryTest {
     assertTrue(complete.hasDownloadedFiles)
     assertEquals(0, complete.remainingCount)
   }
+
+  @Test
+  fun computeOfflineStorageKey_sharesOneDiscFileForCueTracksAndSeparatesRegularTracks() {
+    val regular1 = track("t1", CloudProviderType.GOOGLE_DRIVE, DownloadState.NOT_DOWNLOADED)
+    val regular2 = track("t2", CloudProviderType.GOOGLE_DRIVE, DownloadState.NOT_DOWNLOADED)
+    assertEquals("t1", OfflineDownloadManager.computeOfflineStorageKey(regular1))
+    assertEquals("t2", OfflineDownloadManager.computeOfflineStorageKey(regular2))
+
+    val cue1 = TrackEntity(
+      id = "cue_track_1",
+      provider = CloudProviderType.GOOGLE_DRIVE.dbValue,
+      remoteFileId = "disc_file_abc",
+      title = "Diễm Xưa",
+      cueStartMs = 0L,
+      cueEndMs = 240_000L,
+      cueTrackNumber = 1
+    )
+    val cue2 = cue1.copy(
+      id = "cue_track_2",
+      title = "Hạ Trắng",
+      cueStartMs = 240_000L,
+      cueEndMs = 500_000L,
+      cueTrackNumber = 2
+    )
+    val otherDiscCue = cue1.copy(id = "cue_other_1", remoteFileId = "disc_file_xyz")
+
+    val key1 = OfflineDownloadManager.computeOfflineStorageKey(cue1)
+    val key2 = OfflineDownloadManager.computeOfflineStorageKey(cue2)
+    val keyOther = OfflineDownloadManager.computeOfflineStorageKey(otherDiscCue)
+    assertTrue(key1.startsWith("cue_"))
+    assertEquals(key1, key2)
+    assertFalse(key1 == keyOther)
+  }
 }

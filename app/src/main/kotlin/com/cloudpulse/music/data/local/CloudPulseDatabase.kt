@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     EqPresetEntity::class,
     TrackLyricsEntity::class
   ],
-  version = 3,
+  version = 4,
   exportSchema = false
 )
 abstract class CloudPulseDatabase : RoomDatabase() {
@@ -56,13 +56,29 @@ abstract class CloudPulseDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        // CUE Sheet virtual track boundaries + track number for composite uniqueness
+        db.execSQL("ALTER TABLE `tracks` ADD COLUMN `cue_start_ms` INTEGER")
+        db.execSQL("ALTER TABLE `tracks` ADD COLUMN `cue_end_ms` INTEGER")
+        db.execSQL("ALTER TABLE `tracks` ADD COLUMN `cue_track_number` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("DROP INDEX IF EXISTS `index_tracks_provider_remote_file_id`")
+        db.execSQL(
+          "CREATE UNIQUE INDEX IF NOT EXISTS `index_tracks_provider_remote_file_id_cue_track_number` " +
+            "ON `tracks` (`provider`, `remote_file_id`, `cue_track_number`)"
+        )
+        // Parametric EQ (AutoEq) filter bands JSON on eq_presets
+        db.execSQL("ALTER TABLE `eq_presets` ADD COLUMN `peq_bands_json` TEXT")
+      }
+    }
+
     fun create(context: Context): CloudPulseDatabase =
       Room.databaseBuilder(
         context.applicationContext,
         CloudPulseDatabase::class.java,
         DB_NAME
       )
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
         .build()
   }
 }

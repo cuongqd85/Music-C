@@ -9,6 +9,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Metadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -149,7 +150,16 @@ class MusicPlaybackService : MediaLibraryService() {
           sampleRateHz = format.sampleRate.takeIf { it > 0 },
           includeLosslessTag = false
         ) ?: format.sampleMimeType ?: "PCM"
-        audioEqController.reportRuntimePlaybackTelemetry(sourceSpec = spec)
+        audioEqController.reportRuntimePlaybackTelemetry(
+          sourceSpec = spec,
+          sourceMimeType = format.sampleMimeType ?: format.containerMimeType ?: "audio/raw",
+          sourceSampleRateHz = format.sampleRate.takeIf { it > 0 },
+          sourceBitrateKbps = format.bitrate.takeIf { it > 0 }?.div(1000),
+          sourceChannelCount = format.channelCount.takeIf { it > 0 }
+        )
+        // ReplayGain: parse REPLAYGAIN_* / R128_* tags as soon as the renderer sees the new
+        // track's format (ahead of the AudioSink), so gain switches in sync with gapless playback.
+        audioEqController.reportReplayGainTags(ReplayGainMetadataReader.read(format.metadata))
       }
 
       override fun onAudioTrackInitialized(
@@ -161,6 +171,16 @@ class MusicPlaybackService : MediaLibraryService() {
           outputEncoding = audioTrackConfig.encoding,
           outputSampleRateHz = audioTrackConfig.sampleRate
         )
+      }
+
+      override fun onMetadata(
+        eventTime: AnalyticsListener.EventTime,
+        metadata: Metadata
+      ) {
+        val tags = ReplayGainMetadataReader.read(metadata)
+        if (!tags.isEmpty) {
+          audioEqController.reportReplayGainTags(tags)
+        }
       }
     })
 

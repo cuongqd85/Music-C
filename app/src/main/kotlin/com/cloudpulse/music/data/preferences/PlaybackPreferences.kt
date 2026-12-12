@@ -17,6 +17,9 @@ import com.cloudpulse.music.audio.AudioOutputMode
 import com.cloudpulse.music.audio.AudioProHelper
 import com.cloudpulse.music.audio.AudioProSettings
 import com.cloudpulse.music.audio.AudioRouteProfile
+import com.cloudpulse.music.audio.AudiophileDspSettings
+import com.cloudpulse.music.audio.CrossfeedLevel
+import com.cloudpulse.music.audio.ReplayGainMode
 import com.cloudpulse.music.domain.model.ThemeMode
 import com.cloudpulse.music.playback.PlaybackSpeedHelper
 import kotlinx.coroutines.flow.Flow
@@ -110,6 +113,18 @@ class PlaybackPreferences(private val appContext: Context) {
       skipSilenceEnabled = prefs[KEY_SKIP_SILENCE] ?: false,
       crossfadeSeconds = AudioProHelper.clampCrossfadeSeconds(prefs[KEY_CROSSFADE_SECONDS] ?: 0)
     )
+  }
+
+  /** ReplayGain (Track/Album) + L/R Balance + Headphone Crossfeed settings for the 64-bit DSP. */
+  val audiophileDspSettingsFlow: Flow<AudiophileDspSettings> = appContext.playbackDataStore.data.map { prefs ->
+    AudiophileDspSettings(
+      replayGainMode = ReplayGainMode.fromDb(prefs[KEY_RG_MODE]),
+      preampWithoutRgDb = prefs[KEY_RG_PREAMP_NO_TAG_DB] ?: 0f,
+      preventClipping = prefs[KEY_RG_PREVENT_CLIPPING] ?: true,
+      balance = prefs[KEY_DSP_BALANCE] ?: 0f,
+      crossfeedEnabled = prefs[KEY_CROSSFEED_ENABLED] ?: false,
+      crossfeedLevel = CrossfeedLevel.fromDb(prefs[KEY_CROSSFEED_LEVEL])
+    ).sanitized()
   }
 
   val eqPreferencesFlow: Flow<StoredEqPreferences> = appContext.playbackDataStore.data.map { prefs ->
@@ -224,6 +239,19 @@ class PlaybackPreferences(private val appContext: Context) {
     }
   }
 
+  /** Local-only (not part of Cloud Sync `user_settings`), so `settings_updated_at` is untouched. */
+  suspend fun saveAudiophileDspSettings(settings: AudiophileDspSettings) {
+    val clean = settings.sanitized()
+    appContext.playbackDataStore.edit { prefs ->
+      prefs[KEY_RG_MODE] = clean.replayGainMode.dbValue
+      prefs[KEY_RG_PREAMP_NO_TAG_DB] = clean.preampWithoutRgDb
+      prefs[KEY_RG_PREVENT_CLIPPING] = clean.preventClipping
+      prefs[KEY_DSP_BALANCE] = clean.balance
+      prefs[KEY_CROSSFEED_ENABLED] = clean.crossfeedEnabled
+      prefs[KEY_CROSSFEED_LEVEL] = clean.crossfeedLevel.dbValue
+    }
+  }
+
   suspend fun saveEqPreferences(stored: StoredEqPreferences, updatedAtEpochMs: Long = System.currentTimeMillis()) {
     appContext.playbackDataStore.edit { prefs ->
       prefs[KEY_EQ_ENABLED] = stored.enabled
@@ -269,5 +297,11 @@ class PlaybackPreferences(private val appContext: Context) {
     private val KEY_AUDIO_OUTPUT_MODE = stringPreferencesKey("audio_output_mode")
     private val KEY_AUDIO_DECODER_MODE = stringPreferencesKey("audio_decoder_mode")
     private val KEY_AUDIO_ROUTE_PROFILES_JSON = stringPreferencesKey("audio_route_profiles_json")
+    private val KEY_RG_MODE = stringPreferencesKey("dsp_replaygain_mode")
+    private val KEY_RG_PREAMP_NO_TAG_DB = floatPreferencesKey("dsp_replaygain_preamp_no_tag_db")
+    private val KEY_RG_PREVENT_CLIPPING = booleanPreferencesKey("dsp_replaygain_prevent_clipping")
+    private val KEY_DSP_BALANCE = floatPreferencesKey("dsp_balance")
+    private val KEY_CROSSFEED_ENABLED = booleanPreferencesKey("dsp_crossfeed_enabled")
+    private val KEY_CROSSFEED_LEVEL = stringPreferencesKey("dsp_crossfeed_level")
   }
 }

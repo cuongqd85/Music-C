@@ -43,7 +43,8 @@ data class PublicDriveFolderScan(
   val folderId: String,
   val folderName: String,
   val audioFiles: List<CloudItem>,
-  val subFolders: List<CloudItem>
+  val subFolders: List<CloudItem>,
+  val cueFiles: List<CloudItem> = emptyList()
 )
 
 /**
@@ -70,7 +71,7 @@ object ShareLinkResolver {
   private val FSHARE_FILE_REGEX = Regex("""/file/([A-Za-z0-9]{8,20})""", RegexOption.IGNORE_CASE)
   private val FSHARE_FOLDER_REGEX = Regex("""/folder/([A-Za-z0-9]{8,20})""", RegexOption.IGNORE_CASE)
 
-  private val AUDIO_EXTENSIONS = setOf("mp3", "flac", "m4a", "ogg", "wav", "opus", "aac", "alac", "aiff", "aif", "mka", "weba", "amr", "wma")
+  private val AUDIO_EXTENSIONS = setOf("mp3", "flac", "m4a", "ogg", "wav", "opus", "aac", "alac", "aiff", "aif", "ape", "mka", "weba", "amr", "wma")
 
   private val HTML_TITLE_REGEX = Regex("""<title>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
   private val FLIP_ENTRY_REGEX = Regex(
@@ -132,6 +133,7 @@ object ShareLinkResolver {
 
     val audioFiles = LinkedHashMap<String, CloudItem>()
     val subFolders = LinkedHashMap<String, CloudItem>()
+    val cueFiles = LinkedHashMap<String, CloudItem>()
 
     FLIP_ANCHOR_REGEX.findAll(html).forEach { match ->
       val href = unescapeHtml(match.groupValues[1])
@@ -150,11 +152,18 @@ object ShareLinkResolver {
 
       val fileMatch = DRIVE_FILE_D_REGEX.find(href)?.groupValues?.getOrNull(1)
         ?: extractFileIdFromQueryHref(href)
-      if (!fileMatch.isNullOrBlank() && GoogleDriveConfig.isSupportedDriveItem(rawName, null)) {
-        audioFiles.putIfAbsent(
-          fileMatch,
-          CloudItem(remoteId = fileMatch, name = rawName, isFolder = false)
-        )
+      if (!fileMatch.isNullOrBlank()) {
+        if (GoogleDriveConfig.isCueFileName(rawName)) {
+          cueFiles.putIfAbsent(
+            fileMatch,
+            CloudItem(remoteId = fileMatch, name = rawName, isFolder = false, mimeType = "application/x-cue")
+          )
+        } else if (GoogleDriveConfig.isSupportedDriveItem(rawName, null)) {
+          audioFiles.putIfAbsent(
+            fileMatch,
+            CloudItem(remoteId = fileMatch, name = rawName, isFolder = false)
+          )
+        }
       }
     }
 
@@ -173,6 +182,11 @@ object ShareLinkResolver {
               CloudItem(remoteId = entryId, name = rawName, isFolder = true, mimeType = GoogleDriveConfig.FOLDER_MIME_TYPE)
             )
           }
+        } else if (GoogleDriveConfig.isCueFileName(rawName)) {
+          cueFiles.putIfAbsent(
+            entryId,
+            CloudItem(remoteId = entryId, name = rawName, isFolder = false, mimeType = "application/x-cue")
+          )
         } else if (GoogleDriveConfig.isSupportedDriveItem(rawName, null)) {
           audioFiles.putIfAbsent(
             entryId,
@@ -186,7 +200,8 @@ object ShareLinkResolver {
       folderId = folderId,
       folderName = folderName,
       audioFiles = audioFiles.values.toList(),
-      subFolders = subFolders.values.toList()
+      subFolders = subFolders.values.toList(),
+      cueFiles = cueFiles.values.toList()
     )
   }
 

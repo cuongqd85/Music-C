@@ -114,6 +114,7 @@ class MultiHostCloudProvider(
 
           val children = initialChildrenJson ?: fetchOneDriveChildren(effectiveToken, folderId)
           val audioItems = mutableListOf<CloudItem>()
+          val cueItems = mutableListOf<CloudItem>()
           val subFolders = mutableListOf<Pair<String, String>>()
 
           for (child in children) {
@@ -123,7 +124,17 @@ class MultiHostCloudProvider(
               subFolders += childId to childName
             } else {
               val childMime = child["file"]?.jsonObject?.get("mimeType")?.jsonPrimitive?.contentOrNull
-              if (GoogleDriveConfig.isSupportedDriveItem(childName, childMime)) {
+              if (GoogleDriveConfig.isCueFileName(childName)) {
+                val childSize = child["size"]?.jsonPrimitive?.longOrNull ?: 0L
+                cueItems += CloudItem(
+                  remoteId = MultiHostUriCodec.buildOneDriveShareUri(effectiveToken, childId),
+                  name = childName,
+                  isFolder = false,
+                  mimeType = childMime ?: "application/x-cue",
+                  sizeBytes = childSize,
+                  path = "$folderPath / $childName"
+                )
+              } else if (GoogleDriveConfig.isSupportedDriveItem(childName, childMime)) {
                 val childSize = child["size"]?.jsonPrimitive?.longOrNull ?: 0L
                 audioItems += CloudItem(
                   remoteId = MultiHostUriCodec.buildOneDriveShareUri(effectiveToken, childId),
@@ -145,7 +156,8 @@ class MultiHostCloudProvider(
               folderId = "onedrive:$effectiveToken:$folderId",
               folderName = folderName,
               folderPath = folderPath,
-              audioItems = accepted
+              audioItems = accepted,
+              cueItems = cueItems
             )
           }
 
@@ -311,8 +323,9 @@ class MultiHostCloudProvider(
           if (depth > MAX_SCAN_DEPTH || totalTracks >= MAX_SCAN_TRACKS) return
           if (!visited.add(folderKey)) return
 
-          // 1. Collect audio files across chunks
+          // 1. Collect audio & .cue files across chunks
           val audioItems = mutableListOf<CloudItem>()
+          val cueItems = mutableListOf<CloudItem>()
           var chunk = 1
           while (chunk <= 5) {
             val filesJson = executeGetString(
@@ -320,6 +333,7 @@ class MultiHostCloudProvider(
             )
             val parsed = parseMediaFireFilesChunk(filesJson, folderPath)
             audioItems += parsed.items
+            cueItems += parsed.cueItems
             if (!parsed.hasMoreChunks) break
             chunk++
           }
@@ -332,7 +346,8 @@ class MultiHostCloudProvider(
               folderId = "mediafire:$folderKey",
               folderName = folderName,
               folderPath = folderPath,
-              audioItems = accepted
+              audioItems = accepted,
+              cueItems = cueItems
             )
           }
 
@@ -452,6 +467,7 @@ class MultiHostCloudProvider(
           if (!visited.add(folderCode)) return
 
           val audioItems = mutableListOf<CloudItem>()
+          val cueItems = mutableListOf<CloudItem>()
           val subFolders = mutableListOf<Pair<String, String>>()
 
           var page = 1
@@ -465,6 +481,7 @@ class MultiHostCloudProvider(
             )
             val parsed = parseFshareFolderPage(body, folderPath)
             audioItems += parsed.audioItems
+            cueItems += parsed.cueItems
             subFolders += parsed.subFolders
             if (!parsed.hasMorePages) break
             page++
@@ -478,7 +495,8 @@ class MultiHostCloudProvider(
               folderId = "fshare:$folderCode",
               folderName = folderName,
               folderPath = folderPath,
-              audioItems = accepted
+              audioItems = accepted,
+              cueItems = cueItems
             )
           }
 
@@ -539,6 +557,57 @@ class MultiHostCloudProvider(
       fshareUrlCache[fileCode] = CachedUrl(directUrl, now + FSHARE_URL_TTL_MS)
       directUrl
     }
+  }
+
+  /**
+   * Downloads a small sidecar file (such as `.cue`, capped at [maxBytes]) from OneDrive,
+   * MediaFire, or Fshare (when VIP credentials are configured).
+   */
+  suspend fun downloadSmallFileBytes(
+    remoteUri: String,
+    maxBytes: Int = 256 * 1024
+  ): ByteArray? = withContext(Dispatchers.IO) {
+    runCatching {
+      val directUrl = when {
+        remoteUri.startsWith("${MultiHostUriCodec.SCHEME_ONEDRIVE_SHARE}://", ignoreCase = true) -> {
+          val (token, itemId) = MultiHostUriCodec.parseOneDriveShareUri(remoteUri) ?: return@runCatching null
+          resolveOneDriveStreamUrl(token, itemId).getOrNull()
+        }
+        remoteUri.startsWith("${MultiHostUriCodec.SCHEME_MEDIAFIRE}://", ignoreCase = true) -> {
+          val quickKey = MultiHostUriCodec.parseMediaFireUri(remoteUri) ?: return@runCatching null
+          resolveMediaFireDirectUrl(quickKey).getOrNull()
+        }
+        remoteUri.startsWith("${MultiHostUriCodec.SCHEME_FSHARE}://", ignoreCase = true) -> {
+          if (!hasFshareCredentials()) return@runCatching null
+          val code = MultiHostUriCodec.parseFshareUri(remoteUri) ?: return@runCatching null
+          resolveFshareVipStreamUrl(code).getOrNull()
+        }
+        remoteUri.startsWith("http://", ignoreCase = true) || remoteUri.startsWith("https://", ignoreCase = true) -> remoteUri
+        else -> null
+      } ?: return@runCatching null
+
+      val req = Request.Builder()
+        .url(directUrl)
+        .header("User-Agent", USER_AGENT)
+        .get()
+        .build()
+      okHttpClient.newCall(req).execute().use { res ->
+        if (!res.isSuccessful) return@use null
+        val ct = res.header("Content-Type").orEmpty()
+        if (ct.startsWith("text/html", ignoreCase = true)) return@use null
+        val stream = res.body?.byteStream() ?: return@use null
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (total < maxBytes) {
+          val read = stream.read(buf, 0, minOf(buf.size, maxBytes - total))
+          if (read <= 0) break
+          out.write(buf, 0, read)
+          total += read
+        }
+        out.toByteArray().takeIf { it.isNotEmpty() }
+      }
+    }.getOrNull()
   }
 
   private suspend fun ensureFshareSession(
@@ -692,13 +761,15 @@ class MultiHostCloudProvider(
 
     internal data class ParsedMediaFireFilesChunk(
       val items: List<CloudItem>,
-      val hasMoreChunks: Boolean
+      val hasMoreChunks: Boolean,
+      val cueItems: List<CloudItem> = emptyList()
     )
 
     internal data class ParsedFshareFolderPage(
       val audioItems: List<CloudItem>,
       val subFolders: List<Pair<String, String>>,
-      val hasMorePages: Boolean
+      val hasMorePages: Boolean,
+      val cueItems: List<CloudItem> = emptyList()
     )
 
     internal fun extractOneDriveDownloadUrl(obj: JsonObject): String? {
@@ -723,23 +794,35 @@ class MultiHostCloudProvider(
       val moreChunks = content["more_chunks"]?.jsonPrimitive?.contentOrNull.equals("yes", ignoreCase = true)
       val files = content["files"]?.jsonArray.orEmpty()
 
-      val items = files.mapNotNull { elem ->
-        val f = runCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
-        val quickKey = f["quickkey"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-        val filename = f["filename"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+      val items = mutableListOf<CloudItem>()
+      val cueItems = mutableListOf<CloudItem>()
+      for (elem in files) {
+        val f = runCatching { elem.jsonObject }.getOrNull() ?: continue
+        val quickKey = f["quickkey"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+        val filename = f["filename"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() } ?: continue
         val mime = f["mimetype"]?.jsonPrimitive?.contentOrNull
-        if (!GoogleDriveConfig.isSupportedDriveItem(filename, mime)) return@mapNotNull null
         val sizeBytes = f["size"]?.jsonPrimitive?.longOrNull ?: 0L
-        CloudItem(
-          remoteId = MultiHostUriCodec.buildMediaFireUri(quickKey),
-          name = filename,
-          isFolder = false,
-          mimeType = mime ?: MegaPublicProvider.guessAudioMimeFromName(filename),
-          sizeBytes = sizeBytes,
-          path = "$folderPath / $filename"
-        )
+        if (GoogleDriveConfig.isCueFileName(filename)) {
+          cueItems += CloudItem(
+            remoteId = MultiHostUriCodec.buildMediaFireUri(quickKey),
+            name = filename,
+            isFolder = false,
+            mimeType = mime ?: "application/x-cue",
+            sizeBytes = sizeBytes,
+            path = "$folderPath / $filename"
+          )
+        } else if (GoogleDriveConfig.isSupportedDriveItem(filename, mime)) {
+          items += CloudItem(
+            remoteId = MultiHostUriCodec.buildMediaFireUri(quickKey),
+            name = filename,
+            isFolder = false,
+            mimeType = mime ?: MegaPublicProvider.guessAudioMimeFromName(filename),
+            sizeBytes = sizeBytes,
+            path = "$folderPath / $filename"
+          )
+        }
       }
-      return ParsedMediaFireFilesChunk(items = items, hasMoreChunks = moreChunks)
+      return ParsedMediaFireFilesChunk(items = items, hasMoreChunks = moreChunks, cueItems = cueItems)
     }
 
     internal fun parseMediaFireSubfoldersChunk(subJson: String): Pair<List<Pair<String, String>>, Boolean> {
@@ -792,6 +875,7 @@ class MultiHostCloudProvider(
       val root = parserJson.parseToJsonElement(bodyJson).jsonObject
       val itemsArr = root["items"]?.jsonArray ?: return ParsedFshareFolderPage(emptyList(), emptyList(), false)
       val audioItems = mutableListOf<CloudItem>()
+      val cueItems = mutableListOf<CloudItem>()
       val subFolders = mutableListOf<Pair<String, String>>()
 
       for (elem in itemsArr) {
@@ -803,8 +887,17 @@ class MultiHostCloudProvider(
           subFolders += linkcode to name
         } else {
           val mime = obj["mimetype"]?.jsonPrimitive?.contentOrNull
-          if (GoogleDriveConfig.isSupportedDriveItem(name, mime)) {
-            val sizeBytes = obj["size"]?.jsonPrimitive?.longOrNull ?: 0L
+          val sizeBytes = obj["size"]?.jsonPrimitive?.longOrNull ?: 0L
+          if (GoogleDriveConfig.isCueFileName(name)) {
+            cueItems += CloudItem(
+              remoteId = MultiHostUriCodec.buildFshareUri(linkcode),
+              name = name,
+              isFolder = false,
+              mimeType = mime ?: "application/x-cue",
+              sizeBytes = sizeBytes,
+              path = "$folderPath / $name"
+            )
+          } else if (GoogleDriveConfig.isSupportedDriveItem(name, mime)) {
             audioItems += CloudItem(
               remoteId = MultiHostUriCodec.buildFshareUri(linkcode),
               name = name,
@@ -823,7 +916,8 @@ class MultiHostCloudProvider(
       return ParsedFshareFolderPage(
         audioItems = audioItems,
         subFolders = subFolders,
-        hasMorePages = currentPage < pageCount
+        hasMorePages = currentPage < pageCount,
+        cueItems = cueItems
       )
     }
   }

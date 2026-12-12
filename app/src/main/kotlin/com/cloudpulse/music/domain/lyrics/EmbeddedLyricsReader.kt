@@ -64,6 +64,51 @@ object EmbeddedLyricsReader {
   }
 
   /**
+   * Looks ONLY for a track-specific sidecar `.lrc` file next to a CUE full-disc audio file
+   * (e.g. `01 - Diễm Xưa.lrc`, `01. Diễm Xưa.lrc`, `Diễm Xưa.lrc`) so virtual CUE tracks never
+   * accidentally inherit a whole-disc `.lrc` or container-level embedded lyrics tag.
+   */
+  fun readSidecarLrcForCueTrack(
+    audioFilePath: String?,
+    trackNumber: Int,
+    trackTitle: String
+  ): EmbeddedLyricsResult? {
+    val clean = audioFilePath?.trim().orEmpty()
+    if (clean.isEmpty() || trackTitle.isBlank()) return null
+    val parent = File(clean).parentFile ?: return null
+    if (!parent.exists() || !parent.isDirectory) return null
+
+    val lrcFiles = runCatching {
+      parent.listFiles { f ->
+        f.isFile && f.name.endsWith(".lrc", ignoreCase = true) && f.length() in 1L..512_000L
+      }
+    }.getOrNull().orEmpty()
+    if (lrcFiles.isEmpty()) return null
+
+    val cleanTitle = trackTitle.trim()
+    val padded = if (trackNumber > 0) String.format(java.util.Locale.US, "%02d", trackNumber) else ""
+    val candidateNames = buildSet {
+      add(cleanTitle.lowercase())
+      if (trackNumber > 0) {
+        add("$padded - $cleanTitle".lowercase())
+        add("$padded. $cleanTitle".lowercase())
+        add("$padded $cleanTitle".lowercase())
+        add("$trackNumber - $cleanTitle".lowercase())
+        add("$trackNumber. $cleanTitle".lowercase())
+      }
+    }
+
+    val matched = lrcFiles.firstOrNull { f ->
+      f.nameWithoutExtension.trim().lowercase() in candidateNames
+    } ?: return null
+
+    val text = runCatching { matched.readText(StandardCharsets.UTF_8).trim() }.getOrNull()
+    return text?.takeIf { it.isNotBlank() }?.let {
+      EmbeddedLyricsResult(rawText = it, sourceTag = "sidecar_lrc")
+    }
+  }
+
+  /**
    * Parses embedded lyrics directly from the first N header bytes of an MP3 or FLAC file.
    */
   fun parseFromHeaderBytes(bytes: ByteArray): EmbeddedLyricsResult? {

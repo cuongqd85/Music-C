@@ -234,6 +234,60 @@ interface TrackDao {
 
   @Query(
     """
+    SELECT * FROM tracks
+    WHERE deleted_at IS NULL AND provider = :provider AND remote_file_id = :remoteFileId
+    """
+  )
+  suspend fun getActiveByProviderAndRemoteFileId(
+    provider: String,
+    remoteFileId: String
+  ): List<TrackEntity>
+
+  @Query(
+    """
+    SELECT COUNT(*) FROM tracks
+    WHERE deleted_at IS NULL AND local_file_path = :localFilePath AND id != :excludeTrackId
+    """
+  )
+  suspend fun countOtherActiveTracksUsingLocalFile(
+    localFilePath: String,
+    excludeTrackId: String
+  ): Int
+
+  @Query(
+    """
+    UPDATE tracks
+    SET download_state = 'DOWNLOADED', local_file_path = :localFilePath,
+        file_size_bytes = CASE WHEN :fileSizeBytes > 0 THEN :fileSizeBytes ELSE file_size_bytes END,
+        updated_at = :timestampMs
+    WHERE deleted_at IS NULL AND provider = :provider AND remote_file_id = :remoteFileId
+    """
+  )
+  suspend fun markDownloadedByRemoteFile(
+    provider: String,
+    remoteFileId: String,
+    localFilePath: String,
+    fileSizeBytes: Long,
+    timestampMs: Long = System.currentTimeMillis()
+  )
+
+  @Query(
+    """
+    UPDATE tracks
+    SET download_state = :downloadState, updated_at = :timestampMs
+    WHERE deleted_at IS NULL AND provider = :provider AND remote_file_id = :remoteFileId
+      AND download_state != 'DOWNLOADED'
+    """
+  )
+  suspend fun updateDownloadStateByRemoteFile(
+    provider: String,
+    remoteFileId: String,
+    downloadState: String,
+    timestampMs: Long = System.currentTimeMillis()
+  )
+
+  @Query(
+    """
     UPDATE tracks
     SET download_state = 'NOT_DOWNLOADED', local_file_path = NULL, updated_at = :timestampMs
     WHERE id = :trackId AND provider != 'local'
@@ -525,6 +579,9 @@ interface EqPresetDao {
 
   @Query("UPDATE eq_presets SET assigned_device_key = :deviceKey, updated_at = :timestampMs, sync_state = 'DIRTY' WHERE id = :presetId")
   suspend fun assignToDevice(presetId: String, deviceKey: String, timestampMs: Long = System.currentTimeMillis())
+
+  @Query("UPDATE eq_presets SET peq_bands_json = :peqBandsJson WHERE id = :presetId AND is_system = 0")
+  suspend fun updatePeqBandsJsonLocal(presetId: String, peqBandsJson: String?)
 
   @Query("UPDATE eq_presets SET deleted_at = :timestampMs, updated_at = :timestampMs, sync_state = 'PENDING_DELETE' WHERE id = :presetId AND is_system = 0")
   suspend fun softDeleteCustom(presetId: String, timestampMs: Long = System.currentTimeMillis())

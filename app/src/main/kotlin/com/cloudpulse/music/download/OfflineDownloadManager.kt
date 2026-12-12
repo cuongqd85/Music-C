@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import java.util.UUID
 
 data class OfflineCacheStats(
   val fileCount: Int = 0,
@@ -79,8 +80,28 @@ class OfflineDownloadManager(
   suspend fun enqueueTrackDownload(track: TrackEntity): Boolean = withContext(Dispatchers.IO) {
     if (!isDownloadableTrack(track)) return@withContext false
 
-    trackDao.updateDownloadState(track.id, DownloadState.QUEUED.name)
+    // Shared-disc CUE optimization: if a sibling track on the same disc is already cached on disk,
+    // bind all virtual tracks of this disc immediately without re-downloading!
+    if (track.isCueTrack) {
+      val siblings = trackDao.getActiveByProviderAndRemoteFileId(track.provider, track.remoteFileId)
+      val existingDiscFile = siblings.firstNotNullOfOrNull { s ->
+        s.localFilePath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
+      }
+      if (existingDiscFile != null) {
+        trackDao.markDownloadedByRemoteFile(
+          provider = track.provider,
+          remoteFileId = track.remoteFileId,
+          localFilePath = existingDiscFile.absolutePath,
+          fileSizeBytes = existingDiscFile.length()
+        )
+        return@withContext false
+      }
+      trackDao.updateDownloadStateByRemoteFile(track.provider, track.remoteFileId, DownloadState.QUEUED.name)
+    } else {
+      trackDao.updateDownloadState(track.id, DownloadState.QUEUED.name)
+    }
 
+    val storageKey = computeOfflineStorageKey(track)
     val constraints = Constraints.Builder()
       .setRequiredNetworkType(NetworkType.CONNECTED)
       .build()
@@ -93,12 +114,12 @@ class OfflineDownloadManager(
       .setConstraints(constraints)
       .setInputData(input)
       .addTag(TAG_OFFLINE_DOWNLOAD)
-      .addTag(trackWorkTag(track.id))
+      .addTag(trackWorkTag(storageKey))
       .build()
 
     workManager.enqueueUniqueWork(
-      uniqueWorkName(track.id),
-      ExistingWorkPolicy.REPLACE,
+      uniqueWorkName(storageKey),
+      if (track.isCueTrack) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.REPLACE,
       request
     )
     true
@@ -106,11 +127,14 @@ class OfflineDownloadManager(
 
   /**
    * Enqueues all eligible tracks in an album for offline download.
-   * Returns the number of tracks newly queued.
+   * For CUE albums sharing a single full-disc image, enqueues only ONE download job per disc.
    */
   suspend fun enqueueAlbumDownload(tracks: List<TrackEntity>): Int = withContext(Dispatchers.IO) {
+    val seenKeys = HashSet<String>()
     var queued = 0
     for (track in tracks) {
+      val key = computeOfflineStorageKey(track)
+      if (!seenKeys.add(key)) continue
       if (enqueueTrackDownload(track)) {
         queued++
       }
@@ -125,15 +149,19 @@ class OfflineDownloadManager(
   suspend fun cancelAlbumDownload(tracks: List<TrackEntity>): Int = withContext(Dispatchers.IO) {
     var cancelled = 0
     val dir = offlineDirectory(appContext)
+    val cancelledKeys = HashSet<String>()
     for (track in tracks) {
       if (track.provider == CloudProviderType.LOCAL.dbValue) continue
       if (
         track.downloadState == DownloadState.QUEUED.name ||
         track.downloadState == DownloadState.DOWNLOADING.name
       ) {
-        workManager.cancelUniqueWork(uniqueWorkName(track.id))
-        dir.listFiles { file -> file.name.startsWith("${track.id}.") && file.name.endsWith(".part") }
-          ?.forEach { runCatching { it.delete() } }
+        val storageKey = computeOfflineStorageKey(track)
+        if (cancelledKeys.add(storageKey)) {
+          workManager.cancelUniqueWork(uniqueWorkName(storageKey))
+          dir.listFiles { file -> file.name.startsWith("$storageKey.") && file.name.endsWith(".part") }
+            ?.forEach { runCatching { it.delete() } }
+        }
         trackDao.updateDownloadState(track.id, DownloadState.NOT_DOWNLOADED.name)
         cancelled++
       }
@@ -160,19 +188,24 @@ class OfflineDownloadManager(
   }
 
   /**
-   * Cancels any active download work for [track], deletes its local cached file,
-   * and resets Room DB state back to [DownloadState.NOT_DOWNLOADED].
+   * Cancels any active download work for [track], deletes its local cached file ONLY when no
+   * sibling CUE track still references it, and resets Room DB state back to [DownloadState.NOT_DOWNLOADED].
    */
   suspend fun removeOfflineTrack(track: TrackEntity) = withContext(Dispatchers.IO) {
     if (track.provider == CloudProviderType.LOCAL.dbValue) return@withContext
-    workManager.cancelUniqueWork(uniqueWorkName(track.id))
-    track.localFilePath?.let { path ->
-      runCatching { File(path).delete() }
-    }
-    offlineDirectory(appContext)
-      .listFiles { file -> file.name.startsWith("${track.id}.") }
-      ?.forEach { runCatching { it.delete() } }
+    val storageKey = computeOfflineStorageKey(track)
+    val localPath = track.localFilePath
     trackDao.clearOfflineFile(track.id)
+
+    val stillReferenced = !localPath.isNullOrBlank() &&
+      trackDao.countOtherActiveTracksUsingLocalFile(localPath, track.id) > 0
+    if (!stillReferenced) {
+      workManager.cancelUniqueWork(uniqueWorkName(storageKey))
+      localPath?.let { path -> runCatching { File(path).delete() } }
+      offlineDirectory(appContext)
+        .listFiles { file -> file.name.startsWith("$storageKey.") }
+        ?.forEach { runCatching { it.delete() } }
+    }
   }
 
   suspend fun calculateCacheStats(): OfflineCacheStats = withContext(Dispatchers.IO) {
@@ -226,8 +259,18 @@ class OfflineDownloadManager(
     fun offlineDirectory(context: Context): File =
       File(context.applicationContext.filesDir, "offline")
 
-    fun uniqueWorkName(trackId: String): String = "offline_download_$trackId"
-    fun trackWorkTag(trackId: String): String = "offline_track_$trackId"
+    /**
+     * Deterministic offline cache key: regular tracks use their `track.id`; CUE virtual tracks
+     * sharing one full-disc image map to a single shared `cue_<uuid>` file key.
+     */
+    fun computeOfflineStorageKey(track: TrackEntity): String = if (track.isCueTrack) {
+      "cue_${UUID.nameUUIDFromBytes("${track.provider}:${track.remoteFileId}".toByteArray())}"
+    } else {
+      track.id
+    }
+
+    fun uniqueWorkName(trackIdOrKey: String): String = "offline_download_$trackIdOrKey"
+    fun trackWorkTag(trackIdOrKey: String): String = "offline_track_$trackIdOrKey"
 
     fun formatBytes(bytes: Long): String {
       val safe = bytes.coerceAtLeast(0L)

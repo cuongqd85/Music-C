@@ -111,6 +111,51 @@ class MegaPublicProvider(
     tempUrlCache.remove("${parentFolderId.orEmpty()}:$fileId")
   }
 
+  /**
+   * Downloads and decrypts a small sidecar file (such as `.cue`, capped at [maxBytes])
+   * from a public MEGA URI (`mega://<fileId>/<fileKeyB64>[/<folderId>]`).
+   */
+  suspend fun downloadSmallDecryptedFileBytes(
+    megaUri: String,
+    maxBytes: Int = 256 * 1024
+  ): ByteArray? = withContext(Dispatchers.IO) {
+    runCatching {
+      val parsed = MultiHostUriCodec.parseMegaUri(megaUri) ?: return@runCatching null
+      val keySpec = MegaCrypto.unpackFileKeyFromBase64(parsed.fileKeyB64)
+      val directUrl = resolveTempDownloadUrl(
+        fileId = parsed.fileId,
+        parentFolderId = parsed.parentFolderId
+      ).getOrNull() ?: return@runCatching null
+
+      val req = Request.Builder()
+        .url(directUrl)
+        .header("User-Agent", USER_AGENT)
+        .get()
+        .build()
+      okHttpClient.newCall(req).execute().use { res ->
+        if (!res.isSuccessful) return@use null
+        val stream = res.body?.byteStream() ?: return@use null
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (total < maxBytes) {
+          val read = stream.read(buf, 0, minOf(buf.size, maxBytes - total))
+          if (read <= 0) break
+          MegaCrypto.decryptStreamSliceInPlace(
+            buffer = buf,
+            offset = 0,
+            length = read,
+            streamByteOffset = total.toLong(),
+            spec = keySpec
+          )
+          out.write(buf, 0, read)
+          total += read
+        }
+        out.toByteArray().takeIf { it.isNotEmpty() }
+      }
+    }.getOrNull()
+  }
+
   private fun postMegaRpc(jsonPayload: String, folderNodeId: String?): String {
     val urlBuilder = StringBuilder(MEGA_API_ENDPOINT)
       .append("?id=")
@@ -234,7 +279,7 @@ class MegaPublicProvider(
             if (decryptedKey.size < 32) continue
             val spec = runCatching { MegaCrypto.unpackFileKey(decryptedKey) }.getOrNull() ?: continue
             val name = parseMegaNodeName(attrB64, spec.aesKey16) ?: continue
-            if (!GoogleDriveConfig.isSupportedDriveItem(name, null)) continue
+            if (!GoogleDriveConfig.isSupportedDriveItem(name, null) && !GoogleDriveConfig.isCueFileName(name)) continue
             files += DecryptedMegaFile(
               handle = handle,
               parentHandle = parent.orEmpty(),
@@ -263,12 +308,14 @@ class MegaPublicProvider(
 
       val groupedByParent = files.groupBy { it.parentHandle }
       return groupedByParent.entries.mapNotNull { (parentHandle, folderFiles) ->
-        if (folderFiles.isEmpty()) return@mapNotNull null
+        val audioFiles = folderFiles.filterNot { GoogleDriveConfig.isCueFileName(it.name) }
+        val cueFiles = folderFiles.filter { GoogleDriveConfig.isCueFileName(it.name) }
+        if (audioFiles.isEmpty()) return@mapNotNull null
         val folderName = folders[parentHandle]?.name
           ?: folders.values.firstOrNull()?.name
           ?: "Thư mục MEGA"
         val folderPath = buildFolderPath(parentHandle)
-        val sortedItems = folderFiles
+        val sortedItems = audioFiles
           .sortedBy { it.name.lowercase() }
           .map { file ->
             CloudItem(
@@ -284,11 +331,28 @@ class MegaPublicProvider(
               path = "$folderPath / ${file.name}"
             )
           }
+        val sortedCues = cueFiles
+          .sortedBy { it.name.lowercase() }
+          .map { file ->
+            CloudItem(
+              remoteId = MultiHostUriCodec.buildMegaUri(
+                fileId = file.handle,
+                fileKeyB64 = file.fileKeyB64,
+                parentFolderId = rootFolderId
+              ),
+              name = file.name,
+              isFolder = false,
+              mimeType = "application/x-cue",
+              sizeBytes = file.sizeBytes,
+              path = "$folderPath / ${file.name}"
+            )
+          }
         ScannedFolderAlbum(
           folderId = "mega:$rootFolderId:${parentHandle.ifBlank { rootFolderId }}",
           folderName = folderName,
           folderPath = folderPath,
-          audioItems = sortedItems
+          audioItems = sortedItems,
+          cueItems = sortedCues
         )
       }.sortedBy { it.folderPath.lowercase() }
     }
@@ -321,6 +385,7 @@ class MegaPublicProvider(
     internal fun guessAudioMimeFromName(name: String): String? = when (name.substringAfterLast('.', "").lowercase()) {
       "mp3" -> "audio/mpeg"
       "flac" -> "audio/flac"
+      "ape" -> "audio/x-ape"
       "m4a", "alac" -> "audio/mp4"
       "aac" -> "audio/aac"
       "ogg", "oga" -> "audio/ogg"

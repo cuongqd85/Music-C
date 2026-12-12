@@ -26,7 +26,8 @@ data class ScannedFolderAlbum(
   val folderId: String,
   val folderName: String,
   val folderPath: String,
-  val audioItems: List<CloudItem>
+  val audioItems: List<CloudItem>,
+  val cueItems: List<CloudItem> = emptyList()
 )
 
 /**
@@ -87,6 +88,11 @@ object FolderAlbumPlanner {
       .distinctBy { it.remoteId }
     if (allAudio.isEmpty()) return emptyList()
 
+    val allCue = folderAlbums
+      .flatMap { it.cueItems }
+      .filterNot { it.isFolder }
+      .distinctBy { it.remoteId }
+
     val effectiveName = customSingleAlbumTitle.trim().takeIf { it.isNotBlank() }
       ?: rootFolderName.trim().takeIf { it.isNotBlank() }
       ?: folderAlbums.firstOrNull()?.folderName?.trim()?.takeIf { it.isNotBlank() }
@@ -103,7 +109,8 @@ object FolderAlbumPlanner {
         folderId = effectiveId,
         folderName = effectiveName,
         folderPath = effectivePath,
-        audioItems = allAudio
+        audioItems = allAudio,
+        cueItems = allCue
       )
     )
   }

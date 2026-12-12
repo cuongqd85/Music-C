@@ -52,6 +52,13 @@ class AudioEqController(
   @Volatile private var runtimeDecoderLabel: String = "FFmpeg Hi-Res"
   @Volatile private var runtimeActualEncoding: Int = C.ENCODING_INVALID
   @Volatile private var runtimeActualSampleRateHz: Int = 0
+  @Volatile private var runtimeSourceMime: String? = null
+  @Volatile private var runtimeSourceSampleRateHz: Int? = null
+  @Volatile private var runtimeSourceBitrateKbps: Int? = null
+  @Volatile private var runtimeSourceChannels: Int? = null
+  @Volatile private var runtimeDecoderRawName: String? = null
+  @Volatile private var audiophileSettings: AudiophileDspSettings = AudiophileDspSettings()
+  @Volatile private var currentReplayGainTags: ReplayGainTags = ReplayGainTags.NONE
   @Volatile private var initialized: Boolean = false
 
   private val _state = MutableStateFlow(buildInitialState(deviceMonitor.activeDevice.value))
@@ -62,6 +69,8 @@ class AudioEqController(
   init {
     scope.launch {
       ensureSystemPresetsSeeded()
+      audiophileSettings = runCatching { playbackPreferences.audiophileDspSettingsFlow.first() }
+        .getOrDefault(AudiophileDspSettings())
       val stored = runCatching { playbackPreferences.eqPreferencesFlow.first() }
         .getOrDefault(StoredEqPreferences())
       routeProfiles = stored.routeProfiles.toMutableMap()
@@ -120,6 +129,12 @@ class AudioEqController(
     runtimeSourceSpec = "Chưa phát"
     runtimeActualEncoding = C.ENCODING_INVALID
     runtimeActualSampleRateHz = 0
+    runtimeSourceMime = null
+    runtimeSourceSampleRateHz = null
+    runtimeSourceBitrateKbps = null
+    runtimeSourceChannels = null
+    runtimeDecoderRawName = null
+    currentReplayGainTags = ReplayGainTags.NONE
     pushDspConfigAndTelemetry(_state.value)
   }
 
@@ -135,10 +150,24 @@ class AudioEqController(
     sourceSpec: String? = null,
     decoderName: String? = null,
     outputEncoding: Int? = null,
-    outputSampleRateHz: Int? = null
+    outputSampleRateHz: Int? = null,
+    sourceMimeType: String? = null,
+    sourceSampleRateHz: Int? = null,
+    sourceBitrateKbps: Int? = null,
+    sourceChannelCount: Int? = null
   ) {
     if (!sourceSpec.isNullOrBlank()) runtimeSourceSpec = sourceSpec
-    if (!decoderName.isNullOrBlank()) runtimeDecoderLabel = formatDecoderLabel(decoderName)
+    if (!decoderName.isNullOrBlank()) {
+      runtimeDecoderLabel = formatDecoderLabel(decoderName)
+      runtimeDecoderRawName = decoderName
+    }
+    if (!sourceMimeType.isNullOrBlank()) {
+      // New input format → refresh every source field together (nulls clear stale values).
+      runtimeSourceMime = sourceMimeType
+      runtimeSourceSampleRateHz = sourceSampleRateHz?.takeIf { it > 0 }
+      runtimeSourceBitrateKbps = sourceBitrateKbps?.takeIf { it > 0 }
+      runtimeSourceChannels = sourceChannelCount?.takeIf { it > 0 }
+    }
     if (outputEncoding != null && outputEncoding != C.ENCODING_INVALID) {
       runtimeActualEncoding = outputEncoding
     }
@@ -167,6 +196,38 @@ class AudioEqController(
 
   fun setOutputMode(mode: AudioOutputMode) {
     updateCurrentRouteAndPersist { it.copy(outputMode = mode) }
+  }
+
+  /**
+   * Called by [com.cloudpulse.music.playback.MusicPlaybackService] whenever ExoPlayer reports a new
+   * audio input format, carrying the ReplayGain tags parsed from its container metadata.
+   */
+  fun reportReplayGainTags(tags: ReplayGainTags) {
+    if (tags == currentReplayGainTags) return
+    currentReplayGainTags = tags
+    pushDspConfigAndTelemetry(_state.value)
+  }
+
+  fun setReplayGainMode(mode: ReplayGainMode) = updateAudiophile { it.copy(replayGainMode = mode) }
+
+  fun setPreampWithoutRg(db: Float) = updateAudiophile { it.copy(preampWithoutRgDb = db) }
+
+  fun setPreventClipping(enabled: Boolean) = updateAudiophile { it.copy(preventClipping = enabled) }
+
+  fun setBalance(balance: Float) = updateAudiophile { it.copy(balance = balance) }
+
+  fun setCrossfeedEnabled(enabled: Boolean) = updateAudiophile { it.copy(crossfeedEnabled = enabled) }
+
+  fun setCrossfeedLevel(level: CrossfeedLevel) = updateAudiophile { it.copy(crossfeedLevel = level) }
+
+  private fun updateAudiophile(transform: (AudiophileDspSettings) -> AudiophileDspSettings) {
+    val next = transform(audiophileSettings).sanitized()
+    if (next == audiophileSettings) return
+    audiophileSettings = next
+    pushDspConfigAndTelemetry(_state.value)
+    scope.launch {
+      runCatching { playbackPreferences.saveAudiophileDspSettings(next) }
+    }
   }
 
   fun setDecoderMode(mode: AudioDecoderMode) {
@@ -202,19 +263,26 @@ class AudioEqController(
         enabled = true,
         activePresetId = AudioEqDefaults.PRESET_CUSTOM_ID,
         activePresetName = "Tùy chỉnh",
-        bandsDb = nextBands
+        bandsDb = nextBands,
+        peqBands = emptyList()
       )
     }
   }
 
   fun setPreamp(preampDb: Float) {
-    val snapped = AudioEqDefaults.snapGainDb(preampDb)
+    val isPeq = _state.value.peqBands.isNotEmpty()
+    val clamped = if (isPeq) {
+      val clean = preampDb.coerceIn(PeqBand.MIN_PREAMP_DB, PeqBand.MAX_PREAMP_DB)
+      kotlin.math.round(clean * 10f) / 10f
+    } else {
+      AudioEqDefaults.snapGainDb(preampDb)
+    }
     updateCurrentRouteAndPersist { state ->
       state.copy(
         enabled = true,
-        preampDb = snapped,
+        preampDb = clamped,
         activePresetId = AudioEqDefaults.PRESET_CUSTOM_ID,
-        activePresetName = "Tùy chỉnh"
+        activePresetName = if (state.peqBands.isNotEmpty()) "PEQ tùy chỉnh" else "Tùy chỉnh"
       )
     }
   }
@@ -226,7 +294,8 @@ class AudioEqController(
         enabled = true,
         bassBoostDb = snapped,
         activePresetId = AudioEqDefaults.PRESET_CUSTOM_ID,
-        activePresetName = "Tùy chỉnh"
+        activePresetName = "Tùy chỉnh",
+        peqBands = emptyList()
       )
     }
   }
@@ -238,7 +307,86 @@ class AudioEqController(
         enabled = true,
         trebleDb = snapped,
         activePresetId = AudioEqDefaults.PRESET_CUSTOM_ID,
-        activePresetName = "Tùy chỉnh"
+        activePresetName = "Tùy chỉnh",
+        peqBands = emptyList()
+      )
+    }
+  }
+
+  fun togglePeqBandEnabled(index: Int) {
+    updateCurrentRouteAndPersist { state ->
+      if (index !in state.peqBands.indices) return@updateCurrentRouteAndPersist state
+      val updated = state.peqBands.toMutableList()
+      updated[index] = updated[index].copy(enabled = !updated[index].enabled)
+      state.copy(
+        enabled = true,
+        peqBands = updated,
+        activePresetId = AudioEqDefaults.PRESET_CUSTOM_ID,
+        activePresetName = "PEQ tùy chỉnh"
+      )
+    }
+  }
+
+  fun updatePeqBand(index: Int, band: PeqBand) {
+    updateCurrentRouteAndPersist { state ->
+      if (index !in state.peqBands.indices) return@updateCurrentRouteAndPersist state
+      val updated = state.peqBands.toMutableList()
+      updated[index] = band.sanitized()
+      state.copy(
+        enabled = true,
+        peqBands = updated,
+        activePresetId = AudioEqDefaults.PRESET_CUSTOM_ID,
+        activePresetName = "PEQ tùy chỉnh"
+      )
+    }
+  }
+
+  fun addPeqBand(band: PeqBand) {
+    updateCurrentRouteAndPersist { state ->
+      if (state.peqBands.size >= PeqBand.MAX_BANDS) return@updateCurrentRouteAndPersist state
+      val updated = state.peqBands + band.sanitized()
+      state.copy(
+        enabled = true,
+        bassBoostDb = 0f,
+        trebleDb = 0f,
+        peqBands = updated,
+        activePresetId = AudioEqDefaults.PRESET_CUSTOM_ID,
+        activePresetName = "PEQ tùy chỉnh"
+      )
+    }
+  }
+
+  fun removePeqBand(index: Int) {
+    updateCurrentRouteAndPersist { state ->
+      if (index !in state.peqBands.indices) return@updateCurrentRouteAndPersist state
+      val updated = state.peqBands.toMutableList().apply { removeAt(index) }
+      if (updated.isEmpty()) {
+        state.copy(
+          peqBands = emptyList(),
+          activePresetId = AudioEqDefaults.PRESET_FLAT_ID,
+          activePresetName = "Phẳng (Flat)"
+        )
+      } else {
+        state.copy(
+          enabled = true,
+          peqBands = updated,
+          activePresetId = AudioEqDefaults.PRESET_CUSTOM_ID,
+          activePresetName = "PEQ tùy chỉnh"
+        )
+      }
+    }
+  }
+
+  fun clearPeqMode() {
+    updateCurrentRouteAndPersist { state ->
+      state.copy(
+        peqBands = emptyList(),
+        activePresetId = AudioEqDefaults.PRESET_FLAT_ID,
+        activePresetName = "Phẳng (Flat)",
+        preampDb = 0f,
+        bassBoostDb = 0f,
+        trebleDb = 0f,
+        bandsDb = AudioEqDefaults.FLAT_BANDS
       )
     }
   }
@@ -255,7 +403,8 @@ class AudioEqController(
         preampDb = 0f,
         bassBoostDb = 0f,
         trebleDb = 0f,
-        bandsDb = AudioEqDefaults.FLAT_BANDS
+        bandsDb = AudioEqDefaults.FLAT_BANDS,
+        peqBands = emptyList()
       )
     }
   }
@@ -270,15 +419,57 @@ class AudioEqController(
         name = cleanName,
         isSystem = false,
         preampDb = current.preampDb,
-        bassBoostDb = current.bassBoostDb,
-        trebleDb = current.trebleDb,
+        bassBoostDb = if (current.peqBands.isNotEmpty()) 0f else current.bassBoostDb,
+        trebleDb = if (current.peqBands.isNotEmpty()) 0f else current.trebleDb,
         limiterEnabled = current.limiterEnabled,
         bandsDbJson = AudioEqDefaults.encodeBandsJson(current.bandsDb),
+        peqBandsJson = PeqCodec.encode(current.peqBands),
         updatedAtEpochMs = System.currentTimeMillis(),
         syncState = SyncState.DIRTY.name
       )
       eqPresetDao.upsert(entity)
       applyPresetInternal(entity, enableEq = current.enabled)
+      entity
+    }
+  }
+
+  /**
+   * Imports a parsed AutoEq / Equalizer APO Parametric EQ profile, saves it as a custom Room
+   * `eq_presets` record, activates it immediately, and optionally binds it to the active headphone/device.
+   */
+  suspend fun importAutoEqPreset(
+    name: String,
+    profile: AutoEqProfile,
+    assignToCurrentDevice: Boolean = false
+  ): Result<EqPresetEntity> = withContext(Dispatchers.IO) {
+    runCatching {
+      val cleanName = name.trim()
+      require(cleanName.isNotBlank()) { "Tên hồ sơ AutoEq không được để trống" }
+      val peqJson = PeqCodec.encode(profile.bands)
+      val device = _state.value.activeDevice
+      val now = System.currentTimeMillis()
+      if (assignToCurrentDevice) {
+        eqPresetDao.clearDeviceAssignment(device.scopedKey, now)
+        if (device.key != device.scopedKey) {
+          eqPresetDao.clearDeviceAssignment(device.key, now)
+        }
+      }
+      val entity = EqPresetEntity(
+        id = UUID.randomUUID().toString(),
+        name = cleanName,
+        isSystem = false,
+        preampDb = profile.preampDb.coerceIn(PeqBand.MIN_PREAMP_DB, PeqBand.MAX_PREAMP_DB),
+        bassBoostDb = 0f,
+        trebleDb = 0f,
+        limiterEnabled = true,
+        bandsDbJson = AudioEqDefaults.encodeBandsJson(AudioEqDefaults.FLAT_BANDS),
+        peqBandsJson = peqJson,
+        assignedDeviceKey = if (assignToCurrentDevice) device.scopedKey else null,
+        updatedAtEpochMs = now,
+        syncState = SyncState.DIRTY.name
+      )
+      eqPresetDao.upsert(entity)
+      applyPresetInternal(entity, enableEq = true)
       entity
     }
   }
@@ -312,10 +503,11 @@ class AudioEqController(
           name = autoName,
           isSystem = false,
           preampDb = current.preampDb,
-          bassBoostDb = current.bassBoostDb,
-          trebleDb = current.trebleDb,
+          bassBoostDb = if (current.peqBands.isNotEmpty()) 0f else current.bassBoostDb,
+          trebleDb = if (current.peqBands.isNotEmpty()) 0f else current.trebleDb,
           limiterEnabled = current.limiterEnabled,
           bandsDbJson = AudioEqDefaults.encodeBandsJson(current.bandsDb),
+          peqBandsJson = PeqCodec.encode(current.peqBands),
           assignedDeviceKey = device.scopedKey,
           updatedAtEpochMs = System.currentTimeMillis(),
           syncState = SyncState.DIRTY.name
@@ -350,18 +542,26 @@ class AudioEqController(
 
     val targetProfile = when {
       savedForRoute != null -> savedForRoute
-      assignedPreset != null -> AudioRouteProfile(
-        routeKey = nextDevice.scopedKey,
-        outputModeDb = AudioOutputMode.AUTO_ADAPTIVE.dbValue,
-        eqEnabled = true,
-        activePresetId = assignedPreset.id,
-        activePresetName = assignedPreset.name,
-        preampDb = AudioEqDefaults.snapGainDb(assignedPreset.preampDb),
-        bassBoostDb = AudioEqDefaults.snapGainDb(assignedPreset.bassBoostDb, AudioEqDefaults.MIN_BASS_DB, AudioEqDefaults.MAX_BASS_DB),
-        trebleDb = AudioEqDefaults.snapGainDb(assignedPreset.trebleDb, AudioEqDefaults.MIN_TREBLE_DB, AudioEqDefaults.MAX_TREBLE_DB),
-        limiterEnabled = assignedPreset.limiterEnabled,
-        bandsDb = AudioEqDefaults.decodeBandsJson(assignedPreset.bandsDbJson)
-      )
+      assignedPreset != null -> {
+        val assignedPeq = PeqCodec.decode(assignedPreset.peqBandsJson)
+        AudioRouteProfile(
+          routeKey = nextDevice.scopedKey,
+          outputModeDb = AudioOutputMode.AUTO_ADAPTIVE.dbValue,
+          eqEnabled = true,
+          activePresetId = assignedPreset.id,
+          activePresetName = assignedPreset.name,
+          preampDb = if (assignedPeq.isNotEmpty()) {
+            assignedPreset.preampDb.coerceIn(PeqBand.MIN_PREAMP_DB, PeqBand.MAX_PREAMP_DB)
+          } else {
+            AudioEqDefaults.snapGainDb(assignedPreset.preampDb)
+          },
+          bassBoostDb = AudioEqDefaults.snapGainDb(assignedPreset.bassBoostDb, AudioEqDefaults.MIN_BASS_DB, AudioEqDefaults.MAX_BASS_DB),
+          trebleDb = AudioEqDefaults.snapGainDb(assignedPreset.trebleDb, AudioEqDefaults.MIN_TREBLE_DB, AudioEqDefaults.MAX_TREBLE_DB),
+          limiterEnabled = assignedPreset.limiterEnabled,
+          bandsDb = AudioEqDefaults.decodeBandsJson(assignedPreset.bandsDbJson),
+          peqBands = assignedPeq
+        )
+      }
       else -> AdaptiveAudioProfileResolver.defaultProfileForRoute(nextDevice)
     }
 
@@ -401,24 +601,30 @@ class AudioEqController(
 
   private fun applyPresetInternal(preset: EqPresetEntity, enableEq: Boolean) {
     val bands = AudioEqDefaults.decodeBandsJson(preset.bandsDbJson)
+    val peq = PeqCodec.decode(preset.peqBandsJson)
     updateCurrentRouteAndPersist { state ->
       state.copy(
         enabled = enableEq,
         activePresetId = preset.id,
         activePresetName = preset.name,
-        preampDb = AudioEqDefaults.snapGainDb(preset.preampDb),
-        bassBoostDb = AudioEqDefaults.snapGainDb(
+        preampDb = if (peq.isNotEmpty()) {
+          preset.preampDb.coerceIn(PeqBand.MIN_PREAMP_DB, PeqBand.MAX_PREAMP_DB)
+        } else {
+          AudioEqDefaults.snapGainDb(preset.preampDb)
+        },
+        bassBoostDb = if (peq.isNotEmpty()) 0f else AudioEqDefaults.snapGainDb(
           preset.bassBoostDb,
           AudioEqDefaults.MIN_BASS_DB,
           AudioEqDefaults.MAX_BASS_DB
         ),
-        trebleDb = AudioEqDefaults.snapGainDb(
+        trebleDb = if (peq.isNotEmpty()) 0f else AudioEqDefaults.snapGainDb(
           preset.trebleDb,
           AudioEqDefaults.MIN_TREBLE_DB,
           AudioEqDefaults.MAX_TREBLE_DB
         ),
         limiterEnabled = preset.limiterEnabled,
-        bandsDb = bands
+        bandsDb = bands,
+        peqBands = peq
       )
     }
   }
@@ -439,6 +645,7 @@ class AudioEqController(
       trebleDb = profile.trebleDb,
       limiterEnabled = profile.limiterEnabled,
       bandsDb = profile.bandsDb,
+      peqBands = profile.peqBands,
       autoEqEnabled = autoEqEnabled,
       activeDevice = device,
       outputMode = profile.outputMode,
@@ -465,6 +672,7 @@ class AudioEqController(
       trebleDb = updated.trebleDb,
       limiterEnabled = updated.limiterEnabled,
       bandsDb = updated.bandsDb,
+      peqBands = updated.peqBands,
       updatedAtEpochMs = now
     )
     pushDspConfigAndTelemetry(updated)
@@ -484,18 +692,32 @@ class AudioEqController(
       trebleDb = raw.trebleDb
     )
 
+    val audiophile = audiophileSettings
+    val replayGain = ReplayGainResolver.resolve(audiophile, currentReplayGainTags)
+
     val dspConfig = SoftwareDspConfig(
       eqEnabled = raw.enabled,
       preampDb = raw.preampDb,
       effectiveBandsDb = effectiveBands,
-      limiterEnabled = raw.limiterEnabled && pipeline.enableSoftwareDsp,
+      peqBands = raw.peqBands,
+      // ReplayGain "prevent clipping" forces the true-peak limiter on for any positive gain.
+      limiterEnabled = (raw.limiterEnabled && pipeline.enableSoftwareDsp) || replayGain.requiresLimiter,
       limiterCeilingDb = pipeline.limiterCeilingDb,
-      enableTpdfDither = pipeline.enableTpdfDither
+      enableTpdfDither = pipeline.enableTpdfDither,
+      replayGainDb = if (replayGain.isActive) replayGain.gainDb else 0f,
+      balance = audiophile.balance,
+      crossfeedEnabled = audiophile.crossfeedEnabled,
+      crossfeedLevel = audiophile.crossfeedLevel
     )
     softwareDspProcessor.updateConfig(dspConfig)
 
     val dspLabel = when {
-      dspConfig.hasActiveEqOrPreamp -> "64-bit EQ (${raw.activePresetName}) + Limiter ${String.format(Locale.US, "%.1f", pipeline.limiterCeilingDb)} dB"
+      dspConfig.hasActiveProcessing -> AudioSignalPathFormatter.formatDsp(
+        config = dspConfig,
+        channelCount = runtimeSourceChannels,
+        presetName = raw.activePresetName,
+        replayGain = replayGain
+      ) + if (dspConfig.limiterEnabled) " + Limiter ${String.format(Locale.US, "%.1f", pipeline.limiterCeilingDb)} dB" else ""
       dspConfig.limiterEnabled -> "True-Peak Limiter ${String.format(Locale.US, "%.1f", pipeline.limiterCeilingDb)} dBTP"
       dspConfig.enableTpdfDither -> "Pure Bypass + TPDF Dither"
       else -> "Zero-Copy Bypass (0 CPU)"
@@ -526,11 +748,32 @@ class AudioEqController(
       advisoryNote = pipeline.advisoryNote
     )
 
+    val structuredPath = AudioSignalPathFormatter.build(
+      SignalPathSnapshot(
+        mimeType = runtimeSourceMime,
+        sampleRateHz = runtimeSourceSampleRateHz,
+        bitrateKbps = runtimeSourceBitrateKbps,
+        channelCount = runtimeSourceChannels,
+        decoderName = runtimeDecoderRawName,
+        preferredDecoder = raw.decoderMode,
+        dspConfig = dspConfig,
+        presetName = raw.activePresetName,
+        replayGain = replayGain,
+        routeType = raw.activeDevice.routeType,
+        routeCategory = raw.activeDevice.category,
+        routeDisplayName = raw.activeDevice.displayName,
+        outputPcmLabel = actualOutputPcm
+      )
+    )
+
     _state.value = raw.copy(
       resolvedPipeline = pipeline,
       signalPath = signalPath,
       engineLabel = pipeline.strategySummary,
-      isDspAttached = !dspConfig.isZeroCopyBypass
+      isDspAttached = !dspConfig.isZeroCopyBypass,
+      audiophile = audiophile,
+      replayGain = replayGain,
+      audioSignalPath = structuredPath
     )
   }
 

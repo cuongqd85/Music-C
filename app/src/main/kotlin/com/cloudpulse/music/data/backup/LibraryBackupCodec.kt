@@ -43,6 +43,9 @@ data class BackupTrack(
   val playCount: Int = 0,
   val lastPositionMs: Long = 0L,
   val lastPlayedAtEpochMs: Long? = null,
+  val cueStartMs: Long? = null,
+  val cueEndMs: Long? = null,
+  val cueTrackNumber: Int = 0,
   val updatedAtEpochMs: Long = 0L
 )
 
@@ -85,6 +88,7 @@ data class BackupEqPreset(
   val virtualizerStrength: Int = 0,
   val limiterEnabled: Boolean = true,
   val bandsDbJson: String = "[0,0,0,0,0,0,0,0,0,0]",
+  val peqBandsJson: String? = null,
   val assignedDeviceKey: String? = null,
   val updatedAtEpochMs: Long = 0L
 )
@@ -164,6 +168,9 @@ object LibraryBackupCodec {
         playCount = t.playCount,
         lastPositionMs = t.lastPositionMs,
         lastPlayedAtEpochMs = t.lastPlayedAtEpochMs,
+        cueStartMs = t.cueStartMs,
+        cueEndMs = t.cueEndMs,
+        cueTrackNumber = t.cueTrackNumber,
         updatedAtEpochMs = t.updatedAtEpochMs
       )
     },
@@ -206,6 +213,7 @@ object LibraryBackupCodec {
         virtualizerStrength = eq.virtualizerStrength,
         limiterEnabled = eq.limiterEnabled,
         bandsDbJson = eq.bandsDbJson,
+        peqBandsJson = eq.peqBandsJson,
         assignedDeviceKey = eq.assignedDeviceKey,
         updatedAtEpochMs = eq.updatedAtEpochMs
       )
@@ -256,6 +264,9 @@ object LibraryBackupCodec {
     playCount = dto.playCount,
     lastPositionMs = dto.lastPositionMs,
     lastPlayedAtEpochMs = dto.lastPlayedAtEpochMs,
+    cueStartMs = dto.cueStartMs,
+    cueEndMs = dto.cueEndMs,
+    cueTrackNumber = dto.cueTrackNumber,
     updatedAtEpochMs = dto.updatedAtEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
     deletedAtEpochMs = null,
     syncState = SyncState.DIRTY.name
@@ -301,6 +312,7 @@ object LibraryBackupCodec {
     virtualizerStrength = dto.virtualizerStrength,
     limiterEnabled = dto.limiterEnabled,
     bandsDbJson = dto.bandsDbJson,
+    peqBandsJson = dto.peqBandsJson,
     assignedDeviceKey = dto.assignedDeviceKey,
     updatedAtEpochMs = dto.updatedAtEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
     deletedAtEpochMs = null,

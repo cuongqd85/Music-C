@@ -452,7 +452,9 @@ fun MusicCTvApp(
             album = active.album,
             durationMs = playbackState.durationMs.takeIf { it > 0L } ?: active.durationMs,
             forceRemoteRefresh = true,
-            originOverride = LyricsRepository.SOURCE_AI_FINGERPRINT
+            originOverride = LyricsRepository.SOURCE_AI_FINGERPRINT,
+            isCueTrack = active.isCueTrack,
+            cueTrackNumber = active.cueTrackNumber
           ).getOrNull()
           if (found is AutoLyricsResult.Found) {
             lyricsStatusMsg = null
@@ -491,7 +493,9 @@ fun MusicCTvApp(
         album = active.album,
         durationMs = playbackState.durationMs.takeIf { it > 0L } ?: active.durationMs,
         forceRemoteRefresh = forceRefresh,
-        localFilePath = entity?.localFilePath
+        localFilePath = entity?.localFilePath,
+        isCueTrack = active.isCueTrack,
+        cueTrackNumber = active.cueTrackNumber
       ).onSuccess { result ->
         when (result) {
           is AutoLyricsResult.Found -> lyricsStatusMsg = null
@@ -539,7 +543,9 @@ fun MusicCTvApp(
             artist = item.artist,
             album = item.album,
             durationMs = item.durationMs,
-            forceRemoteRefresh = false
+            forceRemoteRefresh = false,
+            isCueTrack = item.isCueTrack,
+            cueTrackNumber = item.cueTrackNumber
           ).getOrNull()
           if (lrclibRes is AutoLyricsResult.Found) {
             foundCount++
@@ -559,7 +565,9 @@ fun MusicCTvApp(
                 album = item.album,
                 durationMs = item.durationMs,
                 forceRemoteRefresh = true,
-                originOverride = LyricsRepository.SOURCE_AI_FINGERPRINT
+                originOverride = LyricsRepository.SOURCE_AI_FINGERPRINT,
+                isCueTrack = item.isCueTrack,
+                cueTrackNumber = item.cueTrackNumber
               ).getOrNull()
               if (aiFound is AutoLyricsResult.Found) {
                 foundCount++

@@ -61,8 +61,30 @@ class OfflineDownloadWorker(
       return@withContext Result.success()
     }
 
+    // Shared-disc CUE check: if a sibling track already finished downloading the full-disc file, reuse it!
+    if (track.isCueTrack) {
+      val siblingFile = trackDao.getActiveByProviderAndRemoteFileId(track.provider, track.remoteFileId)
+        .firstNotNullOfOrNull { s ->
+          s.localFilePath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
+        }
+      if (siblingFile != null) {
+        trackDao.markDownloadedByRemoteFile(
+          provider = track.provider,
+          remoteFileId = track.remoteFileId,
+          localFilePath = siblingFile.absolutePath,
+          fileSizeBytes = siblingFile.length()
+        )
+        return@withContext Result.success()
+      }
+    }
+
+    val storageKey = OfflineDownloadManager.computeOfflineStorageKey(track)
     val offlineDir = OfflineDownloadManager.offlineDirectory(applicationContext).apply { mkdirs() }
-    trackDao.updateDownloadState(track.id, DownloadState.DOWNLOADING.name)
+    if (track.isCueTrack) {
+      trackDao.updateDownloadStateByRemoteFile(track.provider, track.remoteFileId, DownloadState.DOWNLOADING.name)
+    } else {
+      trackDao.updateDownloadState(track.id, DownloadState.DOWNLOADING.name)
+    }
 
     var tempFile: File? = null
     try {
@@ -91,11 +113,11 @@ class OfflineDownloadWorker(
           fallbackTitle = track.title
         )
 
-        // Clean any older cached files for this trackId
-        offlineDir.listFiles { file -> file.name.startsWith("${track.id}.") }?.forEach { it.delete() }
+        // Clean any older cached files for this storageKey
+        offlineDir.listFiles { file -> file.name.startsWith("$storageKey.") }?.forEach { it.delete() }
 
-        val targetFile = File(offlineDir, "${track.id}.$extension")
-        val partFile = File(offlineDir, "${track.id}.$extension.part")
+        val targetFile = File(offlineDir, "$storageKey.$extension")
+        val partFile = File(offlineDir, "$storageKey.$extension.part")
         tempFile = partFile
 
         body.byteStream().use { input ->
@@ -135,23 +157,41 @@ class OfflineDownloadWorker(
         }
         tempFile = null
 
-        trackDao.markDownloaded(
-          trackId = track.id,
-          localFilePath = targetFile.absolutePath,
-          fileSizeBytes = targetFile.length()
-        )
+        if (track.isCueTrack) {
+          trackDao.markDownloadedByRemoteFile(
+            provider = track.provider,
+            remoteFileId = track.remoteFileId,
+            localFilePath = targetFile.absolutePath,
+            fileSizeBytes = targetFile.length()
+          )
+        } else {
+          trackDao.markDownloaded(
+            trackId = track.id,
+            localFilePath = targetFile.absolutePath,
+            fileSizeBytes = targetFile.length()
+          )
+        }
 
-        // Extract embedded album cover art & real ID3 title/artist from the downloaded file
+        // Extract embedded album cover art (& real ID3 title/artist for non-CUE single tracks)
         val extracted = ArtworkExtractor.extractFromLocalSource(
           context = applicationContext,
-          trackId = track.id,
+          trackId = storageKey,
           sourcePathOrUri = targetFile.absolutePath
         )
         if (extracted != null) {
           if (!extracted.artworkUri.isNullOrBlank()) {
-            trackDao.updateArtworkUrl(track.id, extracted.artworkUri)
+            if (track.isCueTrack) {
+              trackDao.getActiveByProviderAndRemoteFileId(track.provider, track.remoteFileId).forEach { sibling ->
+                if (sibling.artworkUrl.isNullOrBlank()) {
+                  trackDao.updateArtworkUrl(sibling.id, extracted.artworkUri)
+                }
+              }
+            } else {
+              trackDao.updateArtworkUrl(track.id, extracted.artworkUri)
+            }
           }
           if (
+            !track.isCueTrack &&
             LyricsMatcher.isGenericTrackTitle(track.title) &&
             !extracted.title.isNullOrBlank() &&
             !LyricsMatcher.isGenericTrackTitle(extracted.title)
@@ -167,14 +207,19 @@ class OfflineDownloadWorker(
       }
     } catch (e: Exception) {
       tempFile?.delete()
-      if (isStopped) {
-        trackDao.updateDownloadState(track.id, DownloadState.NOT_DOWNLOADED.name)
-        Result.failure()
-      } else if (runAttemptCount < MAX_RETRIES && e is IOException) {
-        trackDao.updateDownloadState(track.id, DownloadState.QUEUED.name)
+      val nextState = when {
+        isStopped -> DownloadState.NOT_DOWNLOADED.name
+        runAttemptCount < MAX_RETRIES && e is IOException -> DownloadState.QUEUED.name
+        else -> DownloadState.FAILED.name
+      }
+      if (track.isCueTrack) {
+        trackDao.updateDownloadStateByRemoteFile(track.provider, track.remoteFileId, nextState)
+      } else {
+        trackDao.updateDownloadState(track.id, nextState)
+      }
+      if (!isStopped && runAttemptCount < MAX_RETRIES && e is IOException) {
         Result.retry()
       } else {
-        trackDao.updateDownloadState(track.id, DownloadState.FAILED.name)
         Result.failure()
       }
     }
@@ -287,9 +332,10 @@ class OfflineDownloadWorker(
         "audio/wav", "audio/x-wav", "audio/wave" -> return "wav"
         "audio/aac", "audio/aacp" -> return "aac"
         "audio/mpeg", "audio/mp3" -> return "mp3"
+        "audio/x-ape", "audio/ape" -> return "ape"
       }
 
-      val supported = setOf("mp3", "flac", "m4a", "ogg", "wav", "opus", "aac")
+      val supported = setOf("mp3", "flac", "m4a", "ogg", "wav", "opus", "aac", "ape")
       val urlPath = url.substringBefore('?').substringBefore('#')
       val urlExt = urlPath.substringAfterLast('.', "").lowercase()
       if (urlExt in supported) return urlExt

@@ -32,6 +32,8 @@ data class EqState(
   val trebleDb: Float = 0f,
   val limiterEnabled: Boolean = true,
   val bandsDb: List<Float> = AudioEqDefaults.FLAT_BANDS,
+  /** Non-empty when a Parametric EQ / AutoEq preset is active (up to 10 custom PK/LS/HS bands). */
+  val peqBands: List<PeqBand> = emptyList(),
   val autoEqEnabled: Boolean = true,
   val activeDevice: AudioOutputDevice = AudioEqDefaults.DEFAULT_SPEAKER_DEVICE,
   val outputMode: AudioOutputMode = AudioOutputMode.AUTO_ADAPTIVE,
@@ -44,7 +46,13 @@ data class EqState(
   ),
   val signalPath: AudioSignalPathInfo = AudioSignalPathInfo(),
   val engineLabel: String = "Tự động tối ưu • 64-bit Software DSP",
-  val isDspAttached: Boolean = false
+  val isDspAttached: Boolean = false,
+  /** ReplayGain / Balance / Crossfeed settings (global, not per-route). */
+  val audiophile: AudiophileDspSettings = AudiophileDspSettings(),
+  /** ReplayGain decision applied to the currently decoded track. */
+  val replayGain: ReplayGainDecision = ReplayGainDecision.DISABLED,
+  /** Structured Source → Decoder → DSP → Output chain for the player badge/dialog. */
+  val audioSignalPath: AudioSignalPath = AudioSignalPath.IDLE
 )
 
 /**

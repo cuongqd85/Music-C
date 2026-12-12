@@ -11,7 +11,7 @@ data class AudioFormatBadge(
  * Pure-Kotlin utilities for formatting track file size, codec/type badge, bitrate, and sample rate.
  */
 object AudioFormatHelper {
-  private val LOSSLESS_CODECS = setOf("FLAC", "WAV", "ALAC", "AIFF", "PCM", "DSD")
+  private val LOSSLESS_CODECS = setOf("FLAC", "WAV", "ALAC", "AIFF", "APE", "PCM", "DSD")
 
   fun detectBadge(mimeType: String?, fileHint: String? = null): AudioFormatBadge? {
     val mime = mimeType?.trim()?.lowercase().orEmpty()
@@ -25,6 +25,7 @@ object AudioFormatHelper {
 
     val codec = when {
       mime.contains("flac") || ext == "flac" -> "FLAC"
+      mime.contains("ape") || mime.contains("monkeys") || ext == "ape" -> "APE"
       mime.contains("alac") || ext == "alac" -> "ALAC"
       mime.contains("wav") || mime.contains("pcm") || mime == "audio/raw" || ext == "wav" -> "WAV"
       mime.contains("aiff") || ext == "aiff" || ext == "aif" -> "AIFF"

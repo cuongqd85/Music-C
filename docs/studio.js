@@ -11,7 +11,8 @@ const SESSION_GDRIVE_TOKEN_KEY = 'music_c_web_gdrive_token_v1';
 const DEFAULT_GOOGLE_WEB_CLIENT_ID = '907521549005-8868j3fgltj8q81uqu8kgsdu0o2fhdfk.apps.googleusercontent.com';
 
 const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive';
-const AUDIO_EXT_RE = /\.(mp3|flac|wav|m4a|ogg|opus|aac|wma|aiff|alac)$/i;
+const AUDIO_EXT_RE = /\.(mp3|flac|wav|m4a|ogg|opus|aac|wma|aiff|alac|ape)$/i;
+const CUE_EXT_RE = /\.cue$/i;
 const LYRICS_SOURCE_SEP = '\u001F';
 const TV_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DEFAULT_FSHARE_APP_KEY = 'dMnqMMMeMpNctkG342970096';
@@ -554,6 +555,238 @@ async function decryptTvPairingPayloadJs(envelopeStr, rawCode) {
   return JSON.parse(new TextDecoder().decode(plainBuf));
 }
 
+// ===================== PURE CUE SHEET PARSER & MATCHER (v2.4.0) =====================
+function decodeCueBytesJs(input) {
+  if (typeof input === 'string') return input.replace(/^\uFEFF/, '');
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input || []);
+  if (bytes.length === 0) return '';
+  // UTF-8 BOM
+  if (bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) {
+    return new TextDecoder('utf-8').decode(bytes.subarray(3));
+  }
+  // UTF-16 LE BOM
+  if (bytes.length >= 2 && bytes[0] === 0xFF && bytes[1] === 0xFE) {
+    return new TextDecoder('utf-16le').decode(bytes.subarray(2));
+  }
+  // UTF-16 BE BOM
+  if (bytes.length >= 2 && bytes[0] === 0xFE && bytes[1] === 0xFF) {
+    return new TextDecoder('utf-16be').decode(bytes.subarray(2));
+  }
+  // Strict UTF-8, fallback Windows-1252
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch (_) {
+    try {
+      return new TextDecoder('windows-1252').decode(bytes);
+    } catch (_) {
+      return new TextDecoder('latin1').decode(bytes);
+    }
+  }
+}
+
+function cueTimeToMsJs(mm, ss, ff) {
+  const safeMin = Math.max(0, Number(mm) || 0);
+  const safeSec = Math.max(0, Number(ss) || 0);
+  const safeFrames = Math.max(0, Math.min(74, Number(ff) || 0));
+  const totalFrames = (safeMin * 60 + safeSec) * 75 + safeFrames;
+  return Math.round((totalFrames * 1000) / 75);
+}
+
+function unquoteCueValueJs(raw) {
+  const s = String(raw || '').trim();
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function extractCueBaseNameJs(rawPath) {
+  return String(rawPath || '').trim().split(/[\\/]/).pop() || '';
+}
+
+function extractCueStemJs(fileName) {
+  const base = extractCueBaseNameJs(fileName);
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(0, dot).trim() : base.trim();
+}
+
+function parseCueSheetJs(rawTextOrBytes, totalAudioDurationMs = null) {
+  const text = decodeCueBytesJs(rawTextOrBytes).replace(/^\uFEFF/, '');
+  if (!text.trim()) throw new Error('File .cue bị rỗng.');
+
+  let albumTitle = null;
+  let albumPerformer = null;
+  let genre = null;
+  let date = null;
+  const files = [];
+  let currentFile = '';
+  const rawTracks = [];
+  let currentTrack = null;
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    const remMatch = /^REM\s+([A-Za-z0-9_-]+)\s+(.+)$/i.exec(line);
+    if (remMatch) {
+      const key = remMatch[1].toUpperCase();
+      const val = unquoteCueValueJs(remMatch[2]);
+      if (key === 'GENRE' && !genre && val) genre = val;
+      if (key === 'DATE' && !date && val) date = val;
+      continue;
+    }
+
+    const fileQuoted = /^FILE\s+"([^"]+)"(?:\s+\S.*)?$/i.exec(line);
+    if (fileQuoted) {
+      currentFile = fileQuoted[1].trim();
+      if (currentFile && !files.includes(currentFile)) files.push(currentFile);
+      continue;
+    }
+    if (/^FILE\s+/i.test(line)) {
+      const fileUnquoted = /^FILE\s+(\S+)(?:\s+\S.*)?$/i.exec(line);
+      if (fileUnquoted) {
+        currentFile = unquoteCueValueJs(fileUnquoted[1]);
+        if (currentFile && !files.includes(currentFile)) files.push(currentFile);
+        continue;
+      }
+    }
+
+    const trackMatch = /^TRACK\s+(\d{1,3})\s+(\S+)$/i.exec(line);
+    if (trackMatch) {
+      currentTrack = {
+        trackNumber: Number(trackMatch[1]),
+        fileName: currentFile,
+        isAudio: trackMatch[2].toUpperCase() === 'AUDIO',
+        title: null,
+        performer: null,
+        index00Ms: null,
+        index01Ms: null
+      };
+      rawTracks.push(currentTrack);
+      continue;
+    }
+
+    const idxMatch = /^INDEX\s+(\d{1,2})\s+(\d{1,4}):(\d{1,2}):(\d{1,2})\b/i.exec(line);
+    if (idxMatch && currentTrack) {
+      const idxNum = Number(idxMatch[1]);
+      const ms = cueTimeToMsJs(idxMatch[2], idxMatch[3], idxMatch[4]);
+      if (idxNum === 0 && currentTrack.index00Ms === null) currentTrack.index00Ms = ms;
+      if (idxNum === 1) currentTrack.index01Ms = ms;
+      continue;
+    }
+
+    const dirMatch = /^(TITLE|PERFORMER)\s+(.+)$/i.exec(line);
+    if (dirMatch) {
+      const kind = dirMatch[1].toUpperCase();
+      const val = unquoteCueValueJs(dirMatch[2]);
+      if (!val) continue;
+      if (kind === 'TITLE') {
+        if (!currentTrack) { if (!albumTitle) albumTitle = val; }
+        else if (!currentTrack.title) currentTrack.title = val;
+      } else if (kind === 'PERFORMER') {
+        if (!currentTrack) { if (!albumPerformer) albumPerformer = val; }
+        else if (!currentTrack.performer) currentTrack.performer = val;
+      }
+    }
+  }
+
+  const audioTracks = rawTracks.filter((t) => t.isAudio && (t.index01Ms !== null || t.index00Ms !== null));
+  if (audioTracks.length === 0) throw new Error('File .cue không chứa TRACK AUDIO hợp lệ nào.');
+
+  const tracks = audioTracks.map((t, idx) => {
+    const startMs = t.index01Ms !== null ? t.index01Ms : (t.index00Ms || 0);
+    const next = audioTracks[idx + 1];
+    const nextSameFile = next && next.fileName.toLowerCase() === t.fileName.toLowerCase() ? next : null;
+    const nextStartMs = nextSameFile ? (nextSameFile.index01Ms !== null ? nextSameFile.index01Ms : nextSameFile.index00Ms) : null;
+    let endMs = null;
+    if (nextStartMs !== null && nextStartMs > startMs) {
+      endMs = nextStartMs;
+    } else if (!nextSameFile && Number.isFinite(totalAudioDurationMs) && totalAudioDurationMs > startMs) {
+      endMs = totalAudioDurationMs;
+    }
+    const durationMs = endMs !== null && endMs > startMs ? endMs - startMs : 0;
+    return {
+      trackNumber: t.trackNumber,
+      title: t.title || `Track ${String(t.trackNumber).padStart(2, '0')}`,
+      performer: t.performer || albumPerformer || '',
+      fileName: t.fileName,
+      startMs,
+      pregapStartMs: t.index00Ms,
+      endMs,
+      durationMs
+    };
+  });
+
+  return { albumTitle, albumPerformer, genre, date, files, tracks };
+}
+
+function matchCueAudioFileJs(cueFileName, refFileName, candidates, totalCueCount = 1) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return null;
+  const refBase = refFileName ? extractCueBaseNameJs(refFileName).toLowerCase() : '';
+  const refStem = refBase ? extractCueStemJs(refBase).toLowerCase() : '';
+
+  if (refBase) {
+    const exact = candidates.find((c) => extractCueBaseNameJs(c.name).toLowerCase() === refBase);
+    if (exact) return exact;
+  }
+  if (refStem) {
+    const stemMatch = candidates.find((c) => extractCueStemJs(c.name).toLowerCase() === refStem);
+    if (stemMatch) return stemMatch;
+  }
+  const cueNoExt = extractCueBaseNameJs(cueFileName).replace(/\.cue$/i, '').trim().toLowerCase();
+  const cueStem = extractCueStemJs(cueNoExt).toLowerCase();
+  const byCueName = candidates.find((c) => {
+    const cb = extractCueBaseNameJs(c.name).toLowerCase();
+    const cs = extractCueStemJs(cb).toLowerCase();
+    return cb === cueNoExt || cs === cueNoExt || cs === cueStem;
+  });
+  if (byCueName) return byCueName;
+
+  if (totalCueCount === 1 && candidates.length === 1) return candidates[0];
+  return null;
+}
+
+function expandDriveFolderWithCuesJs(audioFiles, parsedCues, defaultAlbumName, defaultArtist) {
+  if (!Array.isArray(audioFiles) || audioFiles.length === 0) return [];
+  if (!Array.isArray(parsedCues) || parsedCues.length === 0) {
+    return audioFiles.map((f) => ({ isCue: false, file: f }));
+  }
+
+  const matchedIds = new Set();
+  const result = [];
+  for (const entry of parsedCues) {
+    const sheet = entry.sheet;
+    if (!sheet || !Array.isArray(sheet.tracks)) continue;
+    const byFile = new Map();
+    for (const tr of sheet.tracks) {
+      const key = tr.fileName || '';
+      if (!byFile.has(key)) byFile.set(key, []);
+      byFile.get(key).push(tr);
+    }
+    for (const [refFile, cueTracks] of byFile.entries()) {
+      const matched = matchCueAudioFileJs(entry.cueFileName, refFile, audioFiles, parsedCues.length);
+      if (!matched || matchedIds.has(matched.id)) continue;
+      matchedIds.add(matched.id);
+      const albumTitle = sheet.albumTitle || defaultAlbumName;
+      for (const ct of cueTracks) {
+        result.push({
+          isCue: true,
+          file: matched,
+          cueTrack: ct,
+          albumTitle,
+          artist: ct.performer || sheet.albumPerformer || defaultArtist
+        });
+      }
+    }
+  }
+  for (const f of audioFiles) {
+    if (!matchedIds.has(f.id)) {
+      result.push({ isCue: false, file: f });
+    }
+  }
+  return result;
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     buildTrackFingerprint,
@@ -578,7 +811,12 @@ if (typeof module !== 'undefined' && module.exports) {
     formatTvCode,
     parseTvPairingInput,
     encryptTvPairingPayloadJs,
-    decryptTvPairingPayloadJs
+    decryptTvPairingPayloadJs,
+    decodeCueBytesJs,
+    cueTimeToMsJs,
+    parseCueSheetJs,
+    matchCueAudioFileJs,
+    expandDriveFolderWithCuesJs
   };
 }
 
@@ -625,6 +863,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   let readOnlyAuditMap = new Map(); // albumId -> { status: 'playable' | 'blocked' | 'error', count, error, folderId }
   let isMerging = false;
   let isBulkScanning = false;
+  let scanningAlbumIds = new Set();
+  let trackToAlbumId = new Map();
 
   // Lyrics Studio state
   let lyricsFilter = 'all';
@@ -645,6 +885,74 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   let activeObjectUrl = null;
   let activePlaybackRequestId = 0;
   let activePlaybackAbortController = null;
+  let activeLoadedSourceKey = '';
+  let activeCueMetaByTrackId = loadCueMetaCache();
+
+  function loadCueMetaCache() {
+    try {
+      const raw = localStorage.getItem('music_c_cue_meta_v1');
+      return raw ? JSON.parse(raw) : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveCueMetaCache() {
+    try {
+      localStorage.setItem('music_c_cue_meta_v1', JSON.stringify(activeCueMetaByTrackId));
+    } catch (_) {}
+  }
+
+  function attachCachedCueMeta(track) {
+    if (!track) return track;
+    if (track.cue_start_ms != null || (track.cue_track_number && track.cue_track_number > 0)) return track;
+    const cached = activeCueMetaByTrackId[track.id];
+    if (!cached) return track;
+    return {
+      ...track,
+      cue_start_ms: cached.cue_start_ms,
+      cue_end_ms: cached.cue_end_ms,
+      cue_track_number: cached.cue_track_number || 0
+    };
+  }
+
+  function getActiveCueBounds(track) {
+    if (!track) return { isCue: false, startSec: 0, endSec: null };
+    const startMs = track.cue_start_ms != null ? Number(track.cue_start_ms) : null;
+    const trackNum = Number(track.cue_track_number || 0);
+    if (startMs === null && trackNum <= 0) {
+      return { isCue: false, startSec: 0, endSec: null };
+    }
+    const startSec = Math.max(0, (startMs || 0) / 1000);
+    const endMs = track.cue_end_ms != null ? Number(track.cue_end_ms) : null;
+    const endSec = endMs !== null && endMs > (startMs || 0) ? endMs / 1000 : null;
+    return { isCue: true, startSec, endSec };
+  }
+
+  function getTrackRelativeCurrentSec() {
+    const track = queueIndex >= 0 ? queue[queueIndex] : null;
+    const b = getActiveCueBounds(track);
+    const raw = audioEl.currentTime || 0;
+    return b.isCue ? Math.max(0, raw - b.startSec) : raw;
+  }
+
+  function getTrackRelativeDurationSec() {
+    const track = queueIndex >= 0 ? queue[queueIndex] : null;
+    const b = getActiveCueBounds(track);
+    const audioDur = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : 0;
+    if (!b.isCue) return audioDur;
+    if (b.endSec !== null) return Math.max(0, b.endSec - b.startSec);
+    if (audioDur > b.startSec) return audioDur - b.startSec;
+    return track && track.duration_ms > 0 ? track.duration_ms / 1000 : 0;
+  }
+
+  function seekTrackRelativeSec(relSec) {
+    const track = queueIndex >= 0 ? queue[queueIndex] : null;
+    const b = getActiveCueBounds(track);
+    const dur = getTrackRelativeDurationSec();
+    const clamped = dur > 0 ? Math.max(0, Math.min(relSec, dur)) : Math.max(0, relSec);
+    audioEl.currentTime = b.isCue ? (b.startSec + clamped) : clamped;
+  }
   let isSeeking = false;
   let lastVolume = 0.9;
 
@@ -1465,6 +1773,76 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return { audioFiles, subfolders, sidecars };
   }
 
+  function resolveAlbumDriveTarget(alb) {
+    if (!alb) return null;
+    const folderId = extractSharedDriveFolderIdPure(alb);
+    if (folderId) {
+      const url = String(alb.streamUrl || (alb.source && alb.source.stream_url) || '').trim();
+      const srcType = String((alb.source && alb.source.source_type) || '').toLowerCase();
+      if (url && /\/file\/d\//i.test(url) && !/\/folders\//i.test(url)) {
+        const fid = extractDriveFileId(url);
+        return fid ? { type: 'file', id: fid } : null;
+      }
+      if (srcType === 'direct_url' && url && /drive\.google\.com/i.test(url) && !/\/folders\//i.test(url)) {
+        const fid = extractDriveFileId(url);
+        return fid ? { type: 'file', id: fid } : null;
+      }
+      return { type: 'folder', id: folderId };
+    }
+    const url = String(alb.streamUrl || (alb.source && alb.source.stream_url) || '').trim();
+    if (url && /drive\.google\.com/i.test(url)) {
+      const fid = extractDriveFileId(url);
+      if (fid) return { type: 'file', id: fid };
+    }
+    return null;
+  }
+
+  async function listDriveFolderAudioRecursive(rootFolderId, maxDepth = 3, maxFolders = 25) {
+    const result = await listDriveFolderAudioAndCuesRecursive(rootFolderId, maxDepth, maxFolders);
+    return result.audioFiles;
+  }
+
+  async function listDriveFolderAudioAndCuesRecursive(rootFolderId, maxDepth = 3, maxFolders = 25) {
+    const audioFiles = [];
+    const cueFiles = [];
+    const visited = new Set();
+    const queueFolders = [{ id: rootFolderId, depth: 0 }];
+    let scannedCount = 0;
+
+    while (queueFolders.length > 0 && scannedCount < maxFolders) {
+      const current = queueFolders.shift();
+      if (!current || !current.id || visited.has(current.id)) continue;
+      visited.add(current.id);
+      scannedCount++;
+
+      const allItems = await listDriveFolderFiles(current.id, false);
+      const { audioFiles: directAudio, subfolders, sidecars } = partitionDriveFolderItems(allItems);
+      for (const f of directAudio) audioFiles.push(f);
+      for (const s of sidecars) {
+        if (CUE_EXT_RE.test(s.name || '')) cueFiles.push(s);
+      }
+      if (current.depth < maxDepth && subfolders.length > 0) {
+        for (const sub of subfolders) {
+          if (sub && sub.id && !visited.has(sub.id)) {
+            queueFolders.push({ id: sub.id, depth: current.depth + 1 });
+          }
+        }
+      }
+    }
+    return { audioFiles, cueFiles };
+  }
+
+  async function downloadDriveCueBytes(fileId) {
+    try {
+      const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
+      const res = await gdriveFetchWithRetry(url);
+      const buf = await res.arrayBuffer();
+      return new Uint8Array(buf);
+    } catch (_) {
+      return null;
+    }
+  }
+
   // ===================== DATA SYNC & AGGREGATION =====================
   async function refreshAll() {
     if (!session) return;
@@ -1476,7 +1854,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         fetchLatestUserSettingsRow().catch(() => null)
       ]);
       savedSources = Array.isArray(sourcesData) ? sourcesData : [];
-      allTracks = Array.isArray(tracksData) ? tracksData : [];
+      allTracks = (Array.isArray(tracksData) ? tracksData : []).map(attachCachedCueMeta);
       currentSettingsRow = settingsRow;
 
       lyricsByFingerprint = new Map();
@@ -1500,21 +1878,50 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
 
   function rebuildAlbums() {
+    const activeNonLocalSources = savedSources.filter((src) => src.source_type !== 'local_folder');
+    const sourceById = new Map();
+    const sourceIdsByName = new Map();
+    for (const src of activeNonLocalSources) {
+      sourceById.set(src.id, src);
+      const normName = String(src.display_name || '').trim().toLowerCase();
+      if (normName) {
+        if (!sourceIdsByName.has(normName)) sourceIdsByName.set(normName, []);
+        sourceIdsByName.get(normName).push(src.id);
+      }
+    }
+
     const tracksBySource = new Map();
+    trackToAlbumId = new Map();
     for (const t of allTracks) {
-      const key = t.saved_source_id || ('__album__:' + (t.album || 'Unknown Album'));
+      let key = null;
+      if (t.saved_source_id && sourceById.has(t.saved_source_id)) {
+        key = t.saved_source_id;
+      } else {
+        // Fallback: attach tracks whose album name uniquely matches an active saved source
+        const normAlbum = String(t.album || '').trim().toLowerCase();
+        const nameMatches = normAlbum ? sourceIdsByName.get(normAlbum) : null;
+        if (nameMatches && nameMatches.length === 1) {
+          key = nameMatches[0];
+        } else {
+          key = t.saved_source_id || ('__album__:' + (t.album || 'Unknown Album'));
+        }
+      }
+      trackToAlbumId.set(t.id, key);
       if (!tracksBySource.has(key)) tracksBySource.set(key, []);
       tracksBySource.get(key).push(t);
     }
 
+    const sortAlbumTracks = (arr) => arr.slice().sort((a, b) =>
+      String(a.title || '').localeCompare(String(b.title || ''), 'vi', { numeric: true, sensitivity: 'base' })
+    );
+
     const list = [];
     const used = new Set();
 
-    for (const src of savedSources) {
-      if (src.source_type === 'local_folder') continue;
-      const srcTracks = tracksBySource.get(src.id) || [];
+    for (const src of activeNonLocalSources) {
+      const srcTracks = sortAlbumTracks(tracksBySource.get(src.id) || []);
       used.add(src.id);
-      list.push({
+      const albObj = {
         id: src.id,
         name: src.display_name || 'Album chưa đặt tên',
         source: src,
@@ -1526,12 +1933,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         trackCount: srcTracks.length,
         updatedAt: src.updated_at || '',
         artworkUrl: (srcTracks.find((t) => t.artwork_url) || {}).artwork_url || null
-      });
+      };
+      albObj.driveTarget = resolveAlbumDriveTarget(albObj);
+      list.push(albObj);
     }
 
     for (const [key, tList] of tracksBySource.entries()) {
       if (used.has(key)) continue;
-      const first = tList[0];
+      const sortedList = sortAlbumTracks(tList);
+      const first = sortedList[0];
       list.push({
         id: key,
         name: (first && first.album) || 'Album khác',
@@ -1540,10 +1950,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         remotePath: first ? first.provider : '',
         streamUrl: null,
         isPersonalDrive: false,
-        tracks: tList,
-        trackCount: tList.length,
+        driveTarget: null,
+        tracks: sortedList,
+        trackCount: sortedList.length,
         updatedAt: (first && first.updated_at) || '',
-        artworkUrl: (tList.find((t) => t.artwork_url) || {}).artwork_url || null
+        artworkUrl: (sortedList.find((t) => t.artwork_url) || {}).artwork_url || null
       });
     }
 
@@ -1699,9 +2110,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  function renderTrackRowsInto(container, displayTracks, fullListForQueue) {
+  function renderTrackRowsInto(container, displayTracks, fullListForQueue, emptyHtml = null) {
     if (!displayTracks || displayTracks.length === 0) {
-      container.innerHTML = `<div class="card"><div class="sub">Chưa có bài hát nào phù hợp.</div></div>`;
+      container.innerHTML = emptyHtml || `<div class="card"><div class="sub">Chưa có bài hát nào phù hợp.</div></div>`;
+      container._tracksRef = [];
       return;
     }
     const currentId = queueIndex >= 0 && queue[queueIndex] ? queue[queueIndex].id : null;
@@ -1710,23 +2122,27 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const fmt = detectFormatBadge(t.mime_type, t.title || t.remote_file_id);
       const dur = formatDurationMs(t.duration_ms);
       const ly = getTrackLyricsStatus(t);
+      const isCue = t.cue_start_ms != null || Number(t.cue_track_number || 0) > 0;
+      const cueBadge = isCue ? `<span class="pill" style="font-size:10px;padding:1px 6px;background:rgba(124,92,255,.18);color:#b9a5ff;">CUE</span>` : '';
       const lyBadge = ly.status !== 'none' ? `<span class="pill ${ly.pillClass}" style="font-size:10px;padding:1px 6px;">${ly.label}</span>` : '';
       return `
         <div class="track-row ${isPlaying ? 'playing' : ''}" data-track-id="${escapeHtml(t.id)}" data-row-idx="${idx}">
-          <div class="track-num">${isPlaying ? '▶' : (idx + 1)}</div>
+          <div class="track-num">${isPlaying ? '▶' : (isCue && t.cue_track_number ? t.cue_track_number : (idx + 1))}</div>
           <div class="track-body">
             <div class="track-title" title="${escapeHtml(t.title)}">${escapeHtml(t.title)}</div>
             <div class="track-sub">
               <span>${escapeHtml(t.artist || 'Nghệ sĩ chưa rõ')}</span>
               <span>·</span>
               <span class="pill muted" style="font-size:10px;padding:1px 6px;">${fmt}</span>
+              ${cueBadge}
               ${dur ? `<span>· ${dur}</span>` : ''}
               ${lyBadge}
             </div>
           </div>
           <div class="track-actions">
-            <button class="icon-btn" data-open-lyrics="${escapeHtml(t.id)}" title="Mở trong Lyrics Studio">
+            <button class="secondary sm" data-open-lyrics="${escapeHtml(t.id)}" title="Mở trong Lyrics Studio" style="display:inline-flex;align-items:center;gap:4px;padding:4px 8px;font-size:11.5px;">
               <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M19 10v1a7 7 0 0 1-14 0v-1"/></svg>
+              <span>Lyrics</span>
             </button>
           </div>
         </div>
@@ -1736,10 +2152,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
 
   async function openAlbumDetail(albumId) {
-    openAlbumId = albumId;
     const alb = albums.find((a) => a.id === albumId);
     if (!alb) return closeAlbumDetail();
+    openAlbumId = albumId;
 
+    if (activeView !== 'library') {
+      switchView('library');
+    }
     $('libraryBrowserWrap').classList.add('hidden');
     $('albumDetailWrap').classList.remove('hidden');
     $('btnTopbarBack').classList.remove('hidden');
@@ -1747,8 +2166,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     $('detailTrackSearch').value = '';
     renderAlbumDetail(albumId);
 
-    if (alb.trackCount === 0 && alb.isPersonalDrive && alb.remoteId && hasValidDriveToken()) {
-      await liveScanAlbumFromDrive(alb);
+    if (alb.trackCount === 0 && alb.driveTarget && hasValidDriveToken()) {
+      await liveScanAlbumFromDrive(alb, { interactive: false });
     }
   }
 
@@ -1762,6 +2181,46 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
+  function buildEmptyAlbumTracksHtml(alb) {
+    const isScanning = scanningAlbumIds.has(alb.id);
+    if (isScanning) {
+      return `
+        <div class="card" style="text-align:center;padding:24px 16px;">
+          <div style="font-weight:600;margin-bottom:6px;">Đang quét danh sách bài hát từ Google Drive…</div>
+          <div class="sub">Hệ thống đang đọc các file nhạc (kể cả thư mục con) và lưu chỉ mục lên Cloud.</div>
+        </div>
+      `;
+    }
+    if (alb.driveTarget) {
+      const hasDrive = hasValidDriveToken();
+      const btnText = hasDrive ? 'Quét danh sách bài từ Google Drive' : 'Kết nối Google Drive & Tải danh sách bài';
+      return `
+        <div class="card" style="padding:20px 18px;">
+          <div style="font-weight:600;margin-bottom:6px;">Album này chưa có danh sách bài hát trên Web</div>
+          <div class="sub" style="margin-bottom:12px;line-height:1.5;">
+            ${hasDrive
+              ? 'Bấm nút bên dưới để đọc trực tiếp toàn bộ bài hát trong thư mục Google Drive này (hỗ trợ cả Drive cá nhân lẫn Link chia sẻ).'
+              : 'Trên Điện thoại chế độ đồng bộ mặc định chỉ đồng bộ danh sách nguồn (siêu nhẹ). Hãy kết nối Google Drive trên Web để tải danh sách bài hát trực tiếp vào Album này và làm Lyrics ngay.'}
+          </div>
+          <button type="button" data-detail-scan-drive="${escapeHtml(alb.id)}">${btnText}</button>
+        </div>
+      `;
+    }
+    const openOriginalLink = /^https?:\/\//i.test(alb.streamUrl || '')
+      ? `<a class="btn-link secondary sm" href="${escapeHtml(alb.streamUrl)}" target="_blank" rel="noopener noreferrer" style="margin-top:10px;display:inline-flex;">Mở link gốc</a>`
+      : '';
+    return `
+      <div class="card" style="padding:20px 18px;">
+        <div style="font-weight:600;margin-bottom:6px;">Chưa có danh sách bài hát đồng bộ cho nguồn này</div>
+        <div class="sub" style="line-height:1.5;">
+          Với nguồn ngoài Google Drive (OneDrive, Dropbox, Fshare, MEGA, Direct URL…), trình duyệt không thể tự quét thư mục do giới hạn CORS.
+          Hãy mở <b>Music-C trên Điện thoại → Cài đặt → Đồng bộ đám mây → bật "Đồng bộ danh sách bài hát"</b> rồi bấm <b>Đồng bộ ngay</b>, sau đó tải lại trang Web để xem đủ bài và biên tập Lyrics.
+        </div>
+        ${openOriginalLink}
+      </div>
+    `;
+  }
+
   function renderAlbumDetail(albumId) {
     const alb = albums.find((a) => a.id === albumId);
     if (!alb) return;
@@ -1773,9 +2232,35 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     $('detailSourcePill').textContent = alb.isPersonalDrive ? 'Drive cá nhân' : 'Link chia sẻ';
     $('detailSourcePill').className = 'pill' + (alb.isPersonalDrive ? '' : ' warn');
     $('detailTrackCountPill').textContent = `${alb.trackCount} bài`;
+
+    const lyricsPill = $('detailLyricsStatsPill');
+    if (lyricsPill) {
+      if (alb.trackCount > 0) {
+        const withLyrics = alb.tracks.filter((t) => getTrackLyricsStatus(t).status !== 'none').length;
+        lyricsPill.textContent = `${withLyrics}/${alb.trackCount} có lời`;
+        lyricsPill.classList.remove('hidden');
+      } else {
+        lyricsPill.classList.add('hidden');
+      }
+    }
+
     $('detailAlbumTitle').textContent = alb.name;
-    $('detailAlbumPath').textContent = alb.remotePath || '';
-    $('btnScanDetailDrive').classList.toggle('hidden', !(alb.isPersonalDrive && alb.remoteId));
+    $('detailAlbumPath').textContent = alb.remotePath || alb.streamUrl || '';
+
+    const canScanDrive = Boolean(alb.driveTarget);
+    const isScanning = scanningAlbumIds.has(alb.id);
+    const scanBtn = $('btnScanDetailDrive');
+    scanBtn.classList.toggle('hidden', !canScanDrive);
+    scanBtn.disabled = isScanning;
+    const scanLbl = $('btnScanDetailDriveLabel');
+    if (scanLbl) {
+      scanLbl.textContent = isScanning
+        ? 'Đang quét…'
+        : (alb.trackCount > 0 ? 'Quét lại Drive' : 'Quét bài từ Drive');
+    }
+
+    const lyBtn = $('btnOpenAlbumLyrics');
+    if (lyBtn) lyBtn.classList.toggle('hidden', alb.trackCount === 0);
     $('btnRenameDetailAlbum').classList.toggle('hidden', !alb.source);
     $('btnDeleteDetailAlbum').classList.toggle('hidden', !alb.source);
 
@@ -1786,28 +2271,103 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           String(t.artist || '').toLowerCase().includes(q)
         )
       : alb.tracks;
-    renderTrackRowsInto($('detailTracksList'), filtered, filtered);
+    const emptyHtml = q
+      ? `<div class="card"><div class="sub">Không có bài hát nào khớp từ khóa "${escapeHtml(q)}".</div></div>`
+      : buildEmptyAlbumTracksHtml(alb);
+    renderTrackRowsInto($('detailTracksList'), filtered, filtered, emptyHtml);
   }
 
-  async function liveScanAlbumFromDrive(alb) {
-    const btn = $('btnScanDetailDrive');
-    btn.disabled = true;
+  async function liveScanAlbumFromDrive(alb, options = {}) {
+    if (!alb) return false;
+    const target = alb.driveTarget || resolveAlbumDriveTarget(alb);
+    if (!target || !target.id) {
+      showToast('Album này không có mã thư mục/file Google Drive để quét.', true);
+      return false;
+    }
+    if (scanningAlbumIds.has(alb.id)) return false;
+
+    const interactive = Boolean(options.interactive);
+    scanningAlbumIds.add(alb.id);
+    if (openAlbumId === alb.id) renderAlbumDetail(alb.id);
+    if (activeView === 'lyrics') renderLyricsTrackList();
+
     try {
-      await ensureValidDriveToken({ interactive: false });
-      const files = await listDriveFolderFiles(alb.remoteId, true);
+      await ensureValidDriveToken({ interactive });
+
+      let files = [];
+      let cueFiles = [];
+      if (target.type === 'file') {
+        const meta = await gdriveFetchJson(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(target.id)}?fields=id,name,mimeType,size,thumbnailLink&supportsAllDrives=true`
+        );
+        if (meta && meta.id) files = [meta];
+      } else {
+        const scanned = await listDriveFolderAudioAndCuesRecursive(target.id, 3, 25);
+        files = scanned.audioFiles;
+        cueFiles = scanned.cueFiles;
+      }
+
+      const parsedCues = [];
+      for (const cf of cueFiles) {
+        const bytes = await downloadDriveCueBytes(cf.id);
+        if (!bytes) continue;
+        try {
+          parsedCues.push({ cueFileName: cf.name, sheet: parseCueSheetJs(bytes) });
+        } catch (_) {}
+      }
+
       const nowIso = new Date().toISOString();
 
-      // Reuse existing track IDs & user metadata (favorites, play_count, artist, duration) by remote_file_id
+      // Reuse existing track IDs & user metadata (favorites, play_count, artist, duration)
       const existingByRemoteId = new Map();
+      const existingByCueKey = new Map();
       for (const t of allTracks) {
         if (t.remote_file_id) {
-          if (!existingByRemoteId.has(t.remote_file_id) || t.saved_source_id === alb.id) {
+          if (t.cue_track_number > 0) {
+            existingByCueKey.set(`${t.remote_file_id}#${t.cue_track_number}`, t);
+          } else if (!existingByRemoteId.has(t.remote_file_id) || t.saved_source_id === alb.id) {
             existingByRemoteId.set(t.remote_file_id, t);
           }
         }
       }
 
-      const mapped = files.map((f) => {
+      const defaultArtist = alb.isPersonalDrive ? 'Google Drive' : 'Google Drive (Chia sẻ)';
+      const expandedEntries = expandDriveFolderWithCuesJs(files, parsedCues, alb.name, defaultArtist);
+
+      const mapped = expandedEntries.map((entry) => {
+        const f = entry.file;
+        if (entry.isCue) {
+          const ct = entry.cueTrack;
+          const prev = existingByCueKey.get(`${f.id}#${ct.trackNumber}`);
+          const trackId = (prev && prev.id) || makeUuid();
+          activeCueMetaByTrackId[trackId] = {
+            cue_start_ms: ct.startMs,
+            cue_end_ms: ct.endMs,
+            cue_track_number: ct.trackNumber
+          };
+          return {
+            id: trackId,
+            user_id: session.user.id,
+            saved_source_id: alb.id,
+            provider: 'google_drive',
+            remote_file_id: f.id,
+            title: ct.title,
+            artist: entry.artist || defaultArtist,
+            album: entry.albumTitle || alb.name,
+            duration_ms: Number(ct.durationMs || (prev && prev.duration_ms) || 0),
+            file_size_bytes: Number(f.size || (prev && prev.file_size_bytes) || 0),
+            mime_type: f.mimeType || (prev && prev.mime_type) || null,
+            artwork_url: (prev && prev.artwork_url) || f.thumbnailLink || null,
+            is_favorite: Boolean(prev && prev.is_favorite),
+            play_count: Number((prev && prev.play_count) || 0),
+            last_position_ms: Number((prev && prev.last_position_ms) || 0),
+            cue_start_ms: ct.startMs,
+            cue_end_ms: ct.endMs,
+            cue_track_number: ct.trackNumber,
+            updated_at: nowIso,
+            deleted_at: null
+          };
+        }
         const prev = existingByRemoteId.get(f.id);
         return {
           id: (prev && prev.id) || makeUuid(),
@@ -1816,7 +2376,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           provider: 'google_drive',
           remote_file_id: f.id,
           title: (prev && prev.title) || stripAudioExt(f.name) || f.name,
-          artist: (prev && prev.artist) || 'Google Drive',
+          artist: (prev && prev.artist) || defaultArtist,
           album: alb.name,
           duration_ms: Number((prev && prev.duration_ms) || 0),
           file_size_bytes: Number(f.size || (prev && prev.file_size_bytes) || 0),
@@ -1830,14 +2390,34 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         };
       });
 
+      if (parsedCues.length > 0) saveCueMetaCache();
+
       if (mapped.length > 0) {
-        for (let i = 0; i < mapped.length; i += 80) {
+        // Strip local-only CUE properties before upserting to Supabase tracks table (schema-safe)
+        const supaRows = mapped.map(({ cue_start_ms, cue_end_ms, cue_track_number, ...rest }) => rest);
+        for (let i = 0; i < supaRows.length; i += 80) {
           await supaFetch('/rest/v1/tracks', {
             method: 'POST',
             headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
-            body: JSON.stringify(mapped.slice(i, i + 80))
+            body: JSON.stringify(supaRows.slice(i, i + 80))
           });
         }
+      }
+
+      if (alb.source) {
+        try {
+          await supaFetch('/rest/v1/saved_sources?id=eq.' + encodeURIComponent(alb.id), {
+            method: 'PATCH',
+            headers: authHeaders(),
+            body: JSON.stringify({
+              last_scanned_at: nowIso,
+              remote_id: alb.remoteId || target.id,
+              updated_at: nowIso
+            })
+          });
+          alb.source.last_scanned_at = nowIso;
+          if (!alb.source.remote_id) alb.source.remote_id = target.id;
+        } catch (_) {}
       }
 
       // Sync allTracks in RAM cleanly (keep other albums' tracks, replace/merge scanned tracks)
@@ -1845,12 +2425,21 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       allTracks = allTracks.filter((t) => t.saved_source_id !== alb.id && !scannedIds.has(t.id));
       allTracks.push(...mapped);
       rebuildAlbums();
+      scanningAlbumIds.delete(alb.id);
       renderAllViews();
-      showToast(`Đã quét ${mapped.length} bài từ Google Drive!`);
+
+      if (mapped.length > 0) {
+        showToast(`Đã tải ${mapped.length} bài hát của Album "${alb.name}" từ Google Drive!`);
+      } else {
+        showToast(`Thư mục "${alb.name}" không chứa file âm thanh nào (hoặc không có quyền truy cập).`, true);
+      }
+      return mapped.length > 0;
     } catch (e) {
+      scanningAlbumIds.delete(alb.id);
+      if (openAlbumId === alb.id) renderAlbumDetail(alb.id);
+      if (activeView === 'lyrics') renderLyricsTrackList();
       showToast('Quét Drive thất bại: ' + e.message, true);
-    } finally {
-      btn.disabled = false;
+      return false;
     }
   }
 
@@ -2046,9 +2635,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
 
   function renderSingleSourceCard(src, dupUrls, showOriginTag) {
+    const linkedAlbum = albums.find((a) => a.id === src.id);
+    const trackCount = linkedAlbum ? linkedAlbum.trackCount : 0;
     const scannedBadge = src.last_scanned_at
       ? '<span class="pill">Đã quét</span>'
       : '<span class="pill warn">Chờ quét</span>';
+    const trackBadge = trackCount > 0
+      ? `<span class="pill muted">${trackCount} bài</span>`
+      : '';
     const host = detectSourceHost(src);
     const normUrl = String(src.stream_url || '').trim().toLowerCase();
     const dupBadge = (normUrl && dupUrls.has(normUrl))
@@ -2063,18 +2657,22 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const openLinkBtn = /^https?:\/\//i.test(src.stream_url || '')
       ? `<a class="btn-link secondary sm" href="${escapeHtml(src.stream_url)}" target="_blank" rel="noopener noreferrer">Mở link</a>`
       : '';
+    const viewTracksBtn = linkedAlbum
+      ? `<button class="secondary sm" data-src-action="view-tracks" data-src-id="${safeId}">${trackCount > 0 ? 'Xem ' + trackCount + ' bài' : 'Xem bài'}</button>`
+      : '';
 
     return `
       <div class="source-item">
         <div class="source-item-head">
           <input type="checkbox" data-src-check="${safeId}" ${checkedAttr} style="margin-top: 2px;" />
-          <div style="flex: 1; min-width: 0;">
-            <div class="source-item-title">${scannedBadge}${dupBadge}<span>${escapeHtml(src.display_name)}</span></div>
+          <div style="flex: 1; min-width: 0; cursor: pointer;" data-src-action="view-tracks" data-src-id="${safeId}">
+            <div class="source-item-title">${scannedBadge}${trackBadge}${dupBadge}<span>${escapeHtml(src.display_name)}</span></div>
             <div class="source-item-sub">${escapeHtml(host)} · ${escapeHtml(src.stream_url || src.remote_path || '')}</div>
             ${originLine}
           </div>
         </div>
         <div class="source-item-actions">
+          ${viewTracksBtn}
           ${openLinkBtn}
           <button class="secondary sm" data-src-action="edit" data-src-id="${safeId}">Sửa</button>
           <button class="danger sm" data-src-action="delete" data-src-id="${safeId}">Xóa</button>
@@ -2171,11 +2769,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const displayName = (lines.length === 1 && customName)
         ? customName
         : `Nguồn ${info.host} (${new Date().toLocaleDateString('vi-VN')}${lines.length > 1 ? ' #' + (idx + 1) : ''})`;
+      const inferredRemoteId = extractSharedDriveFolderIdPure({ streamUrl: url }) || null;
       return {
         id: makeUuid(),
         user_id: session.user.id,
         source_type: info.sourceType,
         display_name: displayName,
+        remote_id: inferredRemoteId,
         remote_path: `${info.host} (Từ Studio)`,
         stream_url: url,
         auto_sync: true,
@@ -3410,11 +4010,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   // ===================== VIEW 4: LYRICS STUDIO =====================
   function getLyricsAlbumKey(track) {
-    return track.saved_source_id || ('__album__:' + (track.album || 'Album khác'));
+    return trackToAlbumId.get(track.id) || track.saved_source_id || ('__album__:' + (track.album || 'Album khác'));
   }
 
   function getLyricsAlbumLabel(track) {
-    const alb = albums.find((a) => a.id === track.saved_source_id);
+    const albId = getLyricsAlbumKey(track);
+    const alb = albums.find((a) => a.id === albId);
     return (alb && alb.name) || track.album || 'Album khác';
   }
 
@@ -3422,21 +4023,40 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const sel = $('lyricsAlbumFilter');
     if (!sel) return;
     const statsByAlbum = new Map();
+    for (const alb of albums) {
+      let hasLyrics = 0;
+      let locked = 0;
+      for (const t of alb.tracks) {
+        const ly = getTrackLyricsStatus(t);
+        if (ly.status !== 'none') hasLyrics++;
+        if (ly.status === 'locked') locked++;
+      }
+      statsByAlbum.set(alb.id, {
+        key: alb.id,
+        name: alb.name,
+        total: alb.trackCount,
+        hasLyrics,
+        locked,
+        canScanDrive: Boolean(alb.driveTarget)
+      });
+    }
     for (const t of allTracks) {
       const key = getLyricsAlbumKey(t);
       if (!statsByAlbum.has(key)) {
-        statsByAlbum.set(key, { key, name: getLyricsAlbumLabel(t), total: 0, hasLyrics: 0, locked: 0 });
+        statsByAlbum.set(key, { key, name: getLyricsAlbumLabel(t), total: 0, hasLyrics: 0, locked: 0, canScanDrive: false });
+        const st = statsByAlbum.get(key);
+        st.total++;
+        const ly = getTrackLyricsStatus(t);
+        if (ly.status !== 'none') st.hasLyrics++;
+        if (ly.status === 'locked') st.locked++;
       }
-      const st = statsByAlbum.get(key);
-      st.total++;
-      const ly = getTrackLyricsStatus(t);
-      if (ly.status !== 'none') st.hasLyrics++;
-      if (ly.status === 'locked') st.locked++;
     }
     const sorted = Array.from(statsByAlbum.values()).sort((a, b) => a.name.localeCompare(b.name, 'vi'));
     const opts = [`<option value="all">Tất cả Album (${sorted.length} album · ${allTracks.length} bài)</option>`];
     for (const alb of sorted) {
-      const progressTag = alb.hasLyrics > 0 ? ` · ${alb.hasLyrics}/${alb.total} có lời` : ` · 0/${alb.total}`;
+      const progressTag = alb.total === 0
+        ? (alb.canScanDrive ? ' · chưa quét Drive' : ' · chưa có bài')
+        : (alb.hasLyrics > 0 ? ` · ${alb.hasLyrics}/${alb.total} có lời` : ` · 0/${alb.total}`);
       opts.push(`<option value="${escapeHtml(alb.key)}">${escapeHtml(alb.name)} (${alb.total} bài${progressTag})</option>`);
     }
     sel.innerHTML = opts.join('');
@@ -3480,7 +4100,26 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const box = $('lyricsTrackList');
     if (list.length === 0) {
       $('lyricsTrackCountLabel').textContent = `0 / ${allTracks.length} bài hát`;
-      box.innerHTML = `<div class="sub" style="padding: 8px;">Không có bài hát phù hợp bộ lọc.</div>`;
+      const focusedAlb = lyricsAlbumFilter !== 'all'
+        ? albums.find((a) => a.id === lyricsAlbumFilter)
+        : null;
+      if (focusedAlb && focusedAlb.trackCount === 0 && !q) {
+        if (scanningAlbumIds.has(focusedAlb.id)) {
+          box.innerHTML = `<div class="sub" style="padding: 12px;">Đang quét danh sách bài hát từ Google Drive…</div>`;
+        } else if (focusedAlb.driveTarget) {
+          const btnLabel = hasValidDriveToken() ? 'Quét bài từ Google Drive' : 'Kết nối Drive & Quét bài';
+          box.innerHTML = `
+            <div style="padding: 12px; display: flex; flex-direction: column; gap: 8px;">
+              <div class="sub">Album "${escapeHtml(focusedAlb.name)}" chưa có danh sách bài hát trên Web.</div>
+              <button type="button" class="sm" data-lyrics-scan-album="${escapeHtml(focusedAlb.id)}">${btnLabel}</button>
+            </div>
+          `;
+        } else {
+          box.innerHTML = `<div class="sub" style="padding: 12px;">Album "${escapeHtml(focusedAlb.name)}" chưa đồng bộ danh sách bài hát từ Điện thoại (bật "Đồng bộ danh sách bài hát" trên app Điện thoại).</div>`;
+        }
+      } else {
+        box.innerHTML = `<div class="sub" style="padding: 8px;">Không có bài hát phù hợp bộ lọc.</div>`;
+      }
       return;
     }
 
@@ -4297,7 +4936,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const lines = box._parsedLines || [];
     if (lines.length === 0) return;
 
-    const nowSec = audioEl.currentTime || 0;
+    const nowSec = getTrackRelativeCurrentSec();
     let activeIdx = -1;
     for (let i = 0; i < lines.length; i++) {
       if (lines[i].timeSec !== null && lines[i].timeSec <= nowSec + 0.08) {
@@ -4366,7 +5005,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   function stampTapSyncCurrentLine() {
     if (!tapSyncActive || tapSyncCursor >= tapSyncLines.length) return;
-    tapSyncLines[tapSyncCursor].timeSec = audioEl.currentTime || 0;
+    tapSyncLines[tapSyncCursor].timeSec = getTrackRelativeCurrentSec();
     tapSyncCursor++;
     syncTapSyncLinesToEditor();
     updateTapSyncUi();
@@ -4795,7 +5434,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       navigator.mediaSession.setActionHandler('previoustrack', playPrevTrack);
       navigator.mediaSession.setActionHandler('nexttrack', playNextTrack);
       navigator.mediaSession.setActionHandler('seekto', (details) => {
-        if (details && Number.isFinite(details.seekTime)) audioEl.currentTime = details.seekTime;
+        if (details && Number.isFinite(details.seekTime)) seekTrackRelativeSec(details.seekTime);
       });
     } catch (_) {}
   }
@@ -4840,9 +5479,42 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     const rawRemote = String(track.remote_file_id || '').trim();
     const isDriveTrack = track.provider === 'google_drive' || rawRemote.includes('drive.google.com') || rawRemote.includes('drive.usercontent.google.com');
+    const cueBounds = getActiveCueBounds(track);
+    const sourceKey = isDriveTrack ? `drive:${extractDriveFileId(rawRemote) || rawRemote}` : `raw:${rawRemote}`;
+
+    const seekToCueStartAndPlay = async () => {
+      if (cueBounds.isCue && cueBounds.startSec > 0) {
+        if (audioEl.readyState < 1) {
+          await new Promise((resolve) => {
+            const onMeta = () => { cleanup(); resolve(); };
+            const onErr = () => { cleanup(); resolve(); };
+            const cleanup = () => {
+              audioEl.removeEventListener('loadedmetadata', onMeta);
+              audioEl.removeEventListener('error', onErr);
+            };
+            audioEl.addEventListener('loadedmetadata', onMeta, { once: true });
+            audioEl.addEventListener('error', onErr, { once: true });
+          });
+        }
+        if (requestId !== activePlaybackRequestId || controller.signal.aborted) return;
+        audioEl.currentTime = cueBounds.startSec;
+      }
+      await audioEl.play();
+    };
 
     try {
+      // Instant gapless jump when switching between virtual CUE tracks on the SAME already-loaded disc!
+      if (cueBounds.isCue && activeLoadedSourceKey === sourceKey && audioEl.src && audioEl.readyState >= 1) {
+        audioEl.currentTime = cueBounds.startSec;
+        await audioEl.play();
+        if (requestId !== activePlaybackRequestId) return;
+        hideQuotaRecoveryBanner();
+        updatePlayPauseIcons(true);
+        return;
+      }
+
       audioEl.pause();
+      activeLoadedSourceKey = '';
       if (activeObjectUrl) {
         URL.revokeObjectURL(activeObjectUrl);
         activeObjectUrl = null;
@@ -4886,6 +5558,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           if (activeObjectUrl) URL.revokeObjectURL(activeObjectUrl);
           activeObjectUrl = nextObjUrl;
           audioEl.src = activeObjectUrl;
+          activeLoadedSourceKey = sourceKey;
           return true;
         };
 
@@ -4897,8 +5570,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         if (swSynced) {
           const mimeQuery = inferredMime ? `?mime=${encodeURIComponent(inferredMime)}` : '';
           audioEl.src = `./gdrive-stream/${encodeURIComponent(fileId)}${mimeQuery}`;
+          activeLoadedSourceKey = sourceKey;
           try {
-            await audioEl.play();
+            await seekToCueStartAndPlay();
             if (requestId !== activePlaybackRequestId) return;
             hideQuotaRecoveryBanner();
             updatePlayPauseIcons(true);
@@ -4916,12 +5590,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         }
       } else if (/^https?:\/\//i.test(rawRemote)) {
         audioEl.src = rawRemote;
+        activeLoadedSourceKey = sourceKey;
       } else {
         throw new Error(`Nguồn "${track.provider}" chưa hỗ trợ phát trực tiếp trên trình duyệt.`);
       }
 
       if (requestId !== activePlaybackRequestId || controller.signal.aborted) return;
-      await audioEl.play();
+      await seekToCueStartAndPlay();
       if (requestId !== activePlaybackRequestId) return;
       hideQuotaRecoveryBanner();
       updatePlayPauseIcons(true);
@@ -5093,6 +5768,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     // Shared track list click handler
     [$('allTracksList'), $('detailTracksList')].forEach((listEl) => {
       listEl.addEventListener('click', (e) => {
+        const scanBtn = e.target.closest('[data-detail-scan-drive]');
+        if (scanBtn) {
+          e.stopPropagation();
+          const alb = albums.find((a) => a.id === scanBtn.dataset.detailScanDrive);
+          if (alb) liveScanAlbumFromDrive(alb, { interactive: true });
+          return;
+        }
         const lyBtn = e.target.closest('[data-open-lyrics]');
         if (lyBtn) {
           e.stopPropagation();
@@ -5120,9 +5802,22 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const shuffled = alb.tracks.slice().sort(() => Math.random() - 0.5);
       playTrackList(shuffled, 0);
     });
+    $('btnOpenAlbumLyrics').addEventListener('click', () => {
+      const alb = albums.find((a) => a.id === openAlbumId);
+      if (!alb || alb.tracks.length === 0) return;
+      lyricsAlbumFilter = alb.id;
+      lyricsFilter = 'all';
+      $('lyricsFilterChips').querySelectorAll('.chip').forEach((c) => {
+        c.classList.toggle('active', c.dataset.lfilter === 'all');
+      });
+      switchView('lyrics');
+      renderLyricsTrackList();
+      const firstNeedsLyrics = alb.tracks.find((t) => getTrackLyricsStatus(t).status === 'none') || alb.tracks[0];
+      if (firstNeedsLyrics) selectTrackForLyrics(firstNeedsLyrics.id);
+    });
     $('btnScanDetailDrive').addEventListener('click', () => {
       const alb = albums.find((a) => a.id === openAlbumId);
-      if (alb) liveScanAlbumFromDrive(alb);
+      if (alb) liveScanAlbumFromDrive(alb, { interactive: true });
     });
     $('btnRenameDetailAlbum').addEventListener('click', renameCurrentAlbum);
     $('btnDeleteDetailAlbum').addEventListener('click', async () => {
@@ -5201,7 +5896,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const actEl = e.target.closest('[data-src-action]');
       if (!actEl) return;
       const action = actEl.dataset.srcAction;
-      if (action === 'edit') {
+      if (action === 'view-tracks') {
+        await openAlbumDetail(actEl.dataset.srcId);
+      } else if (action === 'edit') {
         await editSourcePrompt(actEl.dataset.srcId);
       } else if (action === 'delete') {
         const id = actEl.dataset.srcId;
@@ -5342,9 +6039,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     // Lyrics Studio controls
     $('lyricsSearchInput').addEventListener('input', debouncedLyricsRender);
-    $('lyricsAlbumFilter').addEventListener('change', (e) => {
+    $('lyricsAlbumFilter').addEventListener('change', async (e) => {
       lyricsAlbumFilter = e.target.value || 'all';
       renderLyricsTrackList();
+      if (lyricsAlbumFilter !== 'all') {
+        const alb = albums.find((a) => a.id === lyricsAlbumFilter);
+        if (alb && alb.trackCount === 0 && alb.driveTarget && hasValidDriveToken()) {
+          await liveScanAlbumFromDrive(alb, { interactive: false });
+        }
+      }
     });
     $('lyricsFilterChips').addEventListener('click', (e) => {
       const chip = e.target.closest('.chip[data-lfilter]');
@@ -5353,7 +6056,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       $('lyricsFilterChips').querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c === chip));
       renderLyricsTrackList();
     });
-    $('lyricsTrackList').addEventListener('click', (e) => {
+    $('lyricsTrackList').addEventListener('click', async (e) => {
+      const scanAlbBtn = e.target.closest('[data-lyrics-scan-album]');
+      if (scanAlbBtn) {
+        e.stopPropagation();
+        const alb = albums.find((a) => a.id === scanAlbBtn.dataset.lyricsScanAlbum);
+        if (alb) await liveScanAlbumFromDrive(alb, { interactive: true });
+        return;
+      }
       const focusBtn = e.target.closest('[data-ly-album-focus]');
       if (focusBtn) {
         e.stopPropagation();
@@ -5429,15 +6139,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
       const sec = Number(line.dataset.kSec);
       if (Number.isFinite(sec)) {
-        audioEl.currentTime = sec;
+        seekTrackRelativeSec(sec);
         if (audioEl.paused) audioEl.play().catch(() => {});
       }
     });
     $('btnToggleTapSync').addEventListener('click', toggleTapSync);
     $('btnTapStampNow').addEventListener('click', stampTapSyncCurrentLine);
     $('btnTapUndo').addEventListener('click', undoTapSyncLine);
-    $('btnSeekBack3').addEventListener('click', () => { audioEl.currentTime = Math.max(0, (audioEl.currentTime || 0) - 3); });
-    $('btnSeekFwd3').addEventListener('click', () => { audioEl.currentTime = (audioEl.currentTime || 0) + 3; });
+    $('btnSeekBack3').addEventListener('click', () => { seekTrackRelativeSec(Math.max(0, getTrackRelativeCurrentSec() - 3)); });
+    $('btnSeekFwd3').addEventListener('click', () => { seekTrackRelativeSec(getTrackRelativeCurrentSec() + 3); });
     document.querySelectorAll('[data-offset]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const delta = Number(btn.dataset.offset || 0);
@@ -5524,26 +6234,42 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     [$('seekSlider'), $('sheetSeekSlider')].forEach((slider) => {
       slider.addEventListener('input', () => {
         isSeeking = true;
-        if (Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
-          const target = (Number(slider.value) / 1000) * audioEl.duration;
+        const relDur = getTrackRelativeDurationSec();
+        if (relDur > 0) {
+          const target = (Number(slider.value) / 1000) * relDur;
           $('timeCurrent').textContent = formatTime(target);
           $('sheetTimeCurrent').textContent = formatTime(target);
         }
       });
       slider.addEventListener('change', () => {
-        if (Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
-          audioEl.currentTime = (Number(slider.value) / 1000) * audioEl.duration;
+        const relDur = getTrackRelativeDurationSec();
+        if (relDur > 0) {
+          seekTrackRelativeSec((Number(slider.value) / 1000) * relDur);
         }
         isSeeking = false;
       });
     });
 
     audioEl.addEventListener('timeupdate', () => {
+      const currentTrack = queueIndex >= 0 ? queue[queueIndex] : null;
+      const cueBounds = getActiveCueBounds(currentTrack);
+      if (cueBounds.isCue && cueBounds.endSec !== null && !audioEl.paused && audioEl.currentTime >= cueBounds.endSec - 0.08) {
+        if (repeatMode === 'one') {
+          audioEl.currentTime = cueBounds.startSec;
+          audioEl.play().catch(() => {});
+        } else {
+          playNextTrack();
+        }
+        return;
+      }
+
       syncKaraokeHighlight();
-      if (isSeeking || !Number.isFinite(audioEl.duration) || audioEl.duration <= 0) return;
-      const ratio = audioEl.currentTime / audioEl.duration;
-      const curStr = formatTime(audioEl.currentTime);
-      const totStr = formatTime(audioEl.duration);
+      const relDur = getTrackRelativeDurationSec();
+      if (isSeeking || relDur <= 0) return;
+      const relCur = getTrackRelativeCurrentSec();
+      const ratio = Math.max(0, Math.min(1, relCur / relDur));
+      const curStr = formatTime(relCur);
+      const totStr = formatTime(relDur);
       const val = String(Math.round(ratio * 1000));
       $('timeCurrent').textContent = curStr;
       $('timeTotal').textContent = totStr;
@@ -5556,8 +6282,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     audioEl.addEventListener('play', () => updatePlayPauseIcons(true));
     audioEl.addEventListener('pause', () => updatePlayPauseIcons(false));
     audioEl.addEventListener('ended', () => {
+      const currentTrack = queueIndex >= 0 ? queue[queueIndex] : null;
+      const cueBounds = getActiveCueBounds(currentTrack);
       if (repeatMode === 'one') {
-        audioEl.currentTime = 0;
+        audioEl.currentTime = cueBounds.isCue ? cueBounds.startSec : 0;
         audioEl.play().catch(() => {});
       } else {
         playNextTrack();
@@ -5577,12 +6305,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         }
         if (e.code === 'ArrowLeft') {
           e.preventDefault();
-          audioEl.currentTime = Math.max(0, (audioEl.currentTime || 0) - 3);
+          seekTrackRelativeSec(Math.max(0, getTrackRelativeCurrentSec() - 3));
           return;
         }
         if (e.code === 'ArrowRight') {
           e.preventDefault();
-          audioEl.currentTime = (audioEl.currentTime || 0) + 3;
+          seekTrackRelativeSec(getTrackRelativeCurrentSec() + 3);
           return;
         }
       }

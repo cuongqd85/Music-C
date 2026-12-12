@@ -32,7 +32,9 @@ import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FilterNone
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -69,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.cloudpulse.music.data.local.TrackEntity
+import com.cloudpulse.music.domain.model.AlbumDuplicateFinder
 import com.cloudpulse.music.domain.model.AlbumGroup
 import com.cloudpulse.music.domain.model.AlbumSortOption
 import com.cloudpulse.music.domain.model.AlbumSorter
@@ -92,12 +95,20 @@ fun AlbumCollectionView(
   onCancelDownloadAlbum: (AlbumGroup) -> Unit = {},
   onRemoveOfflineAlbum: (AlbumGroup) -> Unit = {},
   onDeleteAlbum: (AlbumGroup) -> Unit,
-  onDeleteAlbumsBatch: (List<AlbumGroup>) -> Unit = {}
+  onDeleteAlbumsBatch: (List<AlbumGroup>) -> Unit = {},
+  onCleanupAlbumDuplicates: (AlbumGroup) -> Unit = {},
+  onCleanupAllAlbumDuplicates: () -> Unit = {}
 ) {
   val listState = rememberLazyListState()
   val scope = rememberCoroutineScope()
   var isSelectionMode by remember { mutableStateOf(false) }
   var selectedAlbumKeys by remember { mutableStateOf(emptySet<String>()) }
+  val libraryDuplicates = remember(albums) {
+    AlbumDuplicateFinder.findDuplicatesAcrossAlbums(albums)
+  }
+  val duplicateCountByAlbumKey = remember(libraryDuplicates) {
+    libraryDuplicates.albumReports.associate { it.albumKey to it.duplicateTrackCount }
+  }
   val toggleAlbumSelection: (AlbumGroup) -> Unit = { album ->
     selectedAlbumKeys = if (album.key in selectedAlbumKeys) {
       selectedAlbumKeys - album.key
@@ -174,6 +185,55 @@ fun AlbumCollectionView(
       }
     }
 
+    if (libraryDuplicates.hasDuplicates && !isSelectionMode) {
+      Surface(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 4.dp)
+          .clickable(onClick = onCleanupAllAlbumDuplicates),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.HighQuality,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.size(20.dp)
+          )
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Phát hiện ${libraryDuplicates.totalDuplicateTrackCount} bài trùng trong ${libraryDuplicates.affectedAlbumCount} Album",
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSecondaryContainer,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+            )
+            Text(
+              text = "Xóa hàng loạt • tự giữ lại bản chất lượng cao hơn",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+            )
+          }
+          FilledTonalButton(
+            onClick = onCleanupAllAlbumDuplicates,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+          ) {
+            Text("Lọc trùng", style = MaterialTheme.typography.labelMedium)
+          }
+        }
+      }
+    }
+
     if (isSelectionMode) {
       val selectedList = remember(albums, selectedAlbumKeys) {
         albums.filter { it.key in selectedAlbumKeys }
@@ -247,6 +307,7 @@ fun AlbumCollectionView(
                   pair = pair,
                   isSelectionMode = isSelectionMode,
                   selectedAlbumKeys = selectedAlbumKeys,
+                  duplicateCountByAlbumKey = duplicateCountByAlbumKey,
                   onToggleSelectAlbum = toggleAlbumSelection,
                   onSelectAlbum = onSelectAlbum,
                   onPlayAlbum = onPlayAlbum,
@@ -254,6 +315,7 @@ fun AlbumCollectionView(
                   onDownloadAlbum = onDownloadAlbum,
                   onCancelDownloadAlbum = onCancelDownloadAlbum,
                   onRemoveOfflineAlbum = onRemoveOfflineAlbum,
+                  onCleanupDuplicates = onCleanupAlbumDuplicates,
                   onDeleteAlbum = onDeleteAlbum
                 )
               }
@@ -263,12 +325,14 @@ fun AlbumCollectionView(
                   album = album,
                   isSelectionMode = isSelectionMode,
                   isSelected = album.key in selectedAlbumKeys,
+                  duplicateCount = duplicateCountByAlbumKey[album.key] ?: 0,
                   onClick = { if (isSelectionMode) toggleAlbumSelection(album) else onSelectAlbum(album) },
                   onPlayAlbum = { onPlayAlbum(album) },
                   onRename = { onRenameAlbum(album) },
                   onDownload = { onDownloadAlbum(album) },
                   onCancelDownload = { onCancelDownloadAlbum(album) },
                   onRemoveOffline = { onRemoveOfflineAlbum(album) },
+                  onCleanupDuplicates = { onCleanupAlbumDuplicates(album) },
                   onDelete = { onDeleteAlbum(album) }
                 )
               }
@@ -282,6 +346,7 @@ fun AlbumCollectionView(
                 pair = pair,
                 isSelectionMode = isSelectionMode,
                 selectedAlbumKeys = selectedAlbumKeys,
+                duplicateCountByAlbumKey = duplicateCountByAlbumKey,
                 onToggleSelectAlbum = toggleAlbumSelection,
                 onSelectAlbum = onSelectAlbum,
                 onPlayAlbum = onPlayAlbum,
@@ -289,6 +354,7 @@ fun AlbumCollectionView(
                 onDownloadAlbum = onDownloadAlbum,
                 onCancelDownloadAlbum = onCancelDownloadAlbum,
                 onRemoveOfflineAlbum = onRemoveOfflineAlbum,
+                onCleanupDuplicates = onCleanupAlbumDuplicates,
                 onDeleteAlbum = onDeleteAlbum
               )
             }
@@ -298,12 +364,14 @@ fun AlbumCollectionView(
                 album = album,
                 isSelectionMode = isSelectionMode,
                 isSelected = album.key in selectedAlbumKeys,
+                duplicateCount = duplicateCountByAlbumKey[album.key] ?: 0,
                 onClick = { if (isSelectionMode) toggleAlbumSelection(album) else onSelectAlbum(album) },
                 onPlayAlbum = { onPlayAlbum(album) },
                 onRename = { onRenameAlbum(album) },
                 onDownload = { onDownloadAlbum(album) },
                 onCancelDownload = { onCancelDownloadAlbum(album) },
                 onRemoveOffline = { onRemoveOfflineAlbum(album) },
+                onCleanupDuplicates = { onCleanupAlbumDuplicates(album) },
                 onDelete = { onDeleteAlbum(album) }
               )
             }
@@ -333,6 +401,7 @@ private fun AlbumGridRow(
   pair: List<AlbumGroup>,
   isSelectionMode: Boolean = false,
   selectedAlbumKeys: Set<String> = emptySet(),
+  duplicateCountByAlbumKey: Map<String, Int> = emptyMap(),
   onToggleSelectAlbum: (AlbumGroup) -> Unit = {},
   onSelectAlbum: (AlbumGroup) -> Unit,
   onPlayAlbum: (AlbumGroup) -> Unit,
@@ -340,6 +409,7 @@ private fun AlbumGridRow(
   onDownloadAlbum: (AlbumGroup) -> Unit,
   onCancelDownloadAlbum: (AlbumGroup) -> Unit,
   onRemoveOfflineAlbum: (AlbumGroup) -> Unit,
+  onCleanupDuplicates: (AlbumGroup) -> Unit,
   onDeleteAlbum: (AlbumGroup) -> Unit
 ) {
   Row(
@@ -351,12 +421,14 @@ private fun AlbumGridRow(
         album = album,
         isSelectionMode = isSelectionMode,
         isSelected = album.key in selectedAlbumKeys,
+        duplicateCount = duplicateCountByAlbumKey[album.key] ?: 0,
         onClick = { if (isSelectionMode) onToggleSelectAlbum(album) else onSelectAlbum(album) },
         onPlayAlbum = { onPlayAlbum(album) },
         onRename = { onRenameAlbum(album) },
         onDownload = { onDownloadAlbum(album) },
         onCancelDownload = { onCancelDownloadAlbum(album) },
         onRemoveOffline = { onRemoveOfflineAlbum(album) },
+        onCleanupDuplicates = { onCleanupDuplicates(album) },
         onDelete = { onDeleteAlbum(album) },
         modifier = Modifier.weight(1f)
       )
@@ -372,12 +444,14 @@ private fun AlbumGridCard(
   album: AlbumGroup,
   isSelectionMode: Boolean = false,
   isSelected: Boolean = false,
+  duplicateCount: Int = 0,
   onClick: () -> Unit,
   onPlayAlbum: () -> Unit,
   onRename: () -> Unit,
   onDownload: () -> Unit,
   onCancelDownload: () -> Unit,
   onRemoveOffline: () -> Unit,
+  onCleanupDuplicates: () -> Unit,
   onDelete: () -> Unit,
   modifier: Modifier = Modifier
 ) {
@@ -468,12 +542,14 @@ private fun AlbumGridCard(
           }
           AlbumOptionsMenu(
             album = album,
+            duplicateCount = duplicateCount,
             expanded = menuExpanded,
             onDismiss = { menuExpanded = false },
             onRename = onRename,
             onDownload = onDownload,
             onCancelDownload = onCancelDownload,
             onRemoveOffline = onRemoveOffline,
+            onCleanupDuplicates = onCleanupDuplicates,
             onDelete = onDelete
           )
         }
@@ -487,12 +563,14 @@ private fun AlbumListCard(
   album: AlbumGroup,
   isSelectionMode: Boolean = false,
   isSelected: Boolean = false,
+  duplicateCount: Int = 0,
   onClick: () -> Unit,
   onPlayAlbum: () -> Unit,
   onRename: () -> Unit,
   onDownload: () -> Unit,
   onCancelDownload: () -> Unit,
   onRemoveOffline: () -> Unit,
+  onCleanupDuplicates: () -> Unit,
   onDelete: () -> Unit
 ) {
   var menuExpanded by remember { mutableStateOf(false) }
@@ -557,12 +635,14 @@ private fun AlbumListCard(
         }
         AlbumOptionsMenu(
           album = album,
+          duplicateCount = duplicateCount,
           expanded = menuExpanded,
           onDismiss = { menuExpanded = false },
           onRename = onRename,
           onDownload = onDownload,
           onCancelDownload = onCancelDownload,
           onRemoveOffline = onRemoveOffline,
+          onCleanupDuplicates = onCleanupDuplicates,
           onDelete = onDelete
         )
       }
@@ -573,12 +653,14 @@ private fun AlbumListCard(
 @Composable
 private fun AlbumOptionsMenu(
   album: AlbumGroup,
+  duplicateCount: Int = 0,
   expanded: Boolean,
   onDismiss: () -> Unit,
   onRename: () -> Unit,
   onDownload: () -> Unit,
   onCancelDownload: () -> Unit,
   onRemoveOffline: () -> Unit,
+  onCleanupDuplicates: () -> Unit = {},
   onDelete: () -> Unit
 ) {
   val dl = remember(album.tracks) { AlbumDownloadSummary.fromTracks(album.tracks) }
@@ -591,6 +673,16 @@ private fun AlbumOptionsMenu(
         onRename()
       }
     )
+    if (duplicateCount > 0) {
+      DropdownMenuItem(
+        text = { Text("Lọc bài trùng ($duplicateCount bài)") },
+        leadingIcon = { Icon(Icons.Rounded.FilterNone, contentDescription = null) },
+        onClick = {
+          onDismiss()
+          onCleanupDuplicates()
+        }
+      )
+    }
     if (dl.hasCloudTracks) {
       if (dl.isDownloading) {
         DropdownMenuItem(

@@ -15,8 +15,14 @@ data class QueueTrackItem(
   val fileSizeBytes: Long = 0L,
   val mimeType: String? = null,
   val bitrateKbps: Int? = null,
-  val sampleRateHz: Int? = null
-)
+  val sampleRateHz: Int? = null,
+  val cueStartMs: Long? = null,
+  val cueEndMs: Long? = null,
+  val cueTrackNumber: Int = 0
+) {
+  val isCueTrack: Boolean
+    get() = cueStartMs != null || cueTrackNumber > 0
+}
 
 data class PlaybackUiState(
   val isConnected: Boolean = false,

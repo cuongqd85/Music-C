@@ -121,10 +121,13 @@ class PlaybackController(
         }
 
         val dbTrack = trackDao.getById(trackId)
+        val isCueTrack = dbTrack?.isCueTrack == true || currentQueueItem?.isCueTrack == true
         val existingTitle = dbTrack?.title ?: currentQueueItem?.title.orEmpty()
         val existingArtist = dbTrack?.artist ?: currentQueueItem?.artist.orEmpty()
 
+        // For CUE virtual tracks, never overwrite per-track CUE title/artist with full-disc container tags
         val upgradedTitle = if (
+          !isCueTrack &&
           LyricsMatcher.isGenericTrackTitle(existingTitle) &&
           !embeddedTitle.isNullOrBlank() &&
           !LyricsMatcher.isGenericTrackTitle(embeddedTitle)
@@ -134,7 +137,9 @@ class PlaybackController(
           null
         }
 
-        val upgradedArtist = if (upgradedTitle != null && !embeddedArtist.isNullOrBlank()) {
+        val upgradedArtist = if (isCueTrack) {
+          null
+        } else if (upgradedTitle != null && !embeddedArtist.isNullOrBlank()) {
           embeddedArtist
         } else if (
           !embeddedArtist.isNullOrBlank() &&

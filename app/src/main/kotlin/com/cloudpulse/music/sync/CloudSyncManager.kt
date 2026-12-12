@@ -270,6 +270,7 @@ class CloudSyncManager(
       Configuration.UI_MODE_TYPE_TELEVISION
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val syncMutex = Mutex()
+  @Volatile private var syncedPeqPresetsMap: Map<String, String> = emptyMap()
 
   /** Invoked whenever route-scoped audio profiles are merged from Cloud Sync. */
   var onRouteProfilesSynced: ((Map<String, AudioRouteProfile>) -> Unit)? = null
@@ -1062,6 +1063,28 @@ class CloudSyncManager(
       vaultNotice = "Phát hiện kho API Key mã hóa trên đám mây — nhập Mật khẩu đồng bộ để tải về."
     }
 
+    val remotePeqMap = remote?.eqSettings?.let(::parsePeqPresetsMap).orEmpty()
+    if (remotePeqMap.isNotEmpty()) {
+      syncedPeqPresetsMap = remotePeqMap
+      for ((presetId, peqJson) in remotePeqMap) {
+        val localPreset = database.eqPresetDao().getById(presetId)
+        if (localPreset != null && !localPreset.isSystem && localPreset.peqBandsJson != peqJson) {
+          database.eqPresetDao().updatePeqBandsJsonLocal(presetId, peqJson)
+        }
+      }
+    }
+
+    val localPeqMap = if (!pullOnly) {
+      database.eqPresetDao().getAllCustomActive()
+        .mapNotNull { eq -> eq.peqBandsJson?.takeIf { it.isNotBlank() }?.let { SyncConflictResolver.ensureUuid(eq.id) to it } }
+        .toMap()
+    } else {
+      emptyMap()
+    }
+    if (!pullOnly && localPeqMap != remotePeqMap) {
+      shouldPushRow = true
+    }
+
     if (shouldPushRow && !pullOnly) {
       val dto = RemoteUserSettingsDto(
         userId = userId,
@@ -1070,7 +1093,7 @@ class CloudSyncManager(
         crossfadeMs = finalCrossfadeSec * 1000,
         skipSilenceEnabled = finalSkipSilence,
         playbackSpeed = finalSpeed,
-        eqSettings = buildEqSettingsJson(finalEq),
+        eqSettings = buildEqSettingsJson(finalEq, localPeqMap),
         syncTracksMetadata = finalSyncTracks,
         encryptedSecretsVault = finalVaultCiphertext,
         secretsUpdatedAt = finalSecretsUpdatedIso,
@@ -1100,7 +1123,10 @@ class CloudSyncManager(
     }
   }
 
-  private fun buildEqSettingsJson(eq: StoredEqPreferences): JsonObject = buildJsonObject {
+  private fun buildEqSettingsJson(
+    eq: StoredEqPreferences,
+    peqPresetsMap: Map<String, String> = emptyMap()
+  ): JsonObject = buildJsonObject {
     put("enabled", eq.enabled)
     put("activePresetId", eq.activePresetId)
     put("activePresetName", eq.activePresetName)
@@ -1113,6 +1139,22 @@ class CloudSyncManager(
     put("outputModeDb", eq.outputModeDb)
     put("decoderModeDb", eq.decoderModeDb)
     put("routeProfilesJson", AdaptiveAudioProfileResolver.encodeRouteProfilesJson(eq.routeProfiles))
+    if (peqPresetsMap.isNotEmpty()) {
+      put(
+        "peqPresetsMap",
+        buildJsonObject {
+          peqPresetsMap.forEach { (presetId, peqJson) -> put(presetId, peqJson) }
+        }
+      )
+    }
+  }
+
+  private fun parsePeqPresetsMap(obj: JsonObject): Map<String, String> {
+    val mapElem = obj["peqPresetsMap"] as? JsonObject ?: return emptyMap()
+    return mapElem.entries.mapNotNull { (k, v) ->
+      val str = (v as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+      k to str
+    }.toMap()
   }
 
   private fun parseEqSettingsJson(obj: JsonObject, fallback: StoredEqPreferences): StoredEqPreferences {
@@ -1656,6 +1698,7 @@ class CloudSyncManager(
       }
       if (decision == MergeDecision.APPLY_REMOTE) {
         val bandFloats = dto.bandsDb.mapNotNull { (it as? JsonPrimitive)?.floatOrNull }
+        val resolvedPeqJson = syncedPeqPresetsMap[dto.id] ?: local?.peqBandsJson
         database.eqPresetDao().upsert(
           EqPresetEntity(
             id = dto.id,
@@ -1667,6 +1710,7 @@ class CloudSyncManager(
             virtualizerStrength = dto.virtualizerStrength,
             limiterEnabled = dto.limiterEnabled,
             bandsDbJson = AudioEqDefaults.encodeBandsJson(bandFloats),
+            peqBandsJson = resolvedPeqJson,
             assignedDeviceKey = dto.assignedDeviceKey,
             updatedAtEpochMs = remoteUpdated,
             deletedAtEpochMs = remoteDeleted,

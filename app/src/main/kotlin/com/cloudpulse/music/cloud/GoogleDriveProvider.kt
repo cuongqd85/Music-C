@@ -60,8 +60,11 @@ object GoogleDriveConfig {
   const val AUTO_ACCOUNT_ID = "__auto__"
 
   val SUPPORTED_AUDIO_EXTENSIONS = setOf(
-    "mp3", "flac", "m4a", "alac", "ogg", "wav", "opus", "aac", "mka", "weba", "amr", "ac3", "dts"
+    "mp3", "flac", "m4a", "alac", "ogg", "wav", "opus", "aac", "ape", "mka", "weba", "amr", "ac3", "dts"
   )
+
+  fun isCueFileName(name: String?): Boolean =
+    name?.trim()?.endsWith(".cue", ignoreCase = true) == true
 
   fun isValidClientId(clientId: String): Boolean =
     clientId.trim().endsWith(".apps.googleusercontent.com") &&
@@ -413,7 +416,8 @@ class GoogleDriveProvider(
         "mimeType = '${GoogleDriveConfig.FOLDER_MIME_TYPE}' " +
         "or mimeType contains 'audio/' " +
         "or mimeType = 'application/ogg' " +
-        "or mimeType = 'application/octet-stream'" +
+        "or mimeType = 'application/octet-stream' " +
+        "or name contains '.cue'" +
         ")"
 
       val url = GoogleDriveConfig.DRIVE_FILES_ENDPOINT.toHttpUrl().newBuilder()
@@ -435,7 +439,7 @@ class GoogleDriveProvider(
       val parsed = json.decodeFromString<DriveFileListResponse>(responseBody)
 
       val items = parsed.files
-        .filter { GoogleDriveConfig.isSupportedDriveItem(it.name, it.mimeType) }
+        .filter { GoogleDriveConfig.isSupportedDriveItem(it.name, it.mimeType) || GoogleDriveConfig.isCueFileName(it.name) }
         .map { file ->
           CloudItem(
             remoteId = file.id,
@@ -509,6 +513,7 @@ class GoogleDriveProvider(
         foldersVisited++
 
         val directAudio = LinkedHashMap<String, CloudItem>()
+        val directCue = LinkedHashMap<String, CloudItem>()
         val childFolders = mutableListOf<CloudItem>()
         var nextToken: String? = null
 
@@ -517,6 +522,8 @@ class GoogleDriveProvider(
           for (item in page.items) {
             if (item.isFolder) {
               childFolders += item
+            } else if (GoogleDriveConfig.isCueFileName(item.name)) {
+              directCue.putIfAbsent(item.remoteId, item)
             } else if (totalFilesCollected + directAudio.size < maxTotalFiles) {
               directAudio.putIfAbsent(item.remoteId, item)
             }
@@ -530,7 +537,8 @@ class GoogleDriveProvider(
             folderId = node.id ?: "root",
             folderName = node.name,
             folderPath = node.path,
-            audioItems = directAudio.values.toList()
+            audioItems = directAudio.values.toList(),
+            cueItems = directCue.values.toList()
           )
         }
 
@@ -648,6 +656,10 @@ class GoogleDriveProvider(
           if (totalFiles + uniqueAudio.size >= maxTotalFiles) break
           uniqueAudio.putIfAbsent(item.remoteId, item)
         }
+        val uniqueCue = LinkedHashMap<String, CloudItem>()
+        for (cue in scanResult.cueFiles) {
+          uniqueCue.putIfAbsent(cue.remoteId, cue)
+        }
 
         if (uniqueAudio.isNotEmpty()) {
           totalFiles += uniqueAudio.size
@@ -655,7 +667,8 @@ class GoogleDriveProvider(
             folderId = node.folderId,
             folderName = resolvedName,
             folderPath = currentPath,
-            audioItems = uniqueAudio.values.toList()
+            audioItems = uniqueAudio.values.toList(),
+            cueItems = uniqueCue.values.toList()
           )
         }
 
@@ -709,6 +722,49 @@ class GoogleDriveProvider(
 
   suspend fun hasAnySignedInDriveAccount(): Boolean =
     resolveEffectiveAccountId(GoogleDriveConfig.AUTO_ACCOUNT_ID) != null
+
+  /**
+   * Downloads a small text/metadata sidecar file (such as `.cue`, capped at [maxBytes])
+   * from Google Drive using OAuth if [accountId] is provided or via public direct stream otherwise.
+   */
+  suspend fun downloadSmallFileBytes(
+    fileId: String,
+    accountId: String? = null,
+    maxBytes: Int = 256 * 1024
+  ): ByteArray? = withContext(Dispatchers.IO) {
+    runCatching {
+      val streamReq = if (!accountId.isNullOrBlank()) {
+        resolveStreamRequest(accountId, fileId).getOrNull()
+      } else {
+        resolvePublicDriveStream(
+          fileId = fileId,
+          originalUrl = ShareLinkResolver.buildGoogleDriveDirectDownloadUrl(fileId),
+          preferOAuth = true
+        ).getOrNull()
+      } ?: return@runCatching null
+
+      val reqBuilder = Request.Builder()
+        .url(streamReq.url)
+        .header("User-Agent", PUBLIC_STREAM_USER_AGENT)
+        .get()
+      streamReq.headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+      okHttpClient.newCall(reqBuilder.build()).execute().use { res ->
+        if (!res.isSuccessful) return@use null
+        if (GoogleDriveStreamHelper.isHtmlContentType(res.header("Content-Type"))) return@use null
+        val stream = res.body?.byteStream() ?: return@use null
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (total < maxBytes) {
+          val read = stream.read(buf, 0, minOf(buf.size, maxBytes - total))
+          if (read <= 0) break
+          out.write(buf, 0, read)
+          total += read
+        }
+        out.toByteArray().takeIf { it.isNotEmpty() }
+      }
+    }.getOrNull()
+  }
 
   /**
    * Resolves a publicly shared Google Drive file URL (`drive.usercontent.google.com/download?id=...`):

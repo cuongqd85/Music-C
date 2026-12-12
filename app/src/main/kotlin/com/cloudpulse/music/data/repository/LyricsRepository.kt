@@ -86,20 +86,22 @@ class LyricsRepository(
     remoteHeaderUrl: String? = null,
     remoteHeaders: Map<String, String> = emptyMap(),
     originOverride: String? = null,
-    allowOverrideStudioLocked: Boolean = false
+    allowOverrideStudioLocked: Boolean = false,
+    isCueTrack: Boolean = false,
+    cueTrackNumber: Int = 0
   ): Result<AutoLyricsResult> = withContext(Dispatchers.IO) {
     runCatching {
       val cached = trackLyricsDao.getByTrackId(trackId)
-      val hasCachedText = cached != null && (!cached.syncedLrc.isNullOrBlank() || !cached.plainLyrics.isNullOrBlank())
+      val usableCached = cached?.takeIf { !it.syncedLrc.isNullOrBlank() || !it.plainLyrics.isNullOrBlank() }
 
       // Hard-lock guard: never let automatic LRCLIB / embedded lookup overwrite `studio_locked` lyrics
-      if (hasCachedText && LyricsSyncCodec.isStudioLocked(cached?.source) && !allowOverrideStudioLocked) {
-        return@runCatching AutoLyricsResult.Found(cached!!)
+      if (usableCached != null && LyricsSyncCodec.isStudioLocked(usableCached.source) && !allowOverrideStudioLocked) {
+        return@runCatching AutoLyricsResult.Found(usableCached)
       }
 
       if (!forceRemoteRefresh) {
-        if (hasCachedText) {
-          return@runCatching AutoLyricsResult.Found(cached!!)
+        if (usableCached != null) {
+          return@runCatching AutoLyricsResult.Found(usableCached)
         }
 
         // Stage -1 (Cross-device Cloud Sync): check curated / studio_locked lyrics before hitting LRCLIB!
@@ -110,8 +112,17 @@ class LyricsRepository(
       }
 
       // Stage 0 (0 token, 100% exact): check local sidecar .lrc & embedded FLAC/MP3 lyrics tags
-      val embedded = EmbeddedLyricsReader.readFromLocalFile(localFilePath)
-        ?: peekRemoteEmbeddedLyrics(remoteHeaderUrl, remoteHeaders)
+      // For CUE virtual tracks, ONLY match a track-specific sidecar .lrc (never the full-disc file's tags)
+      val embedded = if (isCueTrack) {
+        EmbeddedLyricsReader.readSidecarLrcForCueTrack(
+          audioFilePath = localFilePath,
+          trackNumber = cueTrackNumber,
+          trackTitle = title
+        )
+      } else {
+        EmbeddedLyricsReader.readFromLocalFile(localFilePath)
+          ?: peekRemoteEmbeddedLyrics(remoteHeaderUrl, remoteHeaders)
+      }
       if (embedded != null) {
         val parsed = LrcParser.parse(embedded.rawText)
         val entity = TrackLyricsEntity(
