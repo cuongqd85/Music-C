@@ -376,27 +376,29 @@
         <!-- ========== VIEW 4: SETTINGS & SYNC ========== -->
         <section id="viewSettings" class="hidden">
           <div class="card">
-            <h3>Kết nối Google Drive OAuth (Web)</h3>
+            <h3>Kết nối Google Drive cá nhân (1 chạm)</h3>
             <p class="sub" style="margin-bottom: 12px;">
-              Nhập <b>Google Web OAuth Client ID</b> (Google Cloud Console → Credentials → Web application → Authorized JavaScript origins: <code>https://cuongqd85.github.io</code> và <code>http://localhost:8765</code>) để phát nhạc trực tiếp và gom Album trên Drive cá nhân.
+              Đã cấu hình sẵn Music-C Web OAuth — chỉ cần bấm <b>Đăng nhập Google Drive</b> bên dưới (hoặc nút <b>Drive</b> trên thanh tiêu đề) để phát nhạc trực tiếp và gom Album.
             </p>
-            <div class="row" style="margin-bottom: 10px;">
-              <div class="col">
-                <label for="googleWebClientIdInput">Google Web OAuth Client ID</label>
-                <input id="googleWebClientIdInput" type="text" placeholder="xxxxxxxxxxxx-xxxxxxxxxxxxxxxx.apps.googleusercontent.com" />
-              </div>
-              <div style="align-self: flex-end;" class="row">
-                <button id="btnSaveGoogleClientId" class="secondary">Lưu Client ID</button>
-                <button id="btnConnectDriveSettings">Đăng nhập Drive</button>
-                <button id="btnDisconnectDrive" class="danger hidden">Ngắt Drive</button>
-              </div>
+            <div class="row" style="margin-bottom: 12px;">
+              <button id="btnConnectDriveSettings">Đăng nhập Google Drive</button>
+              <button id="btnDisconnectDrive" class="danger hidden">Ngắt kết nối Drive</button>
             </div>
 
             <details>
-              <summary class="sub" style="cursor: pointer;">Tùy chọn nhanh: Dán Google Drive Access Token trực tiếp</summary>
-              <div class="row" style="margin-top: 8px;">
-                <div class="col"><input id="manualDriveTokenInput" type="password" placeholder="ya29.a0..." /></div>
-                <button id="btnApplyManualDriveToken" class="secondary">Áp dụng Token</button>
+              <summary class="sub" style="cursor: pointer;">Tùy chọn nâng cao (Đổi Web Client ID riêng hoặc dán Access Token)</summary>
+              <div class="row" style="margin-top: 10px; margin-bottom: 10px;">
+                <div class="col">
+                  <label for="googleWebClientIdInput">Google Web OAuth Client ID (để trống = dùng mặc định của Music-C)</label>
+                  <input id="googleWebClientIdInput" type="text" placeholder="Mặc định: Music-C Web Studio" />
+                </div>
+                <div style="align-self: flex-end;">
+                  <button id="btnSaveGoogleClientId" class="secondary sm">Lưu Client ID</button>
+                </div>
+              </div>
+              <div class="row">
+                <div class="col"><input id="manualDriveTokenInput" type="password" placeholder="Hoặc dán trực tiếp Google Drive Access Token (ya29.a0...)" /></div>
+                <button id="btnApplyManualDriveToken" class="secondary sm">Áp dụng Token</button>
               </div>
             </details>
           </div>
