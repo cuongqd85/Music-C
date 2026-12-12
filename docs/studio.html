@@ -8,7 +8,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" href="./ic_cloudpulse_512.png" />
   <link rel="apple-touch-icon" href="./ic_cloudpulse_512.png" />
-  <link rel="stylesheet" href="./studio.css?v=2.2.2-r4" />
+  <link rel="stylesheet" href="./studio.css?v=2.2.2-r5" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -155,6 +155,19 @@
       </header>
 
       <div class="content-scroll">
+        <!-- Global Quota Recovery Banner (shown when a shared Drive track hits downloadQuotaExceeded) -->
+        <div id="quotaRecoveryBanner" class="notice warn hidden" style="margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
+          <div style="flex: 1; min-width: 240px;">
+            <div style="font-weight: 700; margin-bottom: 3px;">Google Drive báo vượt hạn mức lượt tải (24h)</div>
+            <div id="quotaRecoveryText" class="sub" style="color: inherit; opacity: 0.92;"></div>
+            <div id="quotaRecoveryProgress" class="sub hidden" style="margin-top: 4px; font-weight: 600; color: var(--primary);"></div>
+          </div>
+          <div class="row" style="gap: 8px; flex-shrink: 0;">
+            <button id="btnQuotaCopyAlbum" class="sm">Chép nguyên Album về Drive cá nhân &amp; Xóa nguồn cũ</button>
+            <button id="btnQuotaDismiss" class="ghost sm" title="Đóng">✕</button>
+          </div>
+        </div>
+
         <!-- ========== VIEW 1: LIBRARY ========== -->
         <section id="viewLibrary">
           <div id="libraryDriveHint" class="notice info hidden">
@@ -906,6 +919,6 @@
   <div id="toast" class="toast"></div>
   <audio id="audioEngine" preload="metadata" playsinline></audio>
 
-  <script src="./studio.js?v=2.2.2-r4"></script>
+  <script src="./studio.js?v=2.2.2-r5"></script>
 </body>
 </html>
