@@ -2602,6 +2602,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     prog.textContent = '';
     $('btnQuotaCopyAlbum').disabled = false;
     banner.classList.remove('hidden');
+    populateDriveParentFolderDropdown($('quotaTargetParentSelect'), {
+      includeNewFolderOption: true,
+      rememberKey: 'music_c_copy_parent_folder_v1'
+    });
   }
 
   function formatGb(bytes) {
@@ -2656,12 +2660,51 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         throw new Error('Chủ sở hữu thư mục chia sẻ đã tắt quyền sao chép/tải xuống (canCopy = false) cho toàn bộ file trong album này.');
       }
 
-      // Smart resume: reuse existing My Drive folder with exact same name if a previous attempt was interrupted
+      // Resolve optional target parent folder (existing folder or newly created parent folder)
+      let targetParentId = String(options.parentFolderId || '').trim();
+      let targetParentName = String(options.parentFolderName || '').trim();
+      const requestedNewParentName = String(options.newParentFolderName || '').trim();
+
+      if (requestedNewParentName) {
+        const safeParentName = requestedNewParentName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        const parentFindParams = new URLSearchParams({
+          q: `'root' in parents and trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = '${safeParentName}'`,
+          fields: 'files(id,name)',
+          pageSize: '5',
+          supportsAllDrives: 'true',
+          includeItemsFromAllDrives: 'true'
+        });
+        const existingParents = await gdriveFetchJson('https://www.googleapis.com/drive/v3/files?' + parentFindParams.toString());
+        const hitParent = existingParents && existingParents.files && existingParents.files[0];
+        if (hitParent) {
+          targetParentId = hitParent.id;
+          targetParentName = hitParent.name;
+        } else {
+          reportProgress(`Đang tạo thư mục cha "${requestedNewParentName}" trên Google Drive cá nhân...`);
+          const createdParent = await gdriveFetchJson(
+            'https://www.googleapis.com/drive/v3/files?fields=id,name&supportsAllDrives=true',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: requestedNewParentName, mimeType: 'application/vnd.google-apps.folder' })
+            },
+            { maxRetries: 3 }
+          );
+          targetParentId = createdParent.id;
+          targetParentName = createdParent.name;
+        }
+        try { localStorage.setItem('music_c_copy_parent_folder_v1', targetParentId); } catch (_) {}
+      }
+
+      const parentQueryRef = targetParentId ? `'${targetParentId.replace(/'/g, "\\'")}'` : "'root'";
+      const targetLocationLabel = targetParentName ? `My Drive / ${targetParentName}` : 'My Drive';
+
+      // Smart resume: reuse existing folder with exact same name inside target parent if a previous attempt was interrupted
       const existingByNameLower = new Map();
       try {
         const safeFolderName = String(alb.name || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
         const findParams = new URLSearchParams({
-          q: `'root' in parents and trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = '${safeFolderName}'`,
+          q: `${parentQueryRef} in parents and trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = '${safeFolderName}'`,
           fields: 'files(id,name)',
           pageSize: '5',
           supportsAllDrives: 'true',
@@ -2671,7 +2714,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         const matchFolder = existingFolders && existingFolders.files && existingFolders.files.find((x) => x.id !== srcFolderId);
         if (matchFolder) {
           createdFolder = matchFolder;
-          reportProgress(`Tìm thấy thư mục "${alb.name}" trên Drive cá nhân — đang kiểm tra bài đã chép sẵn...`);
+          reportProgress(`Tìm thấy thư mục "${alb.name}" trong ${targetLocationLabel} — đang kiểm tra bài đã chép sẵn...`);
           const alreadyCopied = await listDriveFolderFiles(createdFolder.id, true);
           for (const ef of alreadyCopied) {
             existingByNameLower.set(String(ef.name || '').toLowerCase(), ef);
@@ -2706,13 +2749,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
 
       if (!createdFolder) {
-        reportProgress(`Đang tạo thư mục "${alb.name}" trên Google Drive cá nhân...`);
+        reportProgress(`Đang tạo thư mục "${alb.name}" trong ${targetLocationLabel}...`);
+        const createBody = { name: alb.name, mimeType: 'application/vnd.google-apps.folder' };
+        if (targetParentId) createBody.parents = [targetParentId];
         createdFolder = await gdriveFetchJson(
           'https://www.googleapis.com/drive/v3/files?fields=id,name&supportsAllDrives=true',
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name: alb.name, mimeType: 'application/vnd.google-apps.folder' })
+            body: JSON.stringify(createBody)
           },
           { maxRetries: 3 }
         );
@@ -2848,7 +2893,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           source_type: 'folder',
           display_name: alb.name,
           remote_id: createdFolder.id,
-          remote_path: 'Google Drive / ' + alb.name,
+          remote_path: targetParentName ? `Google Drive / ${targetParentName} / ${alb.name}` : ('Google Drive / ' + alb.name),
           stream_url: null,
           auto_sync: true,
           last_scanned_at: null,
@@ -2955,10 +3000,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     populateDriveParentFolderDropdown();
   }
 
-  async function populateDriveParentFolderDropdown() {
-    const sel = $('mergeNewParentSelect');
+  async function populateDriveParentFolderDropdown(selectEl = $('mergeNewParentSelect'), { includeNewFolderOption = false, rememberKey = null } = {}) {
+    const sel = selectEl;
     if (!sel) return;
-    sel.innerHTML = '<option value="">Thư mục gốc (My Drive)</option><option value="" disabled>Đang tải danh sách thư mục Drive...</option>';
+    const baseOpts = ['<option value="">Thư mục gốc (My Drive)</option>'];
+    if (includeNewFolderOption) baseOpts.push('<option value="__NEW__">+ Tạo thư mục cha mới...</option>');
+    sel.innerHTML = baseOpts.join('') + '<option value="" disabled>Đang tải danh sách thư mục Drive...</option>';
     try {
       const q = "mimeType = 'application/vnd.google-apps.folder' and trashed = false and 'root' in parents";
       const params = new URLSearchParams({
@@ -2971,13 +3018,19 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       });
       const data = await gdriveFetchJson('https://www.googleapis.com/drive/v3/files?' + params.toString());
       const rootFolders = (data && data.files) || [];
-      const opts = ['<option value="">Thư mục gốc (My Drive)</option>'];
+      const opts = [...baseOpts];
       for (const f of rootFolders) {
-        opts.push(`<option value="${escapeHtml(f.id)}">My Drive / ${escapeHtml(f.name)}</option>`);
+        opts.push(`<option value="${escapeHtml(f.id)}" data-name="${escapeHtml(f.name)}">My Drive / ${escapeHtml(f.name)}</option>`);
       }
       sel.innerHTML = opts.join('');
+      if (rememberKey) {
+        const saved = localStorage.getItem(rememberKey) || '';
+        if (saved && Array.from(sel.options).some((o) => o.value === saved)) {
+          sel.value = saved;
+        }
+      }
     } catch (_) {
-      sel.innerHTML = '<option value="">Thư mục gốc (My Drive)</option>';
+      sel.innerHTML = baseOpts.join('');
     }
   }
 
@@ -4404,14 +4457,46 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       renderMergeView();
     });
     $('btnQuotaDismiss').addEventListener('click', hideQuotaRecoveryBanner);
+    $('quotaTargetParentSelect').addEventListener('change', (e) => {
+      const val = e.target.value;
+      const newInput = $('quotaNewParentInput');
+      if (val === '__NEW__') {
+        newInput.classList.remove('hidden');
+        newInput.focus();
+      } else {
+        newInput.classList.add('hidden');
+        try { localStorage.setItem('music_c_copy_parent_folder_v1', val); } catch (_) {}
+      }
+    });
     $('btnQuotaCopyAlbum').addEventListener('click', async () => {
       if (!quotaRecoveryContext) return;
       const ctx = { ...quotaRecoveryContext };
+      const sel = $('quotaTargetParentSelect');
+      const selVal = sel ? sel.value : '';
+      let parentFolderId = '';
+      let parentFolderName = '';
+      let newParentFolderName = '';
+      if (selVal === '__NEW__') {
+        newParentFolderName = ($('quotaNewParentInput').value || '').trim();
+        if (!newParentFolderName) {
+          showToast('Vui lòng nhập tên thư mục cha mới trên Google Drive!', true);
+          $('quotaNewParentInput').focus();
+          return;
+        }
+      } else if (selVal) {
+        parentFolderId = selVal;
+        const opt = sel.options[sel.selectedIndex];
+        parentFolderName = (opt && opt.dataset && opt.dataset.name) || '';
+      }
+
       const btn = $('btnQuotaCopyAlbum');
       const prog = $('quotaRecoveryProgress');
       btn.disabled = true;
       prog.classList.remove('hidden');
       const result = await copySharedAlbumToPersonalDrive(ctx.albumId, {
+        parentFolderId,
+        parentFolderName,
+        newParentFolderName,
         preferredOldRemoteFileId: ctx.oldRemoteFileId,
         preferredTrackTitle: ctx.trackTitle,
         reselectInLyrics: activeView === 'lyrics',

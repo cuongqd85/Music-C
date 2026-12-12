@@ -8,7 +8,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" href="./ic_cloudpulse_512.png" />
   <link rel="apple-touch-icon" href="./ic_cloudpulse_512.png" />
-  <link rel="stylesheet" href="./studio.css?v=2.2.2-r8" />
+  <link rel="stylesheet" href="./studio.css?v=2.2.2-r9" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -162,7 +162,12 @@
             <div id="quotaRecoveryText" class="sub" style="color: inherit; opacity: 0.92;"></div>
             <div id="quotaRecoveryProgress" class="sub hidden" style="margin-top: 4px; font-weight: 600; color: var(--primary);"></div>
           </div>
-          <div class="row" style="gap: 8px; flex-shrink: 0; flex-wrap: wrap;">
+          <div class="row" style="gap: 8px; flex-shrink: 0; flex-wrap: wrap; align-items: center;">
+            <select id="quotaTargetParentSelect" title="Chọn thư mục đích trên Google Drive cá nhân" style="width: auto; max-width: 220px; height: 32px; padding: 4px 10px; font-size: 12.5px;">
+              <option value="">Thư mục gốc (My Drive)</option>
+              <option value="__NEW__">+ Tạo thư mục cha mới...</option>
+            </select>
+            <input id="quotaNewParentInput" type="text" class="hidden" placeholder="Tên thư mục mới (VD: Music)" style="width: 185px; height: 32px; padding: 4px 10px; font-size: 12.5px;" />
             <button id="btnQuotaCopyAlbum" class="sm">Chép nguyên Album về Drive cá nhân &amp; Xóa nguồn cũ</button>
             <a id="btnQuotaOpenDriveFolder" class="btn secondary sm hidden" href="#" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;align-items:center;padding:6px 11px;border-radius:9px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);font-size:12.5px;font-weight:600;">Mở trên Drive</a>
             <button id="btnQuotaDismiss" class="ghost sm" title="Đóng">✕</button>
@@ -920,6 +925,6 @@
   <div id="toast" class="toast"></div>
   <audio id="audioEngine" preload="metadata" playsinline></audio>
 
-  <script src="./studio.js?v=2.2.2-r8"></script>
+  <script src="./studio.js?v=2.2.2-r9"></script>
 </body>
 </html>
