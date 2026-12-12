@@ -1492,6 +1492,33 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     $('mergeProgressPct').textContent = '0%';
     $('btnExecuteMerge').disabled = false;
     $('mergeModal').classList.remove('hidden');
+    populateDriveParentFolderDropdown();
+  }
+
+  async function populateDriveParentFolderDropdown() {
+    const sel = $('mergeNewParentSelect');
+    if (!sel) return;
+    sel.innerHTML = '<option value="">📁 Thư mục gốc (My Drive)</option><option value="" disabled>⏳ Đang tải danh sách thư mục Drive...</option>';
+    try {
+      const q = "mimeType = 'application/vnd.google-apps.folder' and trashed = false and 'root' in parents";
+      const params = new URLSearchParams({
+        q,
+        fields: 'files(id,name)',
+        pageSize: '100',
+        orderBy: 'name_natural',
+        supportsAllDrives: 'true',
+        includeItemsFromAllDrives: 'true'
+      });
+      const data = await gdriveFetchJson('https://www.googleapis.com/drive/v3/files?' + params.toString());
+      const rootFolders = (data && data.files) || [];
+      const opts = ['<option value="">📁 Thư mục gốc (My Drive)</option>'];
+      for (const f of rootFolders) {
+        opts.push(`<option value="${escapeHtml(f.id)}">📂 My Drive / ${escapeHtml(f.name)}</option>`);
+      }
+      sel.innerHTML = opts.join('');
+    } catch (_) {
+      sel.innerHTML = '<option value="">📁 Thư mục gốc (My Drive)</option>';
+    }
   }
 
   function appendMergeLog(line) {
@@ -1546,7 +1573,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     try {
       if (mode === 'new') {
         setMergeProgress(5, 'Đang tạo thư mục đích trên Google Drive...');
-        const parentId = $('mergeNewParentId').value.trim();
+        const parentId = ($('mergeNewParentSelect') && $('mergeNewParentSelect').value || '').trim();
         const body = { name: destFolderName, mimeType: 'application/vnd.google-apps.folder' };
         if (parentId) body.parents = [parentId];
         const created = await gdriveFetchJson(
@@ -1555,7 +1582,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         );
         destFolderId = created.id;
         destSourceId = makeUuid();
-        destRemotePath = 'Google Drive / ' + destFolderName;
+        const parentLabel = parentId && $('mergeNewParentSelect').selectedOptions[0]
+          ? $('mergeNewParentSelect').selectedOptions[0].textContent.replace(/^📂\s*My Drive\s*\/\s*/, '').trim()
+          : '';
+        destRemotePath = parentLabel ? `Google Drive / ${parentLabel} / ${destFolderName}` : ('Google Drive / ' + destFolderName);
         appendMergeLog(`✓ Tạo thư mục đích "${destFolderName}"`);
       }
 
@@ -1581,10 +1611,18 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         const srcAlb = plan.album;
         let srcFailed = 0;
         for (const file of plan.files) {
+          const currentParents = Array.isArray(file.parents) && file.parents.length > 0
+            ? file.parents
+            : [srcAlb.remoteId];
+          if (currentParents.includes(destFolderId)) {
+            movedGlobal++;
+            continue;
+          }
           const { finalName, renamed } = resolveUniqueFileName(file.name, existingNamesLower);
+          const removeParentsParam = currentParents.join(',');
           const moveUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}` +
             `?addParents=${encodeURIComponent(destFolderId)}` +
-            `&removeParents=${encodeURIComponent(srcAlb.remoteId)}` +
+            `&removeParents=${encodeURIComponent(removeParentsParam)}` +
             `&supportsAllDrives=true&fields=id,name`;
           try {
             await gdriveFetchJson(moveUrl, {
@@ -1597,8 +1635,24 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             setMergeProgress(pct, `Đang chuyển (${movedGlobal}/${totalFilesToMove}): ${finalName}`);
             if (renamed) appendMergeLog(`  ↪ Trùng tên: "${file.name}" → "${finalName}"`);
           } catch (err) {
-            srcFailed++;
-            appendMergeLog(`  ✗ Lỗi "${file.name}": ${err.message}`);
+            // Fallback: if Drive rejects moving (e.g. file owned by another user / shared parent), server-side copy into destFolderId!
+            try {
+              await gdriveFetchJson(
+                `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}/copy?supportsAllDrives=true&fields=id,name`,
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ name: finalName, parents: [destFolderId] })
+                }
+              );
+              movedGlobal++;
+              const pct = totalFilesToMove > 0 ? (28 + (movedGlobal / totalFilesToMove) * 56) : 84;
+              setMergeProgress(pct, `Đang chép (${movedGlobal}/${totalFilesToMove}): ${finalName}`);
+              appendMergeLog(`  ↪ Chép server-side "${finalName}" (file chia sẻ không cho di chuyển trực tiếp)`);
+            } catch (copyErr) {
+              srcFailed++;
+              appendMergeLog(`  ✗ Lỗi "${file.name}": ${copyErr.message}`);
+            }
           }
         }
 
