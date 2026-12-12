@@ -2726,7 +2726,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
 
       // Reuse existing personal saved_source if one already points to createdFolder.id
-      const existingPersonalSource = rawSources.find(
+      const existingPersonalSource = savedSources.find(
         (s) => !s.deleted_at && s.id !== alb.id && String(s.remote_id || '').trim() === createdFolder.id
       );
       const newSourceId = (existingPersonalSource && existingPersonalSource.id) || makeUuid();
