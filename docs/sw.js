@@ -1,6 +1,6 @@
 // Minimal Service Worker enabling desktop PWA installation for Music-C Studio.
 // Always uses network-first so GitHub Pages updates apply immediately.
-const CACHE_NAME = 'music-c-studio-v2.2.0';
+const CACHE_NAME = 'music-c-studio-v2.2.1';
 const APP_SHELL = [
   './studio.html',
   './studio.css',
