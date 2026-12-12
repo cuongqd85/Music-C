@@ -573,14 +573,31 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return files;
   }
 
+  async function fetchAllSupaRows(basePath) {
+    const all = [];
+    const pageSize = 1000;
+    let offset = 0;
+    while (offset < 20000) {
+      const sep = basePath.includes('?') ? '&' : '?';
+      const batch = await supaFetch(`${basePath}${sep}limit=${pageSize}&offset=${offset}`, {
+        headers: authHeaders()
+      });
+      if (!Array.isArray(batch) || batch.length === 0) break;
+      all.push(...batch);
+      if (batch.length < pageSize) break;
+      offset += pageSize;
+    }
+    return all;
+  }
+
   // ===================== DATA SYNC & AGGREGATION =====================
   async function refreshAll() {
     if (!session) return;
     try {
       const [sourcesData, tracksData, lyricsData] = await Promise.all([
-        supaFetch('/rest/v1/saved_sources?deleted_at=is.null&order=updated_at.desc&limit=1000', { headers: authHeaders() }),
-        supaFetch('/rest/v1/tracks?deleted_at=is.null&order=album.asc,title.asc&limit=5000', { headers: authHeaders() }),
-        supaFetch('/rest/v1/track_lyrics?deleted_at=is.null&limit=5000', { headers: authHeaders() }).catch(() => [])
+        fetchAllSupaRows('/rest/v1/saved_sources?deleted_at=is.null&order=updated_at.desc'),
+        fetchAllSupaRows('/rest/v1/tracks?deleted_at=is.null&order=album.asc,title.asc'),
+        fetchAllSupaRows('/rest/v1/track_lyrics?deleted_at=is.null').catch(() => [])
       ]);
       savedSources = Array.isArray(sourcesData) ? sourcesData : [];
       allTracks = Array.isArray(tracksData) ? tracksData : [];
@@ -1014,6 +1031,99 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         </div>
       `;
     }).join('');
+  }
+
+  let isBulkScanning = false;
+
+  async function bulkScanPersonalDriveAlbums() {
+    if (isBulkScanning) return;
+    if (!hasValidDriveToken()) {
+      showToast('Hãy bấm nút Drive để kết nối Google Drive trước khi quét!', true);
+      return;
+    }
+    const targets = albums.filter((a) => a.isPersonalDrive && a.remoteId && a.trackCount === 0);
+    const scanList = targets.length > 0 ? targets : albums.filter((a) => a.isPersonalDrive && a.remoteId);
+    if (scanList.length === 0) {
+      return showToast('Không có thư mục Google Drive cá nhân nào để quét.');
+    }
+
+    isBulkScanning = true;
+    const btn = $('btnBulkScanDrive');
+    const statusEl = $('bulkScanStatus');
+    btn.disabled = true;
+    statusEl.classList.remove('hidden');
+
+    let done = 0;
+    let totalFound = 0;
+    const allNewTracks = [];
+    const existingByRemoteId = new Map();
+    for (const t of allTracks) {
+      if (t.remote_file_id) existingByRemoteId.set(t.remote_file_id, t);
+    }
+    const nowIso = new Date().toISOString();
+    const concurrency = 5;
+    let cursor = 0;
+
+    async function worker() {
+      while (cursor < scanList.length) {
+        const alb = scanList[cursor++];
+        try {
+          const files = await listDriveFolderFiles(alb.remoteId, true);
+          const mapped = files.map((f) => {
+            const prev = existingByRemoteId.get(f.id);
+            return {
+              id: (prev && prev.id) || makeUuid(),
+              user_id: session.user.id,
+              saved_source_id: alb.id,
+              provider: 'google_drive',
+              remote_file_id: f.id,
+              title: (prev && prev.title) || stripAudioExt(f.name) || f.name,
+              artist: (prev && prev.artist) || 'Google Drive',
+              album: alb.name,
+              duration_ms: (prev && prev.duration_ms) || 0,
+              file_size_bytes: Number(f.size || 0),
+              mime_type: f.mimeType || (prev && prev.mime_type) || null,
+              artwork_url: (prev && prev.artwork_url) || f.thumbnailLink || null,
+              updated_at: nowIso,
+              deleted_at: null
+            };
+          });
+          alb.tracks = mapped;
+          alb.trackCount = mapped.length;
+          totalFound += mapped.length;
+          allNewTracks.push(...mapped);
+        } catch (_) {
+          // Skip inaccessible folder
+        } finally {
+          done++;
+          statusEl.textContent = `Đang quét Google Drive: ${done}/${scanList.length} thư mục (tìm thấy ${totalFound} bài hát)...`;
+        }
+      }
+    }
+
+    try {
+      await Promise.all(Array.from({ length: Math.min(concurrency, scanList.length) }, () => worker()));
+
+      if (allNewTracks.length > 0) {
+        statusEl.textContent = `Đang lưu chỉ mục ${allNewTracks.length} bài hát lên Supabase...`;
+        for (let i = 0; i < allNewTracks.length; i += 100) {
+          await supaFetch('/rest/v1/tracks', {
+            method: 'POST',
+            headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
+            body: JSON.stringify(allNewTracks.slice(i, i + 100))
+          }).catch(() => {});
+        }
+      }
+      await refreshAll();
+      statusEl.textContent = `✓ Quét xong ${scanList.length} thư mục Drive: tìm thấy ${totalFound} bài hát và đã lưu chỉ mục lên Supabase!`;
+      showToast(`Đã quét xong ${totalFound} bài hát từ ${scanList.length} Album Drive!`);
+    } catch (e) {
+      statusEl.textContent = 'Lỗi quét Drive: ' + e.message;
+      showToast('Quét Drive thất bại: ' + e.message, true);
+    } finally {
+      isBulkScanning = false;
+      btn.disabled = false;
+    }
   }
 
   function updateMergeFloatingBar() {
@@ -1816,6 +1926,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       $('badgeSmallCount').textContent = String(albums.filter((a) => a.isPersonalDrive && a.trackCount <= mergeThreshold).length);
     });
     $('mergeSearchInput').addEventListener('input', renderMergeView);
+    $('btnBulkScanDrive').addEventListener('click', bulkScanPersonalDriveAlbums);
     $('btnMergeSelectAll').addEventListener('click', () => {
       getFilteredMergeAlbums().filter((a) => a.isPersonalDrive).forEach((a) => mergeSelectedIds.add(a.id));
       renderMergeView();
