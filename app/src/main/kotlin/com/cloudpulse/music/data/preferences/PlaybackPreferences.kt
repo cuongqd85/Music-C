@@ -85,6 +85,14 @@ class PlaybackPreferences(private val appContext: Context) {
     prefs[KEY_AUTO_AI_LYRICS_TV] ?: true
   }
 
+  /**
+   * When `true` (default on Android TV), TV strictly pulls Sources, Tracks, Lyrics & E2E API Keys
+   * from Supabase without pushing stale local TV data back to the cloud. Ignored on Phone/Tablet.
+   */
+  val tvPullOnlySyncFlow: Flow<Boolean> = appContext.playbackDataStore.data.map { prefs ->
+    prefs[KEY_TV_PULL_ONLY_SYNC] ?: true
+  }
+
   val driveQuotaBypassEnabledFlow: Flow<Boolean> = appContext.playbackDataStore.data.map { prefs ->
     prefs[KEY_DRIVE_QUOTA_BYPASS] ?: false
   }
@@ -183,6 +191,12 @@ class PlaybackPreferences(private val appContext: Context) {
     }
   }
 
+  suspend fun saveTvPullOnlySync(enabled: Boolean) {
+    appContext.playbackDataStore.edit { prefs ->
+      prefs[KEY_TV_PULL_ONLY_SYNC] = enabled
+    }
+  }
+
   suspend fun saveDriveQuotaBypassEnabled(enabled: Boolean) {
     appContext.playbackDataStore.edit { prefs ->
       prefs[KEY_DRIVE_QUOTA_BYPASS] = enabled
@@ -237,6 +251,7 @@ class PlaybackPreferences(private val appContext: Context) {
     private val KEY_SYNC_TRACKS_METADATA = booleanPreferencesKey("sync_tracks_metadata")
     private val KEY_SYNC_LYRICS = booleanPreferencesKey("sync_lyrics_enabled")
     private val KEY_AUTO_AI_LYRICS_TV = booleanPreferencesKey("auto_ai_lyrics_tv_enabled")
+    private val KEY_TV_PULL_ONLY_SYNC = booleanPreferencesKey("tv_pull_only_sync_enabled")
     private val KEY_DRIVE_QUOTA_BYPASS = booleanPreferencesKey("drive_quota_bypass_enabled")
     private val KEY_SETTINGS_UPDATED_AT = longPreferencesKey("settings_updated_at_ms")
     private val KEY_SECRETS_UPDATED_AT = longPreferencesKey("secrets_updated_at_ms")

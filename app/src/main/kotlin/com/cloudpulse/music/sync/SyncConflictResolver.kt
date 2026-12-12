@@ -206,17 +206,27 @@ object SyncConflictResolver {
 
   /**
    * Returns local active non-local `SavedSource` rows that are already marked `SYNCED`
-   * (not newly created offline `DIRTY`) yet absent from Supabase's active source snapshot.
+   * (or also `DIRTY` when [includeDirtyWhenPullOnly] is true on Pull-Only Android TV)
+   * yet absent from Supabase's active source snapshot.
    */
   fun findStaleSyncedSources(
     localActiveSources: List<SavedSourceEntity>,
-    remoteActiveSourceIds: Set<String>
+    remoteActiveSourceIds: Set<String>,
+    includeDirtyWhenPullOnly: Boolean = false
   ): List<SavedSourceEntity> = localActiveSources.filter { src ->
     src.deletedAtEpochMs == null &&
       src.sourceType != SourceType.LOCAL_FOLDER.dbValue &&
-      src.syncState == SyncState.SYNCED.name &&
+      (includeDirtyWhenPullOnly || src.syncState == SyncState.SYNCED.name) &&
       src.id !in remoteActiveSourceIds
   }
+
+  /**
+   * Determines whether this device should push local edits (sources, tracks, lyrics, E2E vault)
+   * to Supabase. Phones & tablets always allow 2-way push/pull; Android TV defaults to Pull-Only
+   * (`tvPullOnlyEnabled = true`) so TV never overwrites curated Web Studio / Phone data.
+   */
+  fun shouldPushToCloud(isTvDevice: Boolean, tvPullOnlyEnabled: Boolean): Boolean =
+    !isTvDevice || !tvPullOnlyEnabled
 
   /**
    * Canonical deterministic UUID for a personal cloud folder source, independent of device-local

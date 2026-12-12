@@ -240,6 +240,25 @@ class SyncConflictResolverTest {
     )
     val stale = SyncConflictResolver.findStaleSyncedSources(sources, activeSourceIds)
     assertEquals(listOf("src-stale"), stale.map { it.id })
+
+    // On Pull-Only Android TV, dirty stale cloud sources absent from Supabase are also purged (local folders still kept)
+    val staleTvPullOnly = SyncConflictResolver.findStaleSyncedSources(
+      localActiveSources = sources,
+      remoteActiveSourceIds = activeSourceIds,
+      includeDirtyWhenPullOnly = true
+    )
+    assertEquals(setOf("src-stale", "src-dirty-offline"), staleTvPullOnly.map { it.id }.toSet())
+  }
+
+  @Test
+  fun shouldPushToCloud_allowsPhoneAlwaysAndLocksTvWhenPullOnlyEnabled() {
+    // Phone/Tablet: always 2-way push + pull regardless of TV pull-only flag
+    assertTrue(SyncConflictResolver.shouldPushToCloud(isTvDevice = false, tvPullOnlyEnabled = true))
+    assertTrue(SyncConflictResolver.shouldPushToCloud(isTvDevice = false, tvPullOnlyEnabled = false))
+
+    // Android TV: Pull-Only by default (no push), allows push only when explicitly disabled
+    assertFalse(SyncConflictResolver.shouldPushToCloud(isTvDevice = true, tvPullOnlyEnabled = true))
+    assertTrue(SyncConflictResolver.shouldPushToCloud(isTvDevice = true, tvPullOnlyEnabled = false))
   }
 
   @Test

@@ -96,6 +96,7 @@ fun TvSettingsScreen(
   onConnectGoogleDrive: () -> Unit,
   onSyncNow: () -> Unit,
   onReconcileLibrary: () -> Unit = {},
+  onToggleTvPullOnlySync: (Boolean) -> Unit = {},
   onToggleSyncLyrics: (Boolean) -> Unit = {},
   autoAiLyricsOnTv: Boolean = true,
   onToggleAutoAiLyricsOnTv: (Boolean) -> Unit = {},
@@ -525,6 +526,30 @@ fun TvSettingsScreen(
                       Text("Đăng nhập bằng Email", fontSize = 14.sp)
                     }
                   }
+                }
+              }
+            }
+
+            item {
+              TvSettingsCard(
+                icon = Icons.Rounded.CloudSync,
+                title = "Chế độ TV: Chỉ nhận từ Cloud (Pull-Only)",
+                subtitle = "Mặc định BẬT trên Android TV: chỉ kéo Nguồn Cloud, Bài hát, Lời bài hát & API Keys mới nhất từ Web Studio / Điện thoại về TV — không đẩy ngược dữ liệu cũ từ TV lên Cloud."
+              ) {
+                TvActionButton(
+                  onClick = { onToggleTvPullOnlySync(!syncState.tvPullOnlySync) },
+                  selected = syncState.tvPullOnlySync
+                ) {
+                  Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                  Text(
+                    text = if (syncState.tvPullOnlySync) {
+                      "🔒 TV chỉ nhận từ Cloud: ĐANG BẬT (Khuyên dùng)"
+                    } else {
+                      "TV đồng bộ 2 chiều (Đẩy + Kéo): ĐANG MỞ"
+                    },
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                  )
                 }
               }
             }

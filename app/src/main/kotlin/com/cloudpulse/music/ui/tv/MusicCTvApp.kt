@@ -975,6 +975,9 @@ fun MusicCTvApp(
               onConnectGoogleDrive = { launchGoogleDriveConnectOnTv() },
               onSyncNow = { triggerSyncAndAutoScan() },
               onReconcileLibrary = { triggerReconcileLibrary() },
+              onToggleTvPullOnlySync = { enabled ->
+                scope.launch { cloudSyncManager.setTvPullOnlySync(enabled) }
+              },
               onToggleSyncLyrics = { enabled ->
                 scope.launch { cloudSyncManager.setSyncLyricsEnabled(enabled) }
               },

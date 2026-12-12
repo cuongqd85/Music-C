@@ -78,10 +78,15 @@ data class CloudSyncUiState(
   val errorMessage: String? = null,
   val syncTracksMetadata: Boolean = false,
   val syncLyricsEnabled: Boolean = true,
+  val isTvDevice: Boolean = false,
+  val tvPullOnlySync: Boolean = true,
   val hasSyncPassphrase: Boolean = false,
   val hasRemoteEncryptedVault: Boolean = false,
   val vaultStatusMessage: String? = null
-)
+) {
+  val isPullOnlyActive: Boolean
+    get() = isTvDevice && tvPullOnlySync
+}
 
 data class CloudSyncSummary(
   val pushedCount: Int,
@@ -272,6 +277,8 @@ class CloudSyncManager(
   private val _state = MutableStateFlow(
     CloudSyncUiState(
       isSupabaseConfigured = supabaseClient != null,
+      isTvDevice = isTvDevice,
+      tvPullOnlySync = true,
       hasSyncPassphrase = !secureTokenStore?.getSecret(SECRET_SYNC_VAULT_PASSPHRASE).isNullOrBlank()
     )
   )
@@ -282,11 +289,13 @@ class CloudSyncManager(
       val lastSync = runCatching { playbackPreferences.lastCloudSyncAtFlow.first() }.getOrDefault(0L)
       val syncTracks = runCatching { playbackPreferences.syncTracksMetadataFlow.first() }.getOrDefault(false)
       val syncLyrics = runCatching { playbackPreferences.syncLyricsFlow.first() }.getOrDefault(true)
+      val tvPullOnly = runCatching { playbackPreferences.tvPullOnlySyncFlow.first() }.getOrDefault(true)
       _state.update {
         it.copy(
           lastSyncedAtEpochMs = lastSync,
           syncTracksMetadata = syncTracks,
-          syncLyricsEnabled = syncLyrics
+          syncLyricsEnabled = syncLyrics,
+          tvPullOnlySync = tvPullOnly
         )
       }
     }
@@ -298,6 +307,11 @@ class CloudSyncManager(
     scope.launch {
       playbackPreferences.syncLyricsFlow.collectLatest { enabled ->
         _state.update { it.copy(syncLyricsEnabled = enabled) }
+      }
+    }
+    scope.launch {
+      playbackPreferences.tvPullOnlySyncFlow.collectLatest { enabled ->
+        _state.update { it.copy(tvPullOnlySync = enabled) }
       }
     }
 
@@ -467,6 +481,15 @@ class CloudSyncManager(
     playbackPreferences.saveSyncLyrics(enabled)
   }
 
+  suspend fun setTvPullOnlySync(enabled: Boolean) {
+    playbackPreferences.saveTvPullOnlySync(enabled)
+  }
+
+  private suspend fun isPullOnlyActiveNow(): Boolean {
+    val tvPullOnly = runCatching { playbackPreferences.tvPullOnlySyncFlow.first() }.getOrDefault(true)
+    return !SyncConflictResolver.shouldPushToCloud(isTvDevice = isTvDevice, tvPullOnlyEnabled = tvPullOnly)
+  }
+
   /**
    * Triggers a silent background sync when the user is signed in (e.g. right after deleting a
    * source/album locally so `deleted_at` reaches Supabase immediately for other devices).
@@ -481,10 +504,12 @@ class CloudSyncManager(
   /**
    * Pushes newly scanned/dirty cloud tracks metadata to Supabase (`public.tracks`) so the
    * Web/Desktop Studio Hub immediately sees updated tracks even in Lightweight Sync mode.
+   * Skipped on Pull-Only Android TV so local TV scans never overwrite cloud state.
    */
   suspend fun pushLightweightTracksIndexIfSignedIn(): Int = withContext(Dispatchers.IO) {
     val client = supabaseClient ?: return@withContext 0
     val userId = client.auth.currentUserOrNull()?.id ?: return@withContext 0
+    if (isPullOnlyActiveNow()) return@withContext 0
     syncMutex.withLock {
       runCatching {
         pushSavedSources(client, userId)
@@ -592,22 +617,26 @@ class CloudSyncManager(
         val lastSyncMs = playbackPreferences.lastCloudSyncAtFlow.first()
         val syncTracks = playbackPreferences.syncTracksMetadataFlow.first()
         val syncLyrics = playbackPreferences.syncLyricsFlow.first()
+        val pullOnly = isPullOnlyActiveNow()
         val syncStartedMs = System.currentTimeMillis()
 
-        // 1. PUSH dirty / pending-delete local records (always push cloud_accounts before saved_sources for FK safety)
+        // 1. PUSH dirty / pending-delete local records (skipped on Pull-Only Android TV!)
         var pushed = 0
-        pushed += pushCloudAccounts(client, userId)
-        pushed += pushSavedSources(client, userId)
-        // Always push lightweight cloud tracks index so Web/Desktop Studio stays in sync
-        val indexedTracksPushed = runCatching {
-          pushTracks(client, userId, includeAllActive = false)
-        }.getOrDefault(0)
-        pushed += indexedTracksPushed
-        if (syncTracks) {
-          pushed += pushPlaylists(client, userId)
-          pushed += pushPlaylistTracks(client, userId)
+        var indexedTracksPushed = 0
+        if (!pullOnly) {
+          pushed += pushCloudAccounts(client, userId)
+          pushed += pushSavedSources(client, userId)
+          // Always push lightweight cloud tracks index so Web/Desktop Studio stays in sync
+          indexedTracksPushed = runCatching {
+            pushTracks(client, userId, includeAllActive = false)
+          }.getOrDefault(0)
+          pushed += indexedTracksPushed
+          if (syncTracks) {
+            pushed += pushPlaylists(client, userId)
+            pushed += pushPlaylistTracks(client, userId)
+          }
+          pushed += pushEqPresets(client, userId)
         }
-        pushed += pushEqPresets(client, userId)
 
         // 2. PULL remote changes newer than lastSyncMs
         val sinceIso = if (lastSyncMs > 0L) {
@@ -629,15 +658,19 @@ class CloudSyncManager(
         // 2b. Cross-device Lyrics (.lrc + timing offset) Sync — runs even in Lightweight Mode!
         var lyricsSyncedCount = 0
         if (syncLyrics) {
-          val pushedLyrics = runCatching { pushTrackLyrics(client, userId) }.getOrDefault(0)
+          val pushedLyrics = if (!pullOnly) {
+            runCatching { pushTrackLyrics(client, userId) }.getOrDefault(0)
+          } else {
+            0
+          }
           val pulledLyrics = runCatching { pullTrackLyrics(client, userId, sinceIso) }.getOrDefault(0)
           pushed += pushedLyrics
           pulled += pulledLyrics
           lyricsSyncedCount = pushedLyrics + pulledLyrics
         }
 
-        // 3. 2-way Sync App Settings + Scoped Audio Route Profiles + E2E Vault (`public.user_settings`)
-        val settingsOutcome = syncUserSettingsAndVault(client, userId, syncStartedMs)
+        // 3. Sync App Settings + Scoped Audio Route Profiles + E2E Vault (`public.user_settings`)
+        val settingsOutcome = syncUserSettingsAndVault(client, userId, syncStartedMs, pullOnly = pullOnly)
         val unscannedCount = findUnscannedSyncedSources().size
 
         playbackPreferences.saveLastCloudSyncAt(syncStartedMs)
@@ -651,15 +684,20 @@ class CloudSyncManager(
           removedTrackIds = removedTrackIds,
           indexedTracksPushedCount = indexedTracksPushed
         )
-        val modeTag = if (syncTracks) "Đầy đủ" else "Nhẹ (Nguồn & Chỉ mục)"
+        val modeTag = when {
+          pullOnly -> "🔒 TV chỉ nhận từ Cloud"
+          syncTracks -> "Đầy đủ"
+          else -> "Nhẹ (Nguồn & Chỉ mục)"
+        }
         val secretTag = if (settingsOutcome.syncedSecretsCount > 0) " • ${settingsOutcome.syncedSecretsCount} Key" else ""
         val lyricsTag = if (lyricsSyncedCount > 0) " • $lyricsSyncedCount lời" else ""
         val cleanedTag = if (removedTrackIds.isNotEmpty()) " • Dọn ${removedTrackIds.size} bài đã xóa" else ""
+        val countsPart = if (pullOnly) "Kéo $pulled" else "Đẩy $pushed • Kéo $pulled"
         _state.update {
           it.copy(
             isSyncing = false,
             lastSyncedAtEpochMs = syncStartedMs,
-            lastSyncMessage = "$modeTag: Đẩy $pushed • Kéo $pulled$lyricsTag$secretTag$cleanedTag",
+            lastSyncMessage = "$modeTag: $countsPart$lyricsTag$secretTag$cleanedTag",
             hasRemoteEncryptedVault = settingsOutcome.hasRemoteVault,
             vaultStatusMessage = settingsOutcome.vaultNotice,
             errorMessage = null
@@ -700,11 +738,14 @@ class CloudSyncManager(
       runCatching {
         val syncStartedMs = System.currentTimeMillis()
         val syncLyrics = playbackPreferences.syncLyricsFlow.first()
+        val pullOnly = isPullOnlyActiveNow()
 
-        // 1. Push local pending changes & deletes first so nothing is lost
-        pushCloudAccounts(client, userId)
-        pushSavedSources(client, userId)
-        pushEqPresets(client, userId)
+        // 1. Push local pending changes & deletes first so nothing is lost (skipped on Pull-Only TV)
+        if (!pullOnly) {
+          pushCloudAccounts(client, userId)
+          pushSavedSources(client, userId)
+          pushEqPresets(client, userId)
+        }
 
         // 2. Pull FULL snapshot of cloud_accounts and saved_sources (sinceIso = null)
         val removedTrackIds = mutableSetOf<String>()
@@ -727,7 +768,8 @@ class CloudSyncManager(
         val localActiveSources = database.savedSourceDao().getAllActive()
         val staleSources = SyncConflictResolver.findStaleSyncedSources(
           localActiveSources = localActiveSources,
-          remoteActiveSourceIds = remoteActiveSourceIds
+          remoteActiveSourceIds = remoteActiveSourceIds,
+          includeDirtyWhenPullOnly = pullOnly
         )
         var removedStaleSourcesCount = 0
         for (stale in staleSources) {
@@ -779,16 +821,22 @@ class CloudSyncManager(
           }
         }
 
-        // 6. Push full lightweight tracks index to Supabase for Web/Desktop Studio
-        val pushedTracksIndex = runCatching {
-          pushTracks(client, userId, includeAllActive = true)
-        }.getOrDefault(0)
+        // 6. Push full lightweight tracks index to Supabase for Web/Desktop Studio (skipped on Pull-Only TV)
+        val pushedTracksIndex = if (!pullOnly) {
+          runCatching {
+            pushTracks(client, userId, includeAllActive = true)
+          }.getOrDefault(0)
+        } else {
+          0
+        }
 
         if (syncLyrics) {
-          runCatching { pushTrackLyrics(client, userId) }
+          if (!pullOnly) {
+            runCatching { pushTrackLyrics(client, userId) }
+          }
           runCatching { pullTrackLyrics(client, userId, sinceIso = null) }
         }
-        val settingsOutcome = syncUserSettingsAndVault(client, userId, syncStartedMs)
+        val settingsOutcome = syncUserSettingsAndVault(client, userId, syncStartedMs, pullOnly = pullOnly)
         val unscannedCount = findUnscannedSyncedSources().size
         playbackPreferences.saveLastCloudSyncAt(syncStartedMs)
 
@@ -800,11 +848,16 @@ class CloudSyncManager(
           unscannedSourcesCount = unscannedCount,
           pushedTracksIndexCount = pushedTracksIndex
         )
+        val reconcileMessage = if (pullOnly) {
+          "🔒 TV chỉ nhận từ Cloud: ${summary.activeSourcesCount} nguồn • Dọn ${summary.removedStaleSourcesCount} nguồn cũ, ${summary.removedOrphanTracksCount} bài mồ côi"
+        } else {
+          "Đối chiếu xong: ${summary.activeSourcesCount} nguồn • Dọn ${summary.removedStaleSourcesCount} nguồn cũ, ${summary.removedOrphanTracksCount} bài mồ côi • Đẩy $pushedTracksIndex bài lên Web Hub"
+        }
         _state.update {
           it.copy(
             isSyncing = false,
             lastSyncedAtEpochMs = syncStartedMs,
-            lastSyncMessage = "Đối chiếu xong: ${summary.activeSourcesCount} nguồn • Dọn ${summary.removedStaleSourcesCount} nguồn cũ, ${summary.removedOrphanTracksCount} bài mồ côi • Đẩy $pushedTracksIndex bài lên Web Hub",
+            lastSyncMessage = reconcileMessage,
             hasRemoteEncryptedVault = settingsOutcome.hasRemoteVault,
             vaultStatusMessage = settingsOutcome.vaultNotice,
             errorMessage = null
@@ -835,7 +888,8 @@ class CloudSyncManager(
   private suspend fun syncUserSettingsAndVault(
     client: SupabaseClient,
     userId: String,
-    nowEpochMs: Long
+    nowEpochMs: Long,
+    pullOnly: Boolean = false
   ): SettingsSyncOutcome {
     val remote = client.from("user_settings").select {
       filter { eq("user_id", userId) }
@@ -968,24 +1022,32 @@ class CloudSyncManager(
           val remoteBundle = decrypted.getOrThrow().copy(
             updatedAtEpochMs = maxOf(decrypted.getOrThrow().updatedAtEpochMs, remoteSecretsUpdated)
           )
-          val merged = SyncVaultCrypto.mergeSecretsBundles(localBundle, remoteBundle)
-          applySecretsBundleLocally(merged)
-          playbackPreferences.markSecretsUpdated(merged.updatedAtEpochMs)
-          syncedSecretsCount = merged.totalSecretItems
+          if (pullOnly) {
+            // Pull-Only Android TV: strictly adopt Cloud vault as-is, never merge/push stale local TV keys back
+            applySecretsBundleLocally(remoteBundle)
+            playbackPreferences.markSecretsUpdated(remoteBundle.updatedAtEpochMs)
+            syncedSecretsCount = remoteBundle.totalSecretItems
+            vaultNotice = "🔒 TV đã nhận $syncedSecretsCount khóa E2E từ Cloud"
+          } else {
+            val merged = SyncVaultCrypto.mergeSecretsBundles(localBundle, remoteBundle)
+            applySecretsBundleLocally(merged)
+            playbackPreferences.markSecretsUpdated(merged.updatedAtEpochMs)
+            syncedSecretsCount = merged.totalSecretItems
 
-          val mergedChangedFromRemote = merged.aiKeys != remoteBundle.aiKeys ||
-            merged.fingerprintConfig != remoteBundle.fingerprintConfig ||
-            merged.fshareVip != remoteBundle.fshareVip
-          if (mergedChangedFromRemote && !merged.isEmpty) {
-            finalVaultCiphertext = SyncVaultCrypto.encryptVault(merged, passphrase)
-            finalSecretsUpdatedIso = SyncConflictResolver.epochMsToIso(nowEpochMs)
-            shouldPushRow = true
+            val mergedChangedFromRemote = merged.aiKeys != remoteBundle.aiKeys ||
+              merged.fingerprintConfig != remoteBundle.fingerprintConfig ||
+              merged.fshareVip != remoteBundle.fshareVip
+            if (mergedChangedFromRemote && !merged.isEmpty) {
+              finalVaultCiphertext = SyncVaultCrypto.encryptVault(merged, passphrase)
+              finalSecretsUpdatedIso = SyncConflictResolver.epochMsToIso(nowEpochMs)
+              shouldPushRow = true
+            }
+            vaultNotice = "Đã đồng bộ $syncedSecretsCount khóa mã hóa E2E"
           }
-          vaultNotice = "Đã đồng bộ $syncedSecretsCount khóa mã hóa E2E"
         } else {
           vaultNotice = decrypted.exceptionOrNull()?.message ?: "Sai Mật khẩu đồng bộ khóa"
         }
-      } else if (!localBundle.isEmpty) {
+      } else if (!localBundle.isEmpty && !pullOnly) {
         val stamped = localBundle.copy(updatedAtEpochMs = nowEpochMs)
         finalVaultCiphertext = SyncVaultCrypto.encryptVault(stamped, passphrase)
         finalSecretsUpdatedIso = SyncConflictResolver.epochMsToIso(nowEpochMs)
@@ -1000,7 +1062,7 @@ class CloudSyncManager(
       vaultNotice = "Phát hiện kho API Key mã hóa trên đám mây — nhập Mật khẩu đồng bộ để tải về."
     }
 
-    if (shouldPushRow) {
+    if (shouldPushRow && !pullOnly) {
       val dto = RemoteUserSettingsDto(
         userId = userId,
         themeMode = finalTheme.dbValue,
