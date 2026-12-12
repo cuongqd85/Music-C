@@ -8,7 +8,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" href="./ic_cloudpulse_512.png" />
   <link rel="apple-touch-icon" href="./ic_cloudpulse_512.png" />
-  <link rel="stylesheet" href="./studio.css?v=2.2.2-r9" />
+  <link rel="stylesheet" href="./studio.css?v=2.2.2-r10" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -278,7 +278,10 @@
                 <h3 style="margin: 0;">Danh sách nguồn đã đồng bộ (<span id="sourcesCountInline">0</span>)</h3>
                 <span class="sub">Đồng bộ 2 chiều với tab Nguồn Cloud trên Điện thoại &amp; TV • Lọc, rà soát, sửa link &amp; xóa hàng loạt</span>
               </div>
-              <button id="btnRefreshSources" class="secondary sm">Tải lại</button>
+              <div class="row" style="gap: 8px;">
+                <button id="btnReconcileOrphansSources" class="secondary sm">Dọn bài mồ côi (Reconcile)</button>
+                <button id="btnRefreshSources" class="secondary sm">Tải lại</button>
+              </div>
             </div>
 
             <div class="row" style="margin-bottom: 10px;">
@@ -519,8 +522,9 @@
             <div class="card">
               <h3>Trạng thái Đồng bộ Supabase</h3>
               <div id="syncStatsBox" class="sub" style="margin-bottom: 12px;"></div>
-              <div class="row">
+              <div class="row" style="gap: 8px; flex-wrap: wrap;">
                 <button id="btnSettingsRefresh" class="secondary">Đồng bộ lại ngay</button>
+                <button id="btnReconcileOrphansSettings" class="secondary">Dọn sạch bài mồ côi (Reconcile)</button>
               </div>
             </div>
 
@@ -925,6 +929,6 @@
   <div id="toast" class="toast"></div>
   <audio id="audioEngine" preload="metadata" playsinline></audio>
 
-  <script src="./studio.js?v=2.2.2-r9"></script>
+  <script src="./studio.js?v=2.2.2-r10"></script>
 </body>
 </html>

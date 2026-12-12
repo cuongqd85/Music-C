@@ -1561,8 +1561,21 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     $('badgeLockedLyrics').textContent = String(lockedCount);
 
     const personalCount = albums.filter((a) => a.isPersonalDrive).length;
+    const activeSourceIdSet = new Set(savedSources.map((s) => s.id));
+    const orphanTracksCount = allTracks.filter((t) => !t.saved_source_id || !activeSourceIdSet.has(t.saved_source_id)).length;
+    const orphanNote = orphanTracksCount > 0
+      ? `<br><span style="color: var(--warn, #f5b942);">⚠ Có <b>${orphanTracksCount}</b> bài hát mồ côi (nguồn đã xóa trước đó) — bấm <b>Dọn sạch bài mồ côi (Reconcile)</b> để xóa sạch trên Web, Điện thoại &amp; TV.</span>`
+      : '';
     $('syncStatsBox').innerHTML =
-      `Đã đồng bộ <b>${savedSources.length}</b> nguồn (<b>${personalCount}</b> thư mục Google Drive cá nhân), <b>${allTracks.length}</b> bài hát và <b>${lyricsByFingerprint.size}</b> bản Lyric (<b>${lockedCount}</b> khóa Studio).`;
+      `Đã đồng bộ <b>${savedSources.length}</b> nguồn (<b>${personalCount}</b> thư mục Google Drive cá nhân), <b>${allTracks.length}</b> bài hát và <b>${lyricsByFingerprint.size}</b> bản Lyric (<b>${lockedCount}</b> khóa Studio).${orphanNote}`;
+
+    if (selectedLyricsTrackId && !allTracks.some((t) => t.id === selectedLyricsTrackId)) {
+      selectedLyricsTrackId = null;
+      stopTapSync();
+      $('lyricsActiveEditor').classList.add('hidden');
+      $('lyricsEmptyState').classList.remove('hidden');
+      hideQuotaRecoveryBanner();
+    }
 
     renderLibraryView();
     renderSourcesView();
@@ -1867,6 +1880,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   async function softDeleteSourcesOnSupabase(sourceIds) {
     const nowIso = new Date().toISOString();
+    const deletingSet = new Set(sourceIds);
+    const deletedAlbumNames = new Set(
+      savedSources
+        .filter((s) => deletingSet.has(s.id))
+        .map((s) => String(s.display_name || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const remainingActiveIds = new Set(
+      savedSources.filter((s) => !deletingSet.has(s.id)).map((s) => s.id)
+    );
+
     for (const id of sourceIds) {
       await supaFetch('/rest/v1/saved_sources?id=eq.' + encodeURIComponent(id), {
         method: 'PATCH',
@@ -1878,6 +1902,62 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         headers: authHeaders(),
         body: JSON.stringify({ deleted_at: nowIso, updated_at: nowIso })
       });
+    }
+
+    // Also clean up any legacy/orphaned tracks matching the deleted album name whose source is not active
+    const extraOrphanTrackIds = allTracks
+      .filter((t) => {
+        if (t.saved_source_id && deletingSet.has(t.saved_source_id)) return false;
+        if (t.saved_source_id && remainingActiveIds.has(t.saved_source_id)) return false;
+        const albLower = String(t.album || '').trim().toLowerCase();
+        return albLower && deletedAlbumNames.has(albLower);
+      })
+      .map((t) => t.id);
+
+    for (let i = 0; i < extraOrphanTrackIds.length; i += 80) {
+      const batch = extraOrphanTrackIds.slice(i, i + 80);
+      const inClause = batch.map((tid) => `"${String(tid).replace(/"/g, '')}"`).join(',');
+      await supaFetch('/rest/v1/tracks?id=in.(' + encodeURIComponent(inClause) + ')&deleted_at=is.null', {
+        method: 'PATCH',
+        headers: authHeaders(),
+        body: JSON.stringify({ deleted_at: nowIso, updated_at: nowIso })
+      });
+    }
+  }
+
+  async function reconcileOrphanedTracksOnSupabase() {
+    if (!session) return;
+    await refreshAll();
+    const activeSourceIds = new Set(savedSources.map((s) => s.id));
+    const orphanIds = allTracks
+      .filter((t) => !t.saved_source_id || !activeSourceIds.has(t.saved_source_id))
+      .map((t) => t.id);
+
+    if (orphanIds.length === 0) {
+      showToast('Thư viện đã sạch 100%, không có bài hát mồ côi nào!');
+      return;
+    }
+
+    if (!confirm(
+      `Tìm thấy ${orphanIds.length} bài hát mồ côi (thuộc các nguồn đã xóa trước đó, không còn trong ${savedSources.length} Nguồn Cloud hiện tại).\n\n` +
+      `Xóa sạch ${orphanIds.length} bài này khỏi Supabase để đồng bộ gọn gàng cho Web Studio, Điện thoại & Android TV?`
+    )) return;
+
+    const nowIso = new Date().toISOString();
+    try {
+      for (let i = 0; i < orphanIds.length; i += 80) {
+        const batch = orphanIds.slice(i, i + 80);
+        const inClause = batch.map((tid) => `"${String(tid).replace(/"/g, '')}"`).join(',');
+        await supaFetch('/rest/v1/tracks?id=in.(' + encodeURIComponent(inClause) + ')&deleted_at=is.null', {
+          method: 'PATCH',
+          headers: authHeaders(),
+          body: JSON.stringify({ deleted_at: nowIso, updated_at: nowIso })
+        });
+      }
+      await refreshAll();
+      showToast(`Đã dọn sạch ${orphanIds.length} bài hát mồ côi & đồng bộ Supabase!`);
+    } catch (e) {
+      showToast('Lỗi dọn bài mồ côi: ' + e.message, true);
     }
   }
 
@@ -4201,6 +4281,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     $('btnRefreshAll').addEventListener('click', () => refreshAll().then(() => showToast('Đã đồng bộ lại từ Supabase.')));
     $('btnSettingsRefresh').addEventListener('click', () => refreshAll().then(() => showToast('Đã đồng bộ lại từ Supabase.')));
     $('btnRefreshSources').addEventListener('click', () => refreshAll().then(() => showToast('Đã tải lại danh sách nguồn.')));
+    $('btnReconcileOrphansSources').addEventListener('click', reconcileOrphanedTracksOnSupabase);
+    $('btnReconcileOrphansSettings').addEventListener('click', reconcileOrphanedTracksOnSupabase);
 
     // Account popover + quick shortcuts
     $('btnAccountMenu').addEventListener('click', (e) => {
