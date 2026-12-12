@@ -838,8 +838,8 @@ button.icon-btn.active {
 /* ================= LYRICS STUDIO (BATCH 3) ================= */
 .lyrics-workspace {
   display: grid;
-  grid-template-columns: 320px minmax(0, 1fr);
-  gap: 14px;
+  grid-template-columns: minmax(330px, 370px) minmax(0, 1fr);
+  gap: 16px;
   align-items: start;
 }
 
@@ -851,16 +851,41 @@ button.icon-btn.active {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: calc(100vh - var(--topbar-h) - var(--player-h) - 42px);
-  max-height: calc(100dvh - var(--topbar-h) - var(--player-h) - 42px);
+  height: calc(100vh - var(--topbar-h) - var(--player-h) - 36px);
+  height: calc(100dvh - var(--topbar-h) - var(--player-h) - 36px);
+  min-height: 420px;
+  position: sticky;
+  top: 0;
   overflow: hidden;
 }
 
+.lyrics-track-pane > input,
+.lyrics-track-pane > .chip-bar,
+.lyrics-track-pane > .sub {
+  flex-shrink: 0;
+}
+
+.lyrics-track-pane .chip-bar {
+  flex-wrap: wrap;
+  overflow: visible;
+  padding-bottom: 0;
+  gap: 6px;
+}
+
+.lyrics-track-pane .chip {
+  padding: 5px 10px;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
 .lyrics-track-scroll {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
+  padding-right: 4px;
 }
 
 .lyrics-track-item {
@@ -869,6 +894,7 @@ button.icon-btn.active {
   background: var(--surface-2);
   border: 1px solid transparent;
   cursor: pointer;
+  flex-shrink: 0;
 }
 .lyrics-track-item:hover { background: var(--surface-hover); }
 .lyrics-track-item.active {
@@ -883,8 +909,16 @@ button.icon-btn.active {
   min-width: 0;
 }
 
+#lyricsActiveEditor:not(.hidden) {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 .karaoke-box {
-  height: 210px;
+  height: 240px;
+  min-height: 180px;
+  resize: vertical;
   overflow-y: auto;
   background: var(--bg);
   border: 1px solid var(--border);
@@ -1199,7 +1233,10 @@ input[type="range"] { accent-color: var(--primary); cursor: pointer; height: 4px
     grid-template-columns: 1fr;
   }
   .lyrics-track-pane {
-    max-height: 260px;
+    position: static;
+    height: auto;
+    min-height: 0;
+    max-height: 360px;
   }
 
   .toast {

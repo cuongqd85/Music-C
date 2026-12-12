@@ -8,7 +8,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" href="./ic_cloudpulse_512.png" />
   <link rel="apple-touch-icon" href="./ic_cloudpulse_512.png" />
-  <link rel="stylesheet" href="./studio.css?v=2.2.2-r1" />
+  <link rel="stylesheet" href="./studio.css?v=2.2.2-r3" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -392,11 +392,11 @@
                     <h3 style="margin: 0;">Tìm kiếm nâng cao LRCLIB</h3>
                     <button id="btnSearchLrclib" class="secondary sm">Tìm LRCLIB</button>
                   </div>
-                  <div class="row" style="gap: 8px;">
-                    <div class="col"><input id="lrclibTitle" type="text" placeholder="Tên bài hát" /></div>
-                    <div class="col"><input id="lrclibArtist" type="text" placeholder="Ca sĩ" /></div>
-                    <div style="width: 140px;"><input id="lrclibAlbum" type="text" placeholder="Album (tùy chọn)" /></div>
-                    <div style="width: 96px;"><input id="lrclibDuration" type="number" placeholder="Giây" title="Thời lượng (giây)" /></div>
+                  <div class="row" style="gap: 8px; flex-wrap: wrap;">
+                    <div class="col" style="min-width: 150px;"><input id="lrclibTitle" type="text" placeholder="Tên bài hát" /></div>
+                    <div class="col" style="min-width: 130px;"><input id="lrclibArtist" type="text" placeholder="Ca sĩ" /></div>
+                    <div style="flex: 0 1 150px; min-width: 120px;"><input id="lrclibAlbum" type="text" placeholder="Album (tùy chọn)" /></div>
+                    <div style="flex: 0 0 92px;"><input id="lrclibDuration" type="number" placeholder="Giây" title="Thời lượng (giây)" /></div>
                   </div>
                   <div id="lrclibResultsBox" style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px;"></div>
                 </div>
@@ -906,6 +906,6 @@
   <div id="toast" class="toast"></div>
   <audio id="audioEngine" preload="metadata" playsinline></audio>
 
-  <script src="./studio.js?v=2.2.2-r2"></script>
+  <script src="./studio.js?v=2.2.2-r3"></script>
 </body>
 </html>
