@@ -146,6 +146,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   let mergeThreshold = 2;
   let mergeSelectedIds = new Set();
   let mergeExpandedIds = new Set();
+  let readOnlyAuditMap = new Map(); // albumId -> { status: 'playable' | 'blocked', count, error, folderId }
   let isMerging = false;
 
   // Lyrics Studio state
@@ -1009,15 +1010,32 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const disabled = alb.isPersonalDrive ? '' : 'disabled';
       const roClass = alb.isPersonalDrive ? '' : 'readonly';
       const expanded = mergeExpandedIds.has(alb.id);
-      const badge = alb.isPersonalDrive
-        ? '<span class="pill">Drive cá nhân</span>'
-        : '<span class="pill warn">Chỉ đọc</span>';
+      const audit = readOnlyAuditMap.get(alb.id);
+      let badge;
+      let extraActionBtn = '';
+      if (alb.isPersonalDrive) {
+        badge = '<span class="pill">Drive cá nhân</span>';
+      } else if (audit && audit.status === 'playable') {
+        badge = '<span class="pill">Chỉ đọc · Nghe được</span>';
+        extraActionBtn = `<button class="secondary sm" data-copy-shared="${escapeHtml(alb.id)}">Chép về Drive</button>`;
+      } else if (audit && audit.status === 'blocked') {
+        badge = '<span class="pill danger">Không có quyền nghe · Nên chép về Drive</span>';
+        if (audit.folderId) {
+          extraActionBtn = `<button class="secondary sm" data-copy-shared="${escapeHtml(alb.id)}">Thử chép về Drive</button>`;
+        }
+      } else {
+        badge = '<span class="pill warn">Chỉ đọc</span>';
+        const sharedFolderId = extractSharedDriveFolderId(alb);
+        if (sharedFolderId) {
+          extraActionBtn = `<button class="secondary sm" data-copy-shared="${escapeHtml(alb.id)}">Chép về Drive</button>`;
+        }
+      }
       const previewHtml = expanded
         ? `<div class="merge-preview-body">
             ${alb.tracks.length > 0
               ? alb.tracks.slice(0, 12).map((t, i) => `<div>${i + 1}. ${escapeHtml(t.title)}</div>`).join('') +
                 (alb.tracks.length > 12 ? `<div>… và ${alb.tracks.length - 12} bài khác</div>` : '')
-              : '<div>Chưa có chỉ mục bài hát trên Supabase (khi gom sẽ quét trực tiếp từ Google Drive).</div>'}
+              : '<div>Chưa có chỉ mục bài hát trên Supabase (khi gom hoặc quét sẽ đọc trực tiếp từ Google Drive).</div>'}
           </div>`
         : '';
       return `
@@ -1028,6 +1046,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               <div style="font-weight: 600; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(alb.name)}</div>
               <div class="sub" style="margin-top: 2px;">${badge} · <b>${alb.trackCount} bài</b></div>
             </div>
+            ${extraActionBtn}
             <button class="ghost sm" data-toggle-expand="${escapeHtml(alb.id)}">${expanded ? 'Thu gọn' : 'Xem bài'}</button>
           </div>
           ${previewHtml}
@@ -1163,6 +1182,279 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     } finally {
       isBulkScanning = false;
       btn.disabled = false;
+    }
+  }
+
+  function extractSharedDriveFolderId(alb) {
+    if (!alb) return null;
+    const rid = String(alb.remoteId || '').trim();
+    if (rid && !rid.includes(':') && !rid.includes('/')) return rid;
+    const url = String(alb.streamUrl || '').trim();
+    const m = url.match(/\/folders\/([a-zA-Z0-9_-]{10,})/) || url.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+    return m ? m[1] : null;
+  }
+
+  async function smartAuditAndCleanLibrary() {
+    if (isBulkScanning) return;
+    if (!hasValidDriveToken()) {
+      return showToast('Hãy kết nối Google Drive trước để rà soát & dọn thư viện!', true);
+    }
+    if (!confirm(
+      'Rà soát & Dọn thông minh sẽ:\n' +
+      '• Tự động xóa các thư mục 0 bài (rỗng)\n' +
+      '• Tự động xóa nguồn Chỉ đọc bị trùng tên với Album đã có trên Drive cá nhân\n' +
+      '• Giữ lại nguồn Chỉ đọc vẫn nghe được và cảnh báo nguồn bị chặn quyền để bạn chép về Drive\n\nTiếp tục?'
+    )) return;
+
+    isBulkScanning = true;
+    const btn = $('btnSmartAuditClean');
+    const statusEl = $('bulkScanStatus');
+    btn.disabled = true;
+    statusEl.classList.remove('hidden');
+
+    const emptyPersonalIds = [];
+    const emptyReadOnlyIds = [];
+    const duplicateReadOnlyIds = [];
+    let keptPlayableReadOnly = 0;
+    let blockedReadOnly = 0;
+
+    try {
+      // 1. Verify 0-track personal Drive albums directly on Drive
+      const personalZero = albums.filter((a) => a.isPersonalDrive && a.remoteId && a.trackCount === 0);
+      for (let i = 0; i < personalZero.length; i++) {
+        const alb = personalZero[i];
+        statusEl.textContent = `Kiểm tra thư mục Drive cá nhân rỗng (${i + 1}/${personalZero.length})...`;
+        try {
+          const files = await listDriveFolderFiles(alb.remoteId, true);
+          if (files.length === 0) {
+            emptyPersonalIds.push(alb);
+          }
+        } catch (_) {
+          emptyPersonalIds.push(alb);
+        }
+      }
+
+      const activePersonalNames = new Set(
+        albums
+          .filter((a) => a.isPersonalDrive && a.trackCount > 0)
+          .map((a) => a.name.trim().toLowerCase())
+      );
+
+      // 2. Audit read-only / shared albums
+      const readOnlyAlbums = albums.filter((a) => !a.isPersonalDrive && a.source);
+      const newTracksToSave = [];
+      const nowIso = new Date().toISOString();
+
+      for (let i = 0; i < readOnlyAlbums.length; i++) {
+        const alb = readOnlyAlbums[i];
+        statusEl.textContent = `Đang rà soát nguồn chỉ đọc (${i + 1}/${readOnlyAlbums.length}): ${alb.name}...`;
+        if (activePersonalNames.has(alb.name.trim().toLowerCase())) {
+          duplicateReadOnlyIds.push(alb.id);
+          continue;
+        }
+        const folderId = extractSharedDriveFolderId(alb);
+        if (!folderId) {
+          if (alb.trackCount > 0) {
+            readOnlyAuditMap.set(alb.id, { status: 'playable', count: alb.trackCount, folderId: null });
+            keptPlayableReadOnly++;
+          } else {
+            emptyReadOnlyIds.push(alb.id);
+          }
+          continue;
+        }
+        try {
+          const files = await listDriveFolderFiles(folderId, true);
+          if (files.length === 0) {
+            emptyReadOnlyIds.push(alb.id);
+          } else {
+            readOnlyAuditMap.set(alb.id, { status: 'playable', count: files.length, folderId });
+            keptPlayableReadOnly++;
+            if (alb.trackCount === 0) {
+              const mapped = files.map((f) => ({
+                id: makeUuid(),
+                user_id: session.user.id,
+                saved_source_id: alb.id,
+                provider: 'google_drive',
+                remote_file_id: f.id,
+                title: stripAudioExt(f.name) || f.name,
+                artist: 'Google Drive (Chia sẻ)',
+                album: alb.name,
+                duration_ms: 0,
+                file_size_bytes: Number(f.size || 0),
+                mime_type: f.mimeType || null,
+                artwork_url: f.thumbnailLink || null,
+                is_favorite: false,
+                play_count: 0,
+                last_position_ms: 0,
+                updated_at: nowIso,
+                deleted_at: null
+              }));
+              newTracksToSave.push(...mapped);
+            }
+          }
+        } catch (err) {
+          readOnlyAuditMap.set(alb.id, { status: 'blocked', error: err.message, folderId });
+          blockedReadOnly++;
+        }
+      }
+
+      // 3. Soft-delete empty personal folders (+ trash empty folder on Drive) & duplicate/empty read-only
+      statusEl.textContent = 'Đang dọn thư mục 0 bài & nguồn trùng trên Supabase...';
+      for (const alb of emptyPersonalIds) {
+        try {
+          const anyFiles = await listDriveFolderFiles(alb.remoteId, false);
+          if (anyFiles.length === 0) {
+            await gdriveFetchJson(
+              `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(alb.remoteId)}?supportsAllDrives=true`,
+              { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }
+            ).catch(() => {});
+          }
+        } catch (_) {}
+      }
+
+      const idsToSoftDelete = [
+        ...emptyPersonalIds.map((a) => a.id),
+        ...emptyReadOnlyIds,
+        ...duplicateReadOnlyIds
+      ];
+      if (idsToSoftDelete.length > 0) {
+        await softDeleteSourcesOnSupabase(idsToSoftDelete);
+      }
+
+      if (newTracksToSave.length > 0) {
+        for (let i = 0; i < newTracksToSave.length; i += 80) {
+          await supaFetch('/rest/v1/tracks', {
+            method: 'POST',
+            headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
+            body: JSON.stringify(newTracksToSave.slice(i, i + 80))
+          }).catch(() => {});
+        }
+      }
+
+      await refreshAll();
+      const emptyCount = emptyPersonalIds.length + emptyReadOnlyIds.length;
+      statusEl.textContent =
+        `✓ Dọn xong: xóa ${emptyCount} folder 0 bài, ${duplicateReadOnlyIds.length} nguồn trùng • ` +
+        `Giữ ${keptPlayableReadOnly} nguồn chỉ đọc nghe được` +
+        (blockedReadOnly > 0 ? ` • Cảnh báo ${blockedReadOnly} nguồn không có quyền nghe (nên chép về Drive)` : '');
+      showToast(`Rà soát xong: dọn ${idsToSoftDelete.length} nguồn rỗng/trùng!`);
+    } catch (e) {
+      statusEl.textContent = 'Lỗi rà soát: ' + e.message;
+      showToast('Rà soát thất bại: ' + e.message, true);
+    } finally {
+      isBulkScanning = false;
+      btn.disabled = false;
+    }
+  }
+
+  async function copySharedAlbumToPersonalDrive(albumId) {
+    if (isBulkScanning) return;
+    if (!hasValidDriveToken()) {
+      return showToast('Hãy kết nối Google Drive trước khi chép Album!', true);
+    }
+    const alb = albums.find((a) => a.id === albumId);
+    if (!alb) return;
+    const srcFolderId = extractSharedDriveFolderId(alb);
+    if (!srcFolderId) {
+      return showToast('Nguồn này không phải thư mục Google Drive nên không thể chép tự động.', true);
+    }
+
+    isBulkScanning = true;
+    const statusEl = $('bulkScanStatus');
+    statusEl.classList.remove('hidden');
+    statusEl.textContent = `Đang đọc danh sách bài trong "${alb.name}"...`;
+
+    try {
+      const files = await listDriveFolderFiles(srcFolderId, true);
+      if (files.length === 0) {
+        throw new Error('Thư mục chia sẻ không có file nhạc hoặc không có quyền đọc.');
+      }
+
+      statusEl.textContent = `Đang tạo thư mục "${alb.name}" trên Google Drive cá nhân...`;
+      const createdFolder = await gdriveFetchJson(
+        'https://www.googleapis.com/drive/v3/files?fields=id,name&supportsAllDrives=true',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: alb.name, mimeType: 'application/vnd.google-apps.folder' })
+        }
+      );
+
+      const copiedTracks = [];
+      const nowIso = new Date().toISOString();
+      const newSourceId = makeUuid();
+
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        statusEl.textContent = `Đang chép server-side (${i + 1}/${files.length}): ${f.name}...`;
+        const copied = await gdriveFetchJson(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}/copy?supportsAllDrives=true&fields=id,name,mimeType,size,thumbnailLink`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: f.name, parents: [createdFolder.id] })
+          }
+        );
+        copiedTracks.push({
+          id: makeUuid(),
+          user_id: session.user.id,
+          saved_source_id: newSourceId,
+          provider: 'google_drive',
+          remote_file_id: copied.id,
+          title: stripAudioExt(copied.name) || copied.name,
+          artist: 'Google Drive',
+          album: alb.name,
+          duration_ms: 0,
+          file_size_bytes: Number(copied.size || f.size || 0),
+          mime_type: copied.mimeType || f.mimeType || null,
+          artwork_url: copied.thumbnailLink || null,
+          is_favorite: false,
+          play_count: 0,
+          last_position_ms: 0,
+          updated_at: nowIso,
+          deleted_at: null
+        });
+      }
+
+      statusEl.textContent = `Đang lưu Album mới và xóa nguồn Chỉ đọc cũ để tránh trùng...`;
+      await supaFetch('/rest/v1/saved_sources', {
+        method: 'POST',
+        headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
+        body: JSON.stringify([{
+          id: newSourceId,
+          user_id: session.user.id,
+          source_type: 'folder',
+          display_name: alb.name,
+          remote_id: createdFolder.id,
+          remote_path: 'Google Drive / ' + alb.name,
+          stream_url: null,
+          auto_sync: true,
+          last_scanned_at: null,
+          updated_at: nowIso,
+          deleted_at: null
+        }])
+      });
+
+      for (let i = 0; i < copiedTracks.length; i += 80) {
+        await supaFetch('/rest/v1/tracks', {
+          method: 'POST',
+          headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
+          body: JSON.stringify(copiedTracks.slice(i, i + 80))
+        });
+      }
+
+      // Automatically soft-delete the old read-only source to prevent duplicates!
+      await softDeleteSourcesOnSupabase([alb.id]);
+      readOnlyAuditMap.delete(alb.id);
+      await refreshAll();
+
+      statusEl.textContent = `✓ Đã chép xong "${alb.name}" (${copiedTracks.length} bài) về Drive cá nhân và tự xóa bản Chỉ đọc cũ!`;
+      showToast(`Chép xong "${alb.name}" (${copiedTracks.length} bài) & đã xóa bản cũ!`);
+    } catch (e) {
+      statusEl.textContent = `Lỗi chép "${alb.name}": ${e.message}`;
+      showToast('Chép về Drive thất bại: ' + e.message, true);
+    } finally {
+      isBulkScanning = false;
     }
   }
 
@@ -1967,6 +2259,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     });
     $('mergeSearchInput').addEventListener('input', renderMergeView);
     $('btnBulkScanDrive').addEventListener('click', bulkScanPersonalDriveAlbums);
+    $('btnSmartAuditClean').addEventListener('click', smartAuditAndCleanLibrary);
     $('btnMergeSelectAll').addEventListener('click', () => {
       getFilteredMergeAlbums().filter((a) => a.isPersonalDrive).forEach((a) => mergeSelectedIds.add(a.id));
       renderMergeView();
@@ -1980,6 +2273,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       updateMergeFloatingBar();
     });
     $('mergeAlbumList').addEventListener('click', (e) => {
+      const copyBtn = e.target.closest('[data-copy-shared]');
+      if (copyBtn) {
+        copySharedAlbumToPersonalDrive(copyBtn.dataset.copyShared);
+        return;
+      }
       const exp = e.target.closest('[data-toggle-expand]');
       if (!exp) return;
       const id = exp.dataset.toggleExpand;
