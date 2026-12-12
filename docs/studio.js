@@ -5,7 +5,9 @@ const SUPABASE_URL = 'https://ukyqmabaqqlbumqevofg.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_GcDqKvFcCMr4Czhemmpfnw_gYroRMkU';
 const STORAGE_SESSION_KEY = 'music_c_companion_session_v1';
 const STORAGE_GDRIVE_CLIENT_ID = 'music_c_web_gdrive_client_id_v1';
+const STORAGE_GDRIVE_LINKED_FLAG = 'music_c_web_gdrive_linked_v1';
 const SESSION_GDRIVE_TOKEN_KEY = 'music_c_web_gdrive_token_v1';
+const DEFAULT_GOOGLE_WEB_CLIENT_ID = '907521549005-8868j3fgltj8q81uqu8kgsdu0o2fhdfk.apps.googleusercontent.com';
 
 const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive';
 const AUDIO_EXT_RE = /\.(mp3|flac|wav|m4a|ogg|opus|aac|wma|aiff|alac)$/i;
@@ -444,15 +446,22 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return (data && data.user) || {};
   }
 
-  async function connectGoogleDrive() {
-    const clientId = (localStorage.getItem(STORAGE_GDRIVE_CLIENT_ID) || '').trim();
+  function getEffectiveDriveClientId() {
+    return (localStorage.getItem(STORAGE_GDRIVE_CLIENT_ID) || '').trim() || DEFAULT_GOOGLE_WEB_CLIENT_ID;
+  }
+
+  async function connectGoogleDrive(silent = false) {
+    const clientId = getEffectiveDriveClientId();
     if (!clientId) {
-      switchView('settings');
-      $('googleWebClientIdInput').focus();
-      return showToast('Nhập Google Web OAuth Client ID (hoặc dán Access Token) trong mục Cài đặt.', true);
+      if (!silent) {
+        switchView('settings');
+        showToast('Chưa có Google Web OAuth Client ID.', true);
+      }
+      return;
     }
     if (!window.google || !window.google.accounts || !window.google.accounts.oauth2) {
-      return showToast('Đang tải thư viện Google OAuth, thử lại sau 2 giây...', true);
+      if (!silent) showToast('Đang tải thư viện Google OAuth, thử lại sau 2 giây...', true);
+      return;
     }
     try {
       gisTokenClient = window.google.accounts.oauth2.initTokenClient({
@@ -460,7 +469,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         scope: GDRIVE_SCOPE,
         callback: async (tokenResp) => {
           if (!tokenResp || tokenResp.error || !tokenResp.access_token) {
-            return showToast('Kết nối Google Drive bị hủy: ' + ((tokenResp && tokenResp.error) || 'unknown'), true);
+            if (!silent) {
+              showToast('Kết nối Google Drive bị hủy: ' + ((tokenResp && tokenResp.error) || 'unknown'), true);
+            }
+            return;
           }
           try {
             const user = await fetchDriveUserProfile(tokenResp.access_token);
@@ -471,17 +483,19 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               displayName: user.displayName || ''
             };
             saveDriveAuthToSession();
+            localStorage.setItem(STORAGE_GDRIVE_LINKED_FLAG, '1');
             updateDriveStatusUi();
-            showToast('Đã kết nối Google Drive: ' + (driveAuth.email || 'OK'));
+            if (!silent) showToast('Đã kết nối Google Drive: ' + (driveAuth.email || 'OK'));
             if (openAlbumId) openAlbumDetail(openAlbumId);
           } catch (err) {
-            showToast(err.message, true);
+            if (!silent) showToast(err.message, true);
           }
         }
       });
-      gisTokenClient.requestAccessToken({ prompt: hasValidDriveToken() ? '' : 'consent' });
+      const wasLinked = localStorage.getItem(STORAGE_GDRIVE_LINKED_FLAG) === '1';
+      gisTokenClient.requestAccessToken({ prompt: (silent || wasLinked || hasValidDriveToken()) ? '' : 'consent' });
     } catch (e) {
-      showToast('Không khởi tạo được Google OAuth: ' + e.message, true);
+      if (!silent) showToast('Không khởi tạo được Google OAuth: ' + e.message, true);
     }
   }
 
@@ -508,6 +522,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   function disconnectGoogleDrive() {
     driveAuth = { accessToken: '', expiresAtMs: 0, email: '', displayName: '' };
     sessionStorage.removeItem(SESSION_GDRIVE_TOKEN_KEY);
+    localStorage.removeItem(STORAGE_GDRIVE_LINKED_FLAG);
     updateDriveStatusUi();
     showToast('Đã ngắt kết nối Google Drive.');
   }
@@ -1689,10 +1704,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     $('btnTopbarBack').addEventListener('click', closeAlbumDetail);
 
     // Drive controls
-    $('btnConnectDriveSidebar').addEventListener('click', connectGoogleDrive);
-    $('btnConnectDriveSettings').addEventListener('click', connectGoogleDrive);
-    $('btnTopbarDrive').addEventListener('click', connectGoogleDrive);
-    $('btnHintConnectDrive').addEventListener('click', connectGoogleDrive);
+    $('btnConnectDriveSidebar').addEventListener('click', () => connectGoogleDrive(false));
+    $('btnConnectDriveSettings').addEventListener('click', () => connectGoogleDrive(false));
+    $('btnTopbarDrive').addEventListener('click', () => connectGoogleDrive(false));
+    $('btnHintConnectDrive').addEventListener('click', () => connectGoogleDrive(false));
     $('btnDisconnectDrive').addEventListener('click', disconnectGoogleDrive);
     $('btnSaveGoogleClientId').addEventListener('click', () => {
       const val = $('googleWebClientIdInput').value.trim();
