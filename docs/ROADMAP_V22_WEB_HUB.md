@@ -60,21 +60,21 @@
 ---
 
 ## Batch 3 — Tích hợp Lyrics Studio chuyên sâu vào Web/Desktop Player
-- **Trạng thái**: `[ ] Chưa làm`
+- **Trạng thái**: `[x] Hoàn thành (kèm thiết kế lại toàn diện Responsive Desktop + Mobile cho docs/studio.html)`
 - **Model khuyến nghị**: `Medium`
 - **File trọng tâm**:
-  - `LyricsSyncCodec.kt` (đọc để khớp 100% thuật toán `track_fingerprint`)
-  - `docs/studio.html`, `docs/studio.js`, `docs/studio.css`
+  - `LyricsSyncCodec.kt` (đã đối chiếu khớp 100% thuật toán `track_fingerprint`)
+  - `docs/studio.html`, `docs/studio.js`, `docs/studio.css`, `docs/sw.js`
 - **Nhiệm vụ chi tiết**:
-  - [ ] **Danh sách bài hát cần làm Lyric**: Bộ lọc *"Chưa có Lyric"*, *"Chỉ có lời thường"*, *"Đã có LRC"*, *"🔒 Đã khóa Studio"*; tìm theo tên bài/ca sĩ/album.
-  - [ ] **Tìm kiếm nâng cao LRCLIB**: Tìm theo Tên bài + Ca sĩ + Album + Thời lượng, hiện danh sách kết quả kèm độ lệch thời lượng (giây), xem trước nội dung LRC và nạp vào khung biên tập bằng 1 click.
-  - [ ] **Biên tập & Tap-Sync trực tiếp theo Web Player đang phát**:
+  - [x] **Danh sách bài hát cần làm Lyric**: Bộ lọc *"Tất cả"*, *"Chưa có"*, *"Lời thường"*, *"Có LRC"*, *"Đã khóa Studio"* (`studio_locked`); tìm theo tên bài/ca sĩ/album.
+  - [x] **Tìm kiếm nâng cao LRCLIB**: Tìm theo Tên bài + Ca sĩ + Album + Thời lượng, hiện danh sách kết quả kèm độ lệch thời lượng (giây), xem trước nội dung LRC và nạp vào khung biên tập bằng 1 click.
+  - [x] **Biên tập & Tap-Sync trực tiếp theo Web Player đang phát**:
     - Karaoke Preview chạy highlight thời gian thực theo vị trí `<audio>` (click vào bất kỳ dòng nào để tua nhạc đến đúng giây đó kiểm tra).
-    - Chế độ **Tap-Sync bằng bàn phím**: dán lời thường, nghe nhạc đang phát và nhấn phím `Space` để chấm mốc `[mm:ss.xx]` cho từng dòng; phím mũi tên tua lùi/tới `±3s`; nút dịch toàn bộ offset (`±100ms`, `±500ms`, `±1s`); sửa chính tả trực tiếp.
-  - [ ] **Lưu & Đồng bộ cứng lên App**: Upsert vào bảng `public.track_lyrics` trên Supabase với `source = 'studio_locked'`, khớp chính xác `track_fingerprint` của app Android.
+    - Chế độ **Tap-Sync bằng bàn phím**: dán lời thường, nghe nhạc đang phát và nhấn phím `Space` để chấm mốc `[mm:ss.xx]` cho từng dòng; phím mũi tên `←`/`→` tua lùi/tới `±3s`; nút dịch toàn bộ offset (`±100ms`, `±500ms`, `±1s`); sửa chính tả trực tiếp.
+  - [x] **Lưu & Đồng bộ cứng lên App**: Upsert vào bảng `public.track_lyrics` trên Supabase (`on_conflict=user_id,track_fingerprint`) với `source = 'studio_locked'`, khớp chính xác `track_fingerprint` của app Android.
 - **Tiêu chí hoàn thành (DoD)**:
-  - Thuật toán `track_fingerprint` trong JS khớp 100% với `LyricsSyncCodec.kt` (có kiểm chứng bằng test case mẫu).
-  - Push lên GitHub Pages (`docs/`).
+  - Thuật toán `track_fingerprint` trong JS khớp 100% với `LyricsSyncCodec.kt` (đã kiểm chứng bằng Node assert test).
+  - Giao diện responsive sạch đẹp cho cả Desktop (`>= 900px`) và Mobile (`< 900px`: Bottom Nav + Mini-Player + Full-Screen Now Playing Sheet + 100% SVG icons), push lên GitHub Pages (`docs/`).
 
 ---
 
