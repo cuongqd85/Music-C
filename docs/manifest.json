@@ -1,13 +1,13 @@
 {
-  "name": "Music-C Studio • Desktop Music Hub",
+  "name": "Music-C Studio • Desktop & Mobile Music Hub",
   "short_name": "Music-C Studio",
-  "description": "Nghe nhạc lossless từ Google Drive, quản lý/gom Album nhỏ và đồng bộ Điện thoại ↔ Android TV.",
+  "description": "Nghe nhạc Lossless FLAC/WAV siêu nhẹ từ Google Drive, quản lý nguồn đa Cloud, gom Album, kho API Keys E2E, ghép đôi Android TV & Lyrics Studio.",
   "start_url": "./studio.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#0b1110",
-  "theme_color": "#0b1110",
+  "background_color": "#090e0d",
+  "theme_color": "#090e0d",
   "lang": "vi",
   "icons": [
     {

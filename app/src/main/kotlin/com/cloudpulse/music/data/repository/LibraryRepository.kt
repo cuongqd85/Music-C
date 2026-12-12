@@ -24,6 +24,7 @@ import com.cloudpulse.music.domain.model.CloudProviderType
 import com.cloudpulse.music.domain.model.DownloadState
 import com.cloudpulse.music.domain.model.SourceType
 import com.cloudpulse.music.domain.model.SyncState
+import com.cloudpulse.music.sync.SyncConflictResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -858,10 +859,22 @@ class LibraryRepository(
     ShareLinkSource.DIRECT_URL -> CloudProviderType.DIRECT_URL
   }
 
+  private suspend fun findUsableDriveAccount(
+    preferredAccountId: String?,
+    googleDriveProvider: GoogleDriveProvider
+  ): CloudAccountEntity? {
+    if (!preferredAccountId.isNullOrBlank() && googleDriveProvider.hasValidStoredSession(preferredAccountId)) {
+      database.cloudAccountDao().getById(preferredAccountId)?.let { return it }
+    }
+    val activeDriveAccounts = database.cloudAccountDao()
+      .getActiveAccountsByProvider(CloudProviderType.GOOGLE_DRIVE.dbValue)
+    return activeDriveAccounts.firstOrNull { googleDriveProvider.hasValidStoredSession(it.id) }
+  }
+
   /**
-   * Scans newly synced sources (e.g., added via PC Web Companion with `lastScannedAtEpochMs == null`)
-   * into local Room tracks using the multi-host scanners, and stamps `lastScannedAtEpochMs` so
-   * they are not re-scanned repeatedly.
+   * Scans newly synced sources (e.g., added via Phone or PC Web Companion with `lastScannedAtEpochMs == null`)
+   * into local Room tracks using the authenticated Drive or multi-host scanners, and stamps
+   * local `lastScannedAtEpochMs` so they are not re-scanned repeatedly.
    */
   suspend fun materializeUnscannedSyncedSources(
     sources: List<SavedSourceEntity>,
@@ -872,9 +885,48 @@ class LibraryRepository(
     var scannedSources = 0
     var totalTracks = 0
     for (src in sources) {
+      val remoteFolderId = src.remoteId?.trim()?.takeIf { it.isNotBlank() && !it.contains(':') }
+      val isPersonalDrive = SyncConflictResolver.isPersonalGoogleDriveSource(
+        cloudAccountId = src.cloudAccountId,
+        sourceType = src.sourceType,
+        remoteId = src.remoteId,
+        remotePath = src.remotePath,
+        streamUrl = src.streamUrl
+      )
+
+      // 1. Personal Google Drive source: scan with ANY valid local Drive account (independent of Phone's UUID)
+      if (isPersonalDrive && remoteFolderId != null) {
+        val driveAccount = findUsableDriveAccount(src.cloudAccountId, googleDriveProvider)
+        if (driveAccount != null) {
+          val scannedAlbums = googleDriveProvider.listFolderAlbumsRecursive(
+            accountId = driveAccount.id,
+            rootFolderId = remoteFolderId,
+            rootFolderName = src.displayName,
+            rootPath = src.remotePath ?: "Google Drive / ${src.displayName}"
+          ).getOrNull()
+          if (!scannedAlbums.isNullOrEmpty()) {
+            val resolvedAlbums = FolderAlbumPlanner.resolveDisplayNames(scannedAlbums, src.displayName)
+            val savedTracks = saveCloudFolderAlbums(
+              account = driveAccount,
+              folderAlbums = resolvedAlbums,
+              overrideRootSourceId = src.id,
+              rootFolderId = remoteFolderId,
+              preserveRootSyncStateSynced = true
+            ).getOrNull()
+            if (!savedTracks.isNullOrEmpty()) {
+              val now = System.currentTimeMillis()
+              database.savedSourceDao().updateLocalLastScannedAt(src.id, now)
+              scannedSources++
+              totalTracks += savedTracks.size
+              continue
+            }
+          }
+        }
+      }
+
+      // 2. Fallback: public shared link / multi-host URL source
       val url = src.streamUrl?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
-        ?: src.remoteId?.trim()?.takeIf { it.isNotBlank() && !it.contains(':') }
-          ?.let { "https://drive.google.com/drive/folders/$it" }
+        ?: remoteFolderId?.let { "https://drive.google.com/drive/folders/$it" }
         ?: continue
       val customTitle = src.displayName.trim().takeIf {
         it.isNotBlank() &&
@@ -893,18 +945,7 @@ class LibraryRepository(
 
       if (outcome != null && outcome.tracks.isNotEmpty()) {
         val now = System.currentTimeMillis()
-        // If addSharedLinkOrFolder created new deterministic source row(s) different from PC's UUID,
-        // mark the PC wrapper row as scanned so it stays in sync without rescanning again.
-        val existing = database.savedSourceDao().getByIdIncludingDeleted(src.id)
-        if (existing != null && existing.lastScannedAtEpochMs == null) {
-          database.savedSourceDao().upsert(
-            existing.copy(
-              lastScannedAtEpochMs = now,
-              updatedAtEpochMs = now,
-              syncState = SyncState.DIRTY.name
-            )
-          )
-        }
+        database.savedSourceDao().updateLocalLastScannedAt(src.id, now)
         scannedSources++
         totalTracks += outcome.tracks.size
       }
@@ -1009,18 +1050,25 @@ class LibraryRepository(
   suspend fun saveCloudFolderAlbums(
     account: CloudAccountEntity,
     folderAlbums: List<ScannedFolderAlbum>,
-    artistOverride: String = ""
+    artistOverride: String = "",
+    overrideRootSourceId: String? = null,
+    rootFolderId: String? = null,
+    preserveRootSyncStateSynced: Boolean = false
   ): Result<List<TrackEntity>> = withContext(Dispatchers.IO) {
     runCatching {
       val allSaved = mutableListOf<TrackEntity>()
       for (folderAlbum in folderAlbums) {
+        val isRootMatch = !overrideRootSourceId.isNullOrBlank() &&
+          ((!rootFolderId.isNullOrBlank() && folderAlbum.folderId == rootFolderId) || folderAlbums.size == 1)
         val tracks = saveCloudFolderSourceAndReturnTracks(
           account = account,
           folderId = folderAlbum.folderId,
           folderName = folderAlbum.folderName,
           folderPath = folderAlbum.folderPath,
           audioItems = folderAlbum.audioItems,
-          artistOverride = artistOverride
+          artistOverride = artistOverride,
+          overrideSourceId = if (isRootMatch) overrideRootSourceId else null,
+          preserveSyncStateSynced = isRootMatch && preserveRootSyncStateSynced
         ).getOrThrow()
         allSaved += tracks
       }
@@ -1052,12 +1100,16 @@ class LibraryRepository(
     folderName: String,
     folderPath: String,
     audioItems: List<CloudItem>,
-    artistOverride: String = ""
+    artistOverride: String = "",
+    overrideSourceId: String? = null,
+    preserveSyncStateSynced: Boolean = false
   ): Result<List<TrackEntity>> = withContext(Dispatchers.IO) {
     runCatching {
       val now = System.currentTimeMillis()
       val providerType = CloudProviderType.fromDb(account.provider)
-      val sourceId = UUID.nameUUIDFromBytes("source:${providerType.dbValue}:${account.id}:$folderId".toByteArray()).toString()
+      val sourceId = overrideSourceId?.takeIf { it.isNotBlank() }
+        ?: SyncConflictResolver.canonicalCloudSourceId(providerType.dbValue, folderId)
+      val existingSource = database.savedSourceDao().getByIdIncludingDeleted(sourceId)
 
       database.savedSourceDao().upsert(
         SavedSourceEntity(
@@ -1067,11 +1119,15 @@ class LibraryRepository(
           displayName = folderName,
           remoteId = folderId,
           remotePath = folderPath,
-          autoSync = true,
+          autoSync = existingSource?.autoSync ?: true,
           lastScannedAtEpochMs = now,
-          updatedAtEpochMs = now,
+          updatedAtEpochMs = if (preserveSyncStateSynced && existingSource != null) {
+            existingSource.updatedAtEpochMs
+          } else {
+            now
+          },
           deletedAtEpochMs = null,
-          syncState = SyncState.DIRTY.name
+          syncState = if (preserveSyncStateSynced) SyncState.SYNCED.name else SyncState.DIRTY.name
         )
       )
 
@@ -1120,16 +1176,17 @@ class LibraryRepository(
     runCatching {
       val beforeActiveIds = database.trackDao().getAllActive().map { it.id }.toSet()
 
-      // Case 1: Authenticated Google Drive folder (linked via cloudAccountId + remoteId)
-      val accountId = source.cloudAccountId
-      val remoteFolderId = source.remoteId
-      if (
-        !accountId.isNullOrBlank() &&
-        !remoteFolderId.isNullOrBlank() &&
-        source.streamUrl.isNullOrBlank() &&
-        googleDriveProvider.hasValidStoredSession(accountId)
-      ) {
-        val account = database.cloudAccountDao().getById(accountId)
+      // Case 1: Authenticated Google Drive folder (mapped to any valid local Drive session, not locked to old UUID)
+      val remoteFolderId = source.remoteId?.trim()?.takeIf { it.isNotBlank() && !it.contains(':') }
+      val isPersonalDrive = SyncConflictResolver.isPersonalGoogleDriveSource(
+        cloudAccountId = source.cloudAccountId,
+        sourceType = source.sourceType,
+        remoteId = source.remoteId,
+        remotePath = source.remotePath,
+        streamUrl = source.streamUrl
+      )
+      if (isPersonalDrive && remoteFolderId != null) {
+        val account = findUsableDriveAccount(source.cloudAccountId, googleDriveProvider)
         if (account != null) {
           val scannedAlbums = googleDriveProvider.listFolderAlbumsRecursive(
             accountId = account.id,
@@ -1139,7 +1196,12 @@ class LibraryRepository(
           ).getOrNull()
           if (!scannedAlbums.isNullOrEmpty()) {
             val resolvedAlbums = FolderAlbumPlanner.resolveDisplayNames(scannedAlbums, source.displayName)
-            val savedTracks = saveCloudFolderAlbums(account = account, folderAlbums = resolvedAlbums).getOrThrow()
+            val savedTracks = saveCloudFolderAlbums(
+              account = account,
+              folderAlbums = resolvedAlbums,
+              overrideRootSourceId = source.id,
+              rootFolderId = remoteFolderId
+            ).getOrThrow()
             val newlyAdded = savedTracks.count { it.id !in beforeActiveIds }
             return@runCatching RescanSourceOutcome(
               sourceName = source.displayName,
@@ -1323,7 +1385,7 @@ class LibraryRepository(
     val cleanBaseName = stripAudioExtension(item.name)
     val (parsedArtist, parsedTitle) = splitArtistAndTitle(cleanBaseName, account.accountLabel)
     return TrackEntity(
-      id = UUID.nameUUIDFromBytes("track:${account.provider}:${account.id}:${item.remoteId}".toByteArray()).toString(),
+      id = SyncConflictResolver.canonicalCloudTrackId(account.provider, item.remoteId),
       savedSourceId = savedSourceId,
       cloudAccountId = account.id,
       provider = account.provider,
@@ -1395,43 +1457,81 @@ class LibraryRepository(
   }
 
   /**
-   * Atomically deletes a saved cloud source AND all tracks belonging to it (plus offline cached files)
-   * so Home statistics (`Bài hát`, `Offline`, `Nguồn lưu`, `Nghe gần đây`) update immediately.
+   * Atomically soft-deletes a saved cloud source (plus any duplicate active folder rows with the
+   * same `remoteId`) AND all tracks belonging to it (plus offline cached files) with
+   * `PENDING_DELETE` so Supabase & other devices cascade-delete them cleanly.
    */
   suspend fun deleteSource(sourceId: String): Set<String> = withContext(Dispatchers.IO) {
-    val linkedTracks = database.trackDao().getBySourceId(sourceId)
-    linkedTracks.forEach { track ->
-      track.localFilePath?.let { path -> runCatching { File(path).delete() } }
+    val targetSource = database.savedSourceDao().getByIdIncludingDeleted(sourceId)
+    val allSourceIds = linkedSetOf(sourceId)
+    val remoteId = targetSource?.remoteId?.trim()?.takeIf { it.isNotBlank() }
+    if (targetSource != null && targetSource.sourceType == SourceType.FOLDER.dbValue && remoteId != null) {
+      database.savedSourceDao().getActiveByRemoteId(targetSource.sourceType, remoteId)
+        .forEach { allSourceIds += it.id }
     }
-    val now = System.currentTimeMillis()
-    database.withTransaction {
-      database.trackDao().softDeleteBySourceId(sourceId, now)
-      database.savedSourceDao().softDelete(sourceId, now)
-    }
-    linkedTracks.map { it.id }.toSet()
-  }
 
-  /**
-   * Atomically deletes an entire Album, all its tracks, any linked folder source, and local offline cache files.
-   */
-  suspend fun deleteAlbum(album: AlbumGroup): Set<String> = withContext(Dispatchers.IO) {
-    val trackIds = album.tracks.map { it.id }
-    val sourceIds = album.tracks.mapNotNull { it.savedSourceId }.toMutableSet().apply {
-      album.savedSourceId?.let { add(it) }
+    val removedTrackIds = mutableSetOf<String>()
+    allSourceIds.forEach { srcId ->
+      val linkedTracks = database.trackDao().getBySourceId(srcId)
+      linkedTracks.forEach { track ->
+        track.localFilePath?.let { path -> runCatching { File(path).delete() } }
+        removedTrackIds += track.id
+      }
     }
-    album.tracks.forEach { track ->
-      track.localFilePath?.let { path -> runCatching { File(path).delete() } }
-    }
+
     val now = System.currentTimeMillis()
     database.withTransaction {
-      if (trackIds.isNotEmpty()) {
-        database.trackDao().softDeleteByIds(trackIds, now)
-      }
-      sourceIds.forEach { srcId ->
+      allSourceIds.forEach { srcId ->
+        database.trackDao().softDeleteBySourceId(srcId, now)
         database.savedSourceDao().softDelete(srcId, now)
       }
     }
-    trackIds.toSet()
+    removedTrackIds
+  }
+
+  /**
+   * Atomically soft-deletes an entire Album, all its tracks, any linked folder source (and
+   * duplicate folder rows sharing the same `remoteId`), and local offline cache files.
+   */
+  suspend fun deleteAlbum(album: AlbumGroup): Set<String> = withContext(Dispatchers.IO) {
+    val trackIds = album.tracks.map { it.id }.toMutableSet()
+    val sourceIds = album.tracks.mapNotNull { it.savedSourceId }.toMutableSet().apply {
+      album.savedSourceId?.let { add(it) }
+    }
+    // Also capture any duplicate active folder sources with the same remoteId
+    val expandedSourceIds = LinkedHashSet(sourceIds)
+    sourceIds.forEach { srcId ->
+      val src = database.savedSourceDao().getByIdIncludingDeleted(srcId)
+      val remoteId = src?.remoteId?.trim()?.takeIf { it.isNotBlank() }
+      if (src != null && src.sourceType == SourceType.FOLDER.dbValue && remoteId != null) {
+        database.savedSourceDao().getActiveByRemoteId(src.sourceType, remoteId)
+          .forEach { expandedSourceIds += it.id }
+      }
+    }
+
+    album.tracks.forEach { track ->
+      track.localFilePath?.let { path -> runCatching { File(path).delete() } }
+    }
+    expandedSourceIds.forEach { srcId ->
+      database.trackDao().getBySourceId(srcId).forEach { track ->
+        track.localFilePath?.let { path -> runCatching { File(path).delete() } }
+        trackIds += track.id
+      }
+    }
+
+    val now = System.currentTimeMillis()
+    database.withTransaction {
+      if (trackIds.isNotEmpty()) {
+        trackIds.toList().chunked(200).forEach { batch ->
+          database.trackDao().softDeleteByIds(batch, now)
+        }
+      }
+      expandedSourceIds.forEach { srcId ->
+        database.trackDao().softDeleteBySourceId(srcId, now)
+        database.savedSourceDao().softDelete(srcId, now)
+      }
+    }
+    trackIds
   }
 
   /**

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.FileDownload
@@ -75,6 +76,7 @@ fun CloudSyncCard(
   syncState: CloudSyncUiState,
   onOpenAuthDialog: () -> Unit,
   onSyncNow: () -> Unit,
+  onReconcileLibrary: () -> Unit = {},
   onSignOut: () -> Unit,
   onToggleSyncTracksMetadata: (Boolean) -> Unit,
   onToggleSyncLyrics: (Boolean) -> Unit = {},
@@ -270,6 +272,17 @@ fun CloudSyncCard(
             Text("Đăng xuất")
           }
         }
+
+        // Reconcile & clean orphaned library tracks/sources button
+        OutlinedButton(
+          onClick = onReconcileLibrary,
+          enabled = !syncState.isSyncing && !syncState.isAuthBusy,
+          modifier = Modifier.fillMaxWidth()
+        ) {
+          Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(8.dp))
+          Text("Đồng bộ & Dọn sạch thư viện (Reconcile)")
+        }
       }
 
       Row(
@@ -313,9 +326,9 @@ private fun resolveWebCompanionUrl(): String {
   val repo = BuildConfig.GITHUB_RELEASES_REPO.trim()
   val parts = repo.split("/")
   return if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
-    "https://${parts[0].lowercase()}.github.io/${parts[1]}/companion.html"
+    "https://${parts[0].lowercase()}.github.io/${parts[1]}/studio.html"
   } else {
-    "https://cuongqd85.github.io/Music-C/companion.html"
+    TvPairingCrypto.DEFAULT_COMPANION_BASE_URL
   }
 }
 
@@ -349,7 +362,8 @@ fun LinkTvPairingDialog(
   LaunchedEffect(hasGoogleDriveSession) {
     if (hasGoogleDriveSession) includeDriveSession = true
   }
-  val isCodeValid = remember(codeInput) { TvPairingCrypto.parseDeepLinkPairingCode(codeInput) != null }
+  val parsedCode = remember(codeInput) { TvPairingCrypto.parseDeepLinkPairingCode(codeInput) }
+  val isCodeValid = parsedCode != null
 
   AlertDialog(
     onDismissRequest = { if (!isBusy) onDismiss() },
@@ -357,14 +371,30 @@ fun LinkTvPairingDialog(
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-          text = "Mở Music-C trên Android TV → Cài đặt → Kết nối / Liên kết qua Điện thoại, rồi nhập mã 8 ký tự (dạng XXXX-YYYY) đang hiện trên TV:",
+          text = "Mở Music-C trên Android TV → Cài đặt → Kết nối / Liên kết qua Điện thoại, rồi nhập mã 12 ký tự (dạng XXXX-YYYY-ZZZZ) đang hiện trên TV (vẫn hỗ trợ mã 8 ký tự XXXX-YYYY cũ):",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         OutlinedTextField(
           value = codeInput,
           onValueChange = { codeInput = it.uppercase() },
-          label = { Text("Mã ghép đôi trên TV (VD: H7K2-M9P4)") },
+          label = { Text("Mã ghép đôi trên TV (VD: H7K2-M9P4-Q3W8)") },
+          placeholder = { Text("XXXX-YYYY-ZZZZ hoặc XXXX-YYYY") },
+          supportingText = if (codeInput.isNotBlank()) {
+            {
+              if (parsedCode != null) {
+                val isV2 = TvPairingCrypto.normalizeCode(parsedCode).length == TvPairingCrypto.FULL_CODE_LENGTH_V2
+                Text(
+                  text = if (isV2) "Mã v2 hợp lệ: $parsedCode" else "Mã v1 tương thích ngược: $parsedCode",
+                  color = MaterialTheme.colorScheme.primary
+                )
+              } else {
+                Text("Nhập đủ 12 ký tự (XXXX-YYYY-ZZZZ) hoặc 8 ký tự (XXXX-YYYY)")
+              }
+            }
+          } else {
+            null
+          },
           singleLine = true,
           enabled = !isBusy,
           modifier = Modifier.fillMaxWidth()

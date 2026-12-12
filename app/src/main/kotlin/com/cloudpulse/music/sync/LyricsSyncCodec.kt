@@ -13,12 +13,18 @@ import java.util.UUID
  */
 object LyricsSyncCodec {
 
+  const val SOURCE_STUDIO_LOCKED = "studio_locked"
+
+  const val RANK_STUDIO_LOCKED = 1000
   const val RANK_MANUAL = 500
   const val RANK_USER_PICKED = 400
   const val RANK_AI_FINGERPRINT = 300
   const val RANK_EMBEDDED = 200
   const val RANK_LRCLIB_AUTO = 100
   const val RANK_UNKNOWN = 50
+
+  fun isStudioLocked(rawSource: String?): Boolean =
+    LyricsSourceMeta.decode(rawSource).origin.equals(SOURCE_STUDIO_LOCKED, ignoreCase = true)
 
   fun buildTrackFingerprint(
     provider: String,
@@ -45,6 +51,7 @@ object LyricsSyncCodec {
     val parsed = LyricsSourceMeta.decode(rawSource)
     val origin = parsed.origin.trim().lowercase(Locale.US)
     return when {
+      origin == SOURCE_STUDIO_LOCKED -> RANK_STUDIO_LOCKED
       origin == "manual" -> RANK_MANUAL
       origin == "user_picked" || origin == "lrclib_picked" -> RANK_USER_PICKED
       origin.startsWith("ai") || origin.contains("fingerprint") -> RANK_AI_FINGERPRINT

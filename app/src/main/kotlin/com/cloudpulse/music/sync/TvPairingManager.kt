@@ -102,7 +102,7 @@ class TvPairingManager(
     val repo = BuildConfig.GITHUB_RELEASES_REPO.trim()
     val parts = repo.split("/")
     return if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
-      "https://${parts[0].lowercase()}.github.io/${parts[1]}/companion.html"
+      "https://${parts[0].lowercase()}.github.io/${parts[1]}/studio.html"
     } else {
       TvPairingCrypto.DEFAULT_COMPANION_BASE_URL
     }
@@ -190,7 +190,8 @@ class TvPairingManager(
 
   /**
    * Called on an authenticated Phone: encrypts the user's Supabase session (+ optional E2E passphrase
-   * + optional Google Drive OAuth session) using the 8-char code shown on TV and approves pairing via RPC.
+   * + optional Google Drive OAuth session) using the 12-char v2 (or legacy 8-char v1) code shown on TV
+   * and approves pairing via RPC.
    */
   suspend fun approvePairingCode(
     rawCodeOrUrl: String,
@@ -204,7 +205,7 @@ class TvPairingManager(
         ?: throw IllegalStateException("Bạn cần đăng nhập tài khoản Music-C trước khi liên kết TV.")
 
       val formattedCode = TvPairingCrypto.parseDeepLinkPairingCode(rawCodeOrUrl)
-        ?: throw IllegalArgumentException("Mã ghép đôi TV chưa đúng định dạng (gồm 8 ký tự dạng XXXX-YYYY).")
+        ?: throw IllegalArgumentException("Mã ghép đôi TV chưa đúng định dạng (12 ký tự dạng XXXX-YYYY-ZZZZ hoặc 8 ký tự XXXX-YYYY).")
       val sessionId = TvPairingCrypto.extractSessionId(formattedCode)
 
       val refreshToken = currentSession.refreshToken.takeIf { it.isNotBlank() }

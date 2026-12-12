@@ -21,7 +21,25 @@ class CloudSyncWorker(
       return Result.success()
     }
     return syncManager.syncNow().fold(
-      onSuccess = { Result.success() },
+      onSuccess = { summary ->
+        if (summary.unscannedSourcesCount > 0) {
+          runCatching {
+            val pendingSources = syncManager.findUnscannedSyncedSources()
+            if (pendingSources.isNotEmpty()) {
+              val (scannedCount, _) = app.appContainer.libraryRepository.materializeUnscannedSyncedSources(
+                sources = pendingSources,
+                googleDriveProvider = app.appContainer.googleDriveProvider,
+                multiHostCloudProvider = app.appContainer.multiHostCloudProvider,
+                megaPublicProvider = app.appContainer.megaPublicProvider
+              )
+              if (scannedCount > 0) {
+                syncManager.pushLightweightTracksIndexIfSignedIn()
+              }
+            }
+          }
+        }
+        Result.success()
+      },
       onFailure = { if (runAttemptCount < 2) Result.retry() else Result.failure() }
     )
   }

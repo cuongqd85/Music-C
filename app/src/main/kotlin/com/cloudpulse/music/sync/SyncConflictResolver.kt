@@ -1,7 +1,11 @@
 package com.cloudpulse.music.sync
 
+import com.cloudpulse.music.data.local.CloudAccountEntity
+import com.cloudpulse.music.data.local.SavedSourceEntity
 import com.cloudpulse.music.data.local.TrackEntity
+import com.cloudpulse.music.domain.model.CloudProviderType
 import com.cloudpulse.music.domain.model.DownloadState
+import com.cloudpulse.music.domain.model.SourceType
 import com.cloudpulse.music.domain.model.SyncState
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -102,4 +106,131 @@ object SyncConflictResolver {
       .toList()
     return safeLines.joinToString(" • ").ifBlank { fallback }
   }
+
+  /**
+   * Resolves the best local `cloudAccountId` on this device without depending rigidly on another
+   * device's local UUID. Matches by exact ID -> providerAccountId -> email -> active account for
+   * the same provider -> `null` (so Room FK constraints never fail and Drive rebind can attach later).
+   */
+  fun resolveLocalCloudAccountId(
+    remoteAccountId: String?,
+    remoteProvider: String?,
+    remoteProviderAccountId: String?,
+    remoteAccountEmail: String?,
+    localActiveAccounts: List<CloudAccountEntity>
+  ): String? {
+    val active = localActiveAccounts.filter { it.deletedAtEpochMs == null }
+    if (active.isEmpty()) return null
+
+    val normalizedProvider = remoteProvider?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    val providerScoped = if (normalizedProvider != null) {
+      active.filter { it.provider.equals(normalizedProvider, ignoreCase = true) }
+    } else {
+      active
+    }
+
+    if (!remoteAccountId.isNullOrBlank()) {
+      providerScoped.firstOrNull { it.id == remoteAccountId }?.let { return it.id }
+    }
+    if (!remoteProviderAccountId.isNullOrBlank()) {
+      providerScoped.firstOrNull {
+        it.providerAccountId.equals(remoteProviderAccountId, ignoreCase = true)
+      }?.let { return it.id }
+    }
+    if (!remoteAccountEmail.isNullOrBlank()) {
+      providerScoped.firstOrNull {
+        it.accountEmail.equals(remoteAccountEmail, ignoreCase = true)
+      }?.let { return it.id }
+    }
+    if (normalizedProvider != null) {
+      providerScoped.firstOrNull()?.let { return it.id }
+    }
+    return null
+  }
+
+  /**
+   * Determines whether a pulled `SavedSource` represents a personal Google Drive folder source
+   * (independent of whether `cloudAccountId` was populated on the originating device).
+   */
+  fun isPersonalGoogleDriveSource(
+    cloudAccountId: String?,
+    sourceType: String,
+    remoteId: String?,
+    remotePath: String?,
+    streamUrl: String?
+  ): Boolean {
+    if (sourceType == SourceType.LOCAL_FOLDER.dbValue) return false
+    if (!streamUrl.isNullOrBlank()) return false
+    if (!cloudAccountId.isNullOrBlank()) return true
+    if (!remoteId.isNullOrBlank() && !remoteId.contains(':')) {
+      val path = remotePath.orEmpty()
+      if (path.isBlank() || path.contains("Google Drive", ignoreCase = true)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * Computes the local `lastScannedAtEpochMs` when pulling a `SavedSource` from Supabase.
+   * Never copies the originating device's `lastScannedAt` onto a fresh/empty local device so
+   * auto-scan always populates newly synced sources on Phone & Android TV.
+   */
+  fun resolveLocalLastScannedAtOnPull(
+    local: SavedSourceEntity?,
+    remoteDeletedAtMs: Long?,
+    remoteId: String?,
+    remoteStreamUrl: String?,
+    activeLocalTrackCount: Int
+  ): Long? {
+    if (remoteDeletedAtMs != null) return null
+    if (local == null) return null
+    if (local.deletedAtEpochMs != null) return null
+    if (local.remoteId != remoteId || local.streamUrl != remoteStreamUrl) return null
+    if (activeLocalTrackCount <= 0) return null
+    return local.lastScannedAtEpochMs
+  }
+
+  /**
+   * Returns local active cloud tracks (`provider != local`) whose backing `savedSourceId` is missing
+   * or no longer active — used by Reconcile to purge orphaned albums left over from older versions.
+   */
+  fun findOrphanedCloudTracks(
+    activeCloudTracks: List<TrackEntity>,
+    activeSourceIds: Set<String>
+  ): List<TrackEntity> = activeCloudTracks.filter { track ->
+    track.deletedAtEpochMs == null &&
+      track.provider != CloudProviderType.LOCAL.dbValue &&
+      (track.savedSourceId.isNullOrBlank() || track.savedSourceId !in activeSourceIds)
+  }
+
+  /**
+   * Returns local active non-local `SavedSource` rows that are already marked `SYNCED`
+   * (not newly created offline `DIRTY`) yet absent from Supabase's active source snapshot.
+   */
+  fun findStaleSyncedSources(
+    localActiveSources: List<SavedSourceEntity>,
+    remoteActiveSourceIds: Set<String>
+  ): List<SavedSourceEntity> = localActiveSources.filter { src ->
+    src.deletedAtEpochMs == null &&
+      src.sourceType != SourceType.LOCAL_FOLDER.dbValue &&
+      src.syncState == SyncState.SYNCED.name &&
+      src.id !in remoteActiveSourceIds
+  }
+
+  /**
+   * Canonical deterministic UUID for a personal cloud folder source, independent of device-local
+   * `cloudAccountId` UUIDs so Phone and TV converge on the exact same `saved_sources.id`.
+   */
+  fun canonicalCloudSourceId(providerDbValue: String, folderId: String): String =
+    UUID.nameUUIDFromBytes("source:${providerDbValue.trim().lowercase()}:${folderId.trim()}".toByteArray(Charsets.UTF_8))
+      .toString()
+
+  /**
+   * Canonical deterministic UUID for a cloud track, independent of device-local `cloudAccountId`
+   * UUIDs so Phone, TV, and Web Hub converge on the exact same `tracks.id`.
+   */
+  fun canonicalCloudTrackId(providerDbValue: String, remoteFileId: String): String =
+    UUID.nameUUIDFromBytes("track:${providerDbValue.trim().lowercase()}:${remoteFileId.trim()}".toByteArray(Charsets.UTF_8))
+      .toString()
 }

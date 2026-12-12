@@ -98,6 +98,7 @@ import com.cloudpulse.music.domain.model.AudioFormatHelper
 import com.cloudpulse.music.domain.model.RepeatMode
 import com.cloudpulse.music.playback.PlaybackUiState
 import com.cloudpulse.music.playback.QueueTrackItem
+import com.cloudpulse.music.sync.LyricsSyncCodec
 import com.cloudpulse.music.playback.SleepTimerMode
 import com.cloudpulse.music.ui.player.TrackArtworkBox
 import com.cloudpulse.music.ui.player.formatDurationMs
@@ -125,6 +126,7 @@ fun TvPlayerScreen(
   positionMsFlow: StateFlow<Long> = remember { MutableStateFlow(playbackState.currentPositionMs) },
   isFavorite: Boolean,
   parsedLyrics: ParsedLyrics,
+  lyricsSource: String? = null,
   isLoadingLyrics: Boolean,
   lyricsLoadingMessage: String?,
   lyricsStatusMessage: String?,
@@ -614,6 +616,21 @@ fun TvPlayerScreen(
               horizontalArrangement = Arrangement.spacedBy(6.dp),
               verticalAlignment = Alignment.CenterVertically
             ) {
+              if (LyricsSyncCodec.isStudioLocked(lyricsSource)) {
+                Surface(
+                  shape = RoundedCornerShape(8.dp),
+                  color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                  Text(
+                    text = "🔒 Studio",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    maxLines = 1
+                  )
+                }
+              }
               if (parsedLyrics.isSynced) {
                 TvActionButton(
                   onClick = { onAdjustLyricsOffset(parsedLyrics.offsetMs - 200L) },

@@ -321,6 +321,10 @@ fun CloudPulseApp(appContainer: AppContainer) {
       cloudSyncManager.syncNow()
         .onSuccess { summary ->
           refreshLocalSecretSummaries()
+          if (summary.removedTrackIds.isNotEmpty()) {
+            playbackController.removeTracksFromQueue(summary.removedTrackIds)
+            offlineCacheStats = offlineDownloadManager.calculateCacheStats()
+          }
           var scannedMsg = ""
           if (summary.unscannedSourcesCount > 0) {
             val pendingSources = cloudSyncManager.findUnscannedSyncedSources()
@@ -333,17 +337,55 @@ fun CloudPulseApp(appContainer: AppContainer) {
               )
               if (scannedCount > 0) {
                 scannedMsg = " • Đã tự quét $scannedCount nguồn mới ($addedTracks bài)"
+                cloudSyncManager.pushLightweightTracksIndexIfSignedIn()
               }
             }
           }
           val secretPart = if (summary.syncedSecretsCount > 0) " • ${summary.syncedSecretsCount} Key E2E" else ""
-          val baseMsg = "Đồng bộ xong: đẩy ${summary.pushedCount} • kéo ${summary.pulledCount}$secretPart$scannedMsg"
+          val cleanedPart = if (summary.removedTrackIds.isNotEmpty()) " • Dọn ${summary.removedTrackIds.size} bài đã xóa" else ""
+          val baseMsg = "Đồng bộ xong: đẩy ${summary.pushedCount} • kéo ${summary.pulledCount}$secretPart$cleanedPart$scannedMsg"
           snackbarHostState.showSnackbar(
             if (!prefixNotice.isNullOrBlank()) "$prefixNotice — $baseMsg" else baseMsg
           )
         }
         .onFailure { err ->
           snackbarHostState.showSnackbar(err.localizedMessage ?: "Đồng bộ thất bại")
+        }
+    }
+  }
+
+  fun triggerLibraryReconcile() {
+    scope.launch {
+      cloudSyncManager.reconcileLibraryWithCloud()
+        .onSuccess { summary ->
+          refreshLocalSecretSummaries()
+          if (summary.removedTrackIds.isNotEmpty()) {
+            playbackController.removeTracksFromQueue(summary.removedTrackIds)
+            offlineCacheStats = offlineDownloadManager.calculateCacheStats()
+          }
+          var scannedMsg = ""
+          if (summary.unscannedSourcesCount > 0) {
+            val pendingSources = cloudSyncManager.findUnscannedSyncedSources()
+            if (pendingSources.isNotEmpty()) {
+              val (scannedCount, addedTracks) = libraryRepo.materializeUnscannedSyncedSources(
+                sources = pendingSources,
+                googleDriveProvider = googleDriveProvider,
+                multiHostCloudProvider = multiHostCloudProvider,
+                megaPublicProvider = megaPublicProvider
+              )
+              if (scannedCount > 0) {
+                scannedMsg = " • Quét $scannedCount nguồn mới ($addedTracks bài)"
+                cloudSyncManager.pushLightweightTracksIndexIfSignedIn()
+              }
+            }
+          }
+          snackbarHostState.showSnackbar(
+            "Dọn sạch xong: ${summary.activeSourcesCount} nguồn hoạt động • " +
+              "Xóa ${summary.removedStaleSourcesCount} nguồn cũ, ${summary.removedOrphanTracksCount} bài mồ côi$scannedMsg"
+          )
+        }
+        .onFailure { err ->
+          snackbarHostState.showSnackbar(err.localizedMessage ?: "Đối chiếu & dọn sạch thư viện thất bại")
         }
     }
   }
@@ -1029,6 +1071,7 @@ fun CloudPulseApp(appContainer: AppContainer) {
           },
           onOpenCloudAuth = { showCloudAuthDialog = true },
           onSyncCloudNow = { triggerCloudSyncWithAutoScan() },
+          onReconcileLibrary = { triggerLibraryReconcile() },
           onSignOutCloud = {
             scope.launch {
               cloudSyncManager.signOut()
@@ -1372,7 +1415,7 @@ fun CloudPulseApp(appContainer: AppContainer) {
                 showCloudAuthDialog = false
                 snackbarHostState.showSnackbar(msg)
                 if (cloudSyncManager.state.value.isSignedIn) {
-                  cloudSyncManager.syncNow()
+                  triggerCloudSyncWithAutoScan()
                 }
               }
               .onFailure { err ->
@@ -1497,6 +1540,7 @@ fun CloudPulseApp(appContainer: AppContainer) {
               playbackController.removeTracksFromQueue(removedIds)
               if (selectedAlbumKey == albumToDelete.key) selectedAlbumKey = null
               offlineCacheStats = offlineDownloadManager.calculateCacheStats()
+              cloudSyncManager.triggerBackgroundSyncIfSignedIn()
               snackbarHostState.showSnackbar("Đã xóa Album \"${albumToDelete.name}\" (${removedIds.size} bài hát)")
             }
           }) {
@@ -1526,6 +1570,7 @@ fun CloudPulseApp(appContainer: AppContainer) {
               val removedIds = libraryRepo.deleteSource(sourceToDelete.id)
               playbackController.removeTracksFromQueue(removedIds)
               offlineCacheStats = offlineDownloadManager.calculateCacheStats()
+              cloudSyncManager.triggerBackgroundSyncIfSignedIn()
               snackbarHostState.showSnackbar(
                 "Đã xóa nguồn \"${sourceToDelete.displayName}\" và ${removedIds.size} bài hát liên quan"
               )
@@ -1560,6 +1605,7 @@ fun CloudPulseApp(appContainer: AppContainer) {
                 val removedIds = libraryRepo.deleteAlbumsBatch(albumsToDelete)
                 playbackController.removeTracksFromQueue(removedIds)
                 offlineCacheStats = offlineDownloadManager.calculateCacheStats()
+                cloudSyncManager.triggerBackgroundSyncIfSignedIn()
                 snackbarHostState.showSnackbar("Đã xóa ${albumsToDelete.size} Album (${removedIds.size} bài hát)")
               }
             },
@@ -1593,6 +1639,7 @@ fun CloudPulseApp(appContainer: AppContainer) {
                 val removedIds = libraryRepo.deleteSourcesBatch(sourcesToDelete.map { it.id })
                 playbackController.removeTracksFromQueue(removedIds)
                 offlineCacheStats = offlineDownloadManager.calculateCacheStats()
+                cloudSyncManager.triggerBackgroundSyncIfSignedIn()
                 snackbarHostState.showSnackbar("Đã xóa ${sourcesToDelete.size} nguồn (${removedIds.size} bài hát)")
               }
             },
@@ -1626,6 +1673,7 @@ fun CloudPulseApp(appContainer: AppContainer) {
                 val removedIds = libraryRepo.deleteSourcesBatch(group.sources.map { it.id })
                 playbackController.removeTracksFromQueue(removedIds)
                 offlineCacheStats = offlineDownloadManager.calculateCacheStats()
+                cloudSyncManager.triggerBackgroundSyncIfSignedIn()
                 snackbarHostState.showSnackbar(
                   "Đã xóa nhóm \"${group.originLabel}\" (${group.sources.size} nguồn, ${removedIds.size} bài hát)"
                 )
@@ -4101,6 +4149,7 @@ private fun SettingsTab(
   onStartUpdateDownload: (AppReleaseInfo) -> Unit,
   onOpenCloudAuth: () -> Unit,
   onSyncCloudNow: () -> Unit,
+  onReconcileLibrary: () -> Unit = {},
   onSignOutCloud: () -> Unit,
   onToggleSyncTracksMetadata: (Boolean) -> Unit,
   onToggleSyncLyrics: (Boolean) -> Unit = {},
@@ -4490,6 +4539,7 @@ private fun SettingsTab(
         syncState = cloudSyncState,
         onOpenAuthDialog = onOpenCloudAuth,
         onSyncNow = onSyncCloudNow,
+        onReconcileLibrary = onReconcileLibrary,
         onSignOut = onSignOutCloud,
         onToggleSyncTracksMetadata = onToggleSyncTracksMetadata,
         onToggleSyncLyrics = onToggleSyncLyrics,

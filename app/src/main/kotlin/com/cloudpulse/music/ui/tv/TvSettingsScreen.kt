@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.CloudSync
@@ -94,6 +95,7 @@ fun TvSettingsScreen(
   onOpenEmailLoginDialog: () -> Unit,
   onConnectGoogleDrive: () -> Unit,
   onSyncNow: () -> Unit,
+  onReconcileLibrary: () -> Unit = {},
   onToggleSyncLyrics: (Boolean) -> Unit = {},
   autoAiLyricsOnTv: Boolean = true,
   onToggleAutoAiLyricsOnTv: (Boolean) -> Unit = {},
@@ -485,6 +487,14 @@ fun TvSettingsScreen(
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                       )
+                    }
+
+                    TvActionButton(
+                      onClick = onReconcileLibrary,
+                      enabled = !syncState.isSyncing && !isRescanning && !syncState.isAuthBusy
+                    ) {
+                      Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                      Text("Đồng bộ & Dọn sạch (Reconcile)", fontSize = 14.sp)
                     }
 
                     TvActionButton(

@@ -65,7 +65,29 @@ interface SavedSourceDao {
   @Query("UPDATE saved_sources SET deleted_at = :deletedAt, updated_at = :deletedAt, sync_state = 'PENDING_DELETE' WHERE id = :sourceId")
   suspend fun softDelete(sourceId: String, deletedAt: Long = System.currentTimeMillis())
 
-  @Query("UPDATE saved_sources SET cloud_account_id = :accountId WHERE deleted_at IS NULL AND (cloud_account_id IS NULL OR cloud_account_id = '') AND stream_url IS NULL AND remote_id IS NOT NULL")
+  @Query("UPDATE saved_sources SET deleted_at = :deletedAt, updated_at = :deletedAt, sync_state = 'SYNCED' WHERE id = :sourceId")
+  suspend fun markRemoteDeleted(sourceId: String, deletedAt: Long = System.currentTimeMillis())
+
+  @Query("UPDATE saved_sources SET last_scanned_at = :scannedAt WHERE id = :sourceId")
+  suspend fun updateLocalLastScannedAt(sourceId: String, scannedAt: Long?)
+
+  @Query("SELECT * FROM saved_sources WHERE deleted_at IS NULL AND source_type = :sourceType AND remote_id = :remoteId")
+  suspend fun getActiveByRemoteId(sourceType: String, remoteId: String): List<SavedSourceEntity>
+
+  @Query(
+    """
+    UPDATE saved_sources
+    SET cloud_account_id = :accountId
+    WHERE deleted_at IS NULL
+      AND stream_url IS NULL
+      AND remote_id IS NOT NULL
+      AND (
+        cloud_account_id IS NULL
+        OR cloud_account_id = ''
+        OR cloud_account_id NOT IN (SELECT id FROM cloud_accounts WHERE deleted_at IS NULL)
+      )
+    """
+  )
   suspend fun rebindOrphanedDriveSources(accountId: String)
 }
 
@@ -159,7 +181,20 @@ interface TrackDao {
   @Query("SELECT * FROM tracks WHERE id = :trackId LIMIT 1")
   suspend fun getById(trackId: String): TrackEntity?
 
-  @Query("UPDATE tracks SET cloud_account_id = :accountId WHERE deleted_at IS NULL AND provider = 'google_drive' AND (cloud_account_id IS NULL OR cloud_account_id = '') AND remote_file_id NOT LIKE 'http%'")
+  @Query(
+    """
+    UPDATE tracks
+    SET cloud_account_id = :accountId
+    WHERE deleted_at IS NULL
+      AND provider = 'google_drive'
+      AND remote_file_id NOT LIKE 'http%'
+      AND (
+        cloud_account_id IS NULL
+        OR cloud_account_id = ''
+        OR cloud_account_id NOT IN (SELECT id FROM cloud_accounts WHERE deleted_at IS NULL)
+      )
+    """
+  )
   suspend fun rebindOrphanedDriveTracks(accountId: String)
 
   @Query("SELECT * FROM tracks WHERE deleted_at IS NULL AND provider != 'local' AND local_file_path IS NOT NULL")
@@ -279,6 +314,12 @@ interface TrackDao {
   @Query("SELECT * FROM tracks WHERE saved_source_id = :sourceId AND deleted_at IS NULL")
   suspend fun getBySourceId(sourceId: String): List<TrackEntity>
 
+  @Query("SELECT COUNT(*) FROM tracks WHERE saved_source_id = :sourceId AND deleted_at IS NULL")
+  suspend fun countActiveBySourceId(sourceId: String): Int
+
+  @Query("SELECT * FROM tracks WHERE deleted_at IS NULL AND provider != 'local'")
+  suspend fun getAllActiveCloudTracks(): List<TrackEntity>
+
   @Query(
     """
     UPDATE tracks
@@ -293,11 +334,31 @@ interface TrackDao {
     """
     UPDATE tracks
     SET deleted_at = :timestampMs, local_file_path = NULL, download_state = 'NOT_DOWNLOADED',
+        updated_at = :timestampMs, sync_state = 'SYNCED'
+    WHERE saved_source_id = :sourceId AND deleted_at IS NULL
+    """
+  )
+  suspend fun cascadeRemoteDeleteBySourceId(sourceId: String, timestampMs: Long = System.currentTimeMillis())
+
+  @Query(
+    """
+    UPDATE tracks
+    SET deleted_at = :timestampMs, local_file_path = NULL, download_state = 'NOT_DOWNLOADED',
         updated_at = :timestampMs, sync_state = 'PENDING_DELETE'
     WHERE id IN (:trackIds) AND deleted_at IS NULL
     """
   )
   suspend fun softDeleteByIds(trackIds: List<String>, timestampMs: Long = System.currentTimeMillis())
+
+  @Query(
+    """
+    UPDATE tracks
+    SET deleted_at = :timestampMs, local_file_path = NULL, download_state = 'NOT_DOWNLOADED',
+        updated_at = :timestampMs, sync_state = 'SYNCED'
+    WHERE id IN (:trackIds) AND deleted_at IS NULL
+    """
+  )
+  suspend fun markRemoteDeletedByIds(trackIds: List<String>, timestampMs: Long = System.currentTimeMillis())
 
   @Query("SELECT * FROM tracks WHERE sync_state IN ('DIRTY', 'PENDING_DELETE') AND provider != 'local'")
   suspend fun getPendingSyncCloudTracks(): List<TrackEntity>

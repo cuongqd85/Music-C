@@ -1,9 +1,10 @@
 'use strict';
 
-// ===================== SHARED CONFIG (matches docs/companion.html) =====================
+// ===================== SHARED CONFIG =====================
 const SUPABASE_URL = 'https://ukyqmabaqqlbumqevofg.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_GcDqKvFcCMr4Czhemmpfnw_gYroRMkU';
 const STORAGE_SESSION_KEY = 'music_c_companion_session_v1';
+const SESSION_PASS_KEY = 'music_c_e2e_passphrase_tab_v1';
 const STORAGE_GDRIVE_CLIENT_ID = 'music_c_web_gdrive_client_id_v1';
 const STORAGE_GDRIVE_LINKED_FLAG = 'music_c_web_gdrive_linked_v1';
 const SESSION_GDRIVE_TOKEN_KEY = 'music_c_web_gdrive_token_v1';
@@ -11,11 +12,28 @@ const DEFAULT_GOOGLE_WEB_CLIENT_ID = '907521549005-8868j3fgltj8q81uqu8kgsdu0o2fh
 
 const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive';
 const AUDIO_EXT_RE = /\.(mp3|flac|wav|m4a|ogg|opus|aac|wma|aiff|alac)$/i;
+const LYRICS_SOURCE_SEP = '\u001F';
+const TV_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const DEFAULT_FSHARE_APP_KEY = 'dMnqMMMeMpNctkG342970096';
+
+const VAULT_MIN_ITER = 10000;
+const VAULT_MAX_ITER = 600000;
+const VAULT_DEFAULT_ITER = 120000;
+const TV_PAIR_V1_ITER = 100000;
+const TV_PAIR_V2_ITER = 210000;
+
+const PROVIDER_DEFAULTS = {
+  GEMINI: { model: 'auto', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', label: 'Google Gemini' },
+  GROQ: { model: 'auto', baseUrl: 'https://api.groq.com/openai/v1', label: 'Groq' },
+  OPENROUTER: { model: 'google/gemini-2.5-flash', baseUrl: 'https://openrouter.ai/api/v1', label: 'OpenRouter' },
+  OPENAI: { model: 'gpt-4o-mini', baseUrl: 'https://api.openai.com/v1', label: 'OpenAI' },
+  OPENAI_COMPATIBLE: { model: 'gpt-4o-mini', baseUrl: '', label: 'OpenAI-Compatible' }
+};
 
 const SVG_PLAY = '<polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/>';
 const SVG_PAUSE = '<rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none"/>';
 
-// ===================== PURE HELPERS (100% parity with Android LyricsSyncCodec.kt) =====================
+// ===================== PURE HELPERS (100% parity with Android + testable in Node) =====================
 function normalizeKeyPart(raw) {
   return String(raw || '').trim().toLowerCase().replace(/\s+/g, ' ');
 }
@@ -29,6 +47,23 @@ function buildTrackFingerprint(provider, remoteFileId, title = '', artist = '') 
   const normTitle = normalizeKeyPart(title);
   const normArtist = normalizeKeyPart(artist);
   return `local:${normTitle}|${normArtist}`;
+}
+
+function parseLyricsSourceMeta(rawSource) {
+  const raw = String(rawSource || '').trim();
+  if (!raw) {
+    return { origin: '', matchedTitle: null, matchedArtist: null, isStudioLocked: false };
+  }
+  const parts = raw.split(LYRICS_SOURCE_SEP);
+  const origin = String(parts[0] || '').trim();
+  const matchedTitle = parts[1] && parts[1].trim() ? parts[1].trim() : null;
+  const matchedArtist = parts[2] && parts[2].trim() ? parts[2].trim() : null;
+  return {
+    origin,
+    matchedTitle,
+    matchedArtist,
+    isStudioLocked: origin.toLowerCase() === 'studio_locked'
+  };
 }
 
 function formatLrcTimestamp(sec) {
@@ -111,14 +146,439 @@ function resolveUniqueFileName(originalName, existingLowerSet) {
   }
 }
 
+function debounce(fn, delayMs = 180) {
+  let timer = null;
+  return function debounced(...args) {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn.apply(this, args), delayMs);
+  };
+}
+
+function appendOrderTieBreaker(basePath) {
+  const raw = String(basePath || '');
+  const qIdx = raw.indexOf('?');
+  if (qIdx < 0) return `${raw}?order=id.asc`;
+  const pathPart = raw.slice(0, qIdx);
+  const queryPart = raw.slice(qIdx + 1);
+  const pairs = queryPart ? queryPart.split('&') : [];
+  let hasOrder = false;
+  const nextPairs = pairs.map((p) => {
+    if (!p.startsWith('order=')) return p;
+    hasOrder = true;
+    const val = p.slice('order='.length);
+    const clauses = val.split(',').map((s) => s.trim()).filter(Boolean);
+    const hasIdOrder = clauses.some((c) => /^id\.(asc|desc)(\.nulls(first|last))?$/i.test(c));
+    if (!hasIdOrder) clauses.push('id.asc');
+    return 'order=' + clauses.join(',');
+  });
+  if (!hasOrder) nextPairs.push('order=id.asc');
+  return `${pathPart}?${nextPairs.join('&')}`;
+}
+
+function classifyLink(rawUrl) {
+  const u = String(rawUrl || '').trim();
+  const low = u.toLowerCase();
+  if (low.includes('drive.google.com')) {
+    const isFolder = low.includes('/folders/') || low.includes('folderview');
+    return { host: 'Google Drive', isFolder, sourceType: isFolder ? 'folder' : 'direct_url' };
+  }
+  if (low.includes('1drv.ms') || low.includes('onedrive.live.com') || low.includes('sharepoint.com')) {
+    const isFolder = low.includes('/f/') || low.includes('/:f:/');
+    return { host: 'OneDrive', isFolder, sourceType: isFolder ? 'folder' : 'direct_url' };
+  }
+  if (low.includes('mega.nz') || low.includes('mega.co.nz')) {
+    const isFolder = low.includes('/folder/') || low.includes('#f!');
+    return { host: 'MEGA', isFolder, sourceType: isFolder ? 'folder' : 'direct_url' };
+  }
+  if (low.includes('mediafire.com')) {
+    const isFolder = low.includes('/folder/');
+    return { host: 'MediaFire', isFolder, sourceType: isFolder ? 'folder' : 'direct_url' };
+  }
+  if (low.includes('fshare.vn')) {
+    const isFolder = low.includes('/folder/');
+    return { host: 'Fshare', isFolder, sourceType: isFolder ? 'folder' : 'direct_url' };
+  }
+  if (low.includes('dropbox.com') || low.includes('dropboxusercontent.com')) {
+    return { host: 'Dropbox', isFolder: false, sourceType: 'direct_url' };
+  }
+  return { host: 'HTTPS', isFolder: false, sourceType: 'direct_url' };
+}
+
+function resolveRootOriginLabel(src) {
+  const path = String((src && src.remote_path) || '').trim();
+  if (!path) return null;
+  const segs = path.split('/').map((s) => s.trim()).filter(Boolean);
+  if (segs.length >= 3) return `${segs[0]} / ${segs[1]}`;
+  if (segs.length === 2) return segs[0];
+  return null;
+}
+
+const GENERIC_ALBUM_NAME_SET = new Set([
+  'album', 'music', 'nhac', 'nhạc', 'nhac vang', 'nhạc vàng', 'nhac tre', 'nhạc trẻ',
+  'nhac tru tinh', 'nhạc trữ tình', 'bolero', 'lossless', 'flac', 'wav', 'mp3', 'hi-res', 'hires',
+  'tuyen tap', 'tuyển tập', 'best of', 'greatest hits', 'collection', 'various', 'various artists',
+  'unknown', 'unknown album', 'new folder', 'downloads', 'audio', 'songs', 'tracks', 'favorites'
+]);
+
+function normalizeSimpleText(str) {
+  return String(str || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isGenericAlbumName(name) {
+  const rawLower = String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const norm = normalizeSimpleText(name);
+  if (!norm || norm.length < 4) return true;
+  if (GENERIC_ALBUM_NAME_SET.has(rawLower) || GENERIC_ALBUM_NAME_SET.has(norm)) return true;
+  if (/^(cd|disc|disk|vol|volume|part|tap|album|folder|track|phan)\s*0*\d{1,3}$/i.test(norm)) return true;
+  if (/^\d{1,4}$/.test(norm)) return true;
+  return false;
+}
+
+function extractSharedDriveFolderIdPure(alb) {
+  if (!alb) return null;
+  const rid = String(alb.remoteId || (alb.source && alb.source.remote_id) || '').trim();
+  if (rid && !rid.includes(':') && !rid.includes('/')) return rid;
+  const url = String(alb.streamUrl || (alb.source && alb.source.stream_url) || '').trim();
+  const m = url.match(/\/folders\/([a-zA-Z0-9_-]{10,})/) || url.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+  return m ? m[1] : null;
+}
+
+function isSafeDuplicateReadOnlySource(readOnlyAlb, personalAlbums, scannedReadOnlyTitles = null) {
+  if (!readOnlyAlb || !Array.isArray(personalAlbums) || personalAlbums.length === 0) return false;
+  const roFolderId = extractSharedDriveFolderIdPure(readOnlyAlb);
+
+  // 1. Exact Drive folder ID match -> definitely the exact same Drive folder
+  if (roFolderId) {
+    for (const p of personalAlbums) {
+      if (p && p.isPersonalDrive && p.remoteId && p.remoteId === roFolderId) {
+        return true;
+      }
+    }
+  }
+
+  // 2. Never delete solely on generic/common album names (e.g. "CD1", "Nhạc Vàng", "Vol 1", "FLAC")
+  if (isGenericAlbumName(readOnlyAlb.name)) return false;
+
+  const roNormName = normalizeSimpleText(readOnlyAlb.name);
+  const candidates = personalAlbums.filter(
+    (p) => p && p.isPersonalDrive && p.trackCount > 0 && normalizeSimpleText(p.name) === roNormName
+  );
+  if (candidates.length === 0) return false;
+
+  // 3. Require verifiable track overlap (>= 60%) so two distinct albums with same title are never deleted
+  const roTitles = Array.isArray(scannedReadOnlyTitles) && scannedReadOnlyTitles.length > 0
+    ? scannedReadOnlyTitles.map((t) => normalizeSimpleText(String(t || '').replace(AUDIO_EXT_RE, ''))).filter(Boolean)
+    : (readOnlyAlb.tracks || []).map((t) => normalizeSimpleText(t.title)).filter(Boolean);
+
+  if (roTitles.length === 0) return false;
+
+  for (const p of candidates) {
+    const pTitleSet = new Set((p.tracks || []).map((t) => normalizeSimpleText(t.title)).filter(Boolean));
+    if (pTitleSet.size === 0) continue;
+    let matches = 0;
+    for (const rt of roTitles) {
+      if (pTitleSet.has(rt)) matches++;
+    }
+    const overlapRatio = matches / roTitles.length;
+    if (overlapRatio >= 0.6) return true;
+  }
+  return false;
+}
+
+// ===================== WEB CRYPTO HELPERS (NODE + BROWSER COMPATIBLE) =====================
+function getCryptoSubtle() {
+  const c = typeof globalThis !== 'undefined' ? globalThis.crypto : null;
+  if (!c || !c.subtle) {
+    throw new Error('Trình duyệt khóa Web Crypto API (hãy mở qua HTTPS hoặc localhost:8765).');
+  }
+  return { cryptoObj: c, subtle: c.subtle };
+}
+
+function bytesToB64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function b64ToBytes(b64) {
+  if (typeof b64 !== 'string' || !b64.trim()) {
+    throw new Error('Chuỗi Base64 không hợp lệ.');
+  }
+  const bin = atob(b64.trim());
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function deriveAesGcmKey(passphrase, saltBytes, iterations) {
+  const { subtle } = getCryptoSubtle();
+  const enc = new TextEncoder();
+  const baseKey = await subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+  return subtle.deriveKey(
+    { name: 'PBKDF2', salt: saltBytes, iterations, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+function validateVaultEnvelope(env, allowedVersions = [1]) {
+  if (!env || typeof env !== 'object' || Array.isArray(env)) {
+    throw new Error('Gói mã hóa E2E không đúng định dạng JSON.');
+  }
+  const v = Number(env.v);
+  if (!Number.isInteger(v) || !allowedVersions.includes(v)) {
+    throw new Error(`Phiên bản gói mã hóa v${String(env.v)} không được hỗ trợ.`);
+  }
+  if (env.kdf && env.kdf !== 'PBKDF2-SHA256') {
+    throw new Error(`Thuật toán KDF "${env.kdf}" không được hỗ trợ.`);
+  }
+  const iter = Number(env.iter);
+  if (!Number.isInteger(iter) || iter < VAULT_MIN_ITER || iter > VAULT_MAX_ITER) {
+    throw new Error(`Số vòng PBKDF2 (${String(env.iter)}) nằm ngoài ngưỡng an toàn [${VAULT_MIN_ITER}..${VAULT_MAX_ITER}].`);
+  }
+  if (typeof env.salt !== 'string' || typeof env.iv !== 'string' || typeof env.ct !== 'string') {
+    throw new Error('Thiếu dữ liệu mã hóa (salt/iv/ct).');
+  }
+  const salt = b64ToBytes(env.salt);
+  const iv = b64ToBytes(env.iv);
+  const ct = b64ToBytes(env.ct);
+  if (salt.length < 8 || iv.length !== 12 || ct.length < 16) {
+    throw new Error('Kích thước tham số AES-GCM không hợp lệ.');
+  }
+  return { v, iter, salt, iv, ct };
+}
+
+async function encryptVaultJs(bundle, passphrase) {
+  const cleanPass = String(passphrase || '').trim();
+  if (cleanPass.length < 4) throw new Error('Mật khẩu đồng bộ cần ít nhất 4 ký tự.');
+  const { cryptoObj, subtle } = getCryptoSubtle();
+  const salt = cryptoObj.getRandomValues(new Uint8Array(16));
+  const iv = cryptoObj.getRandomValues(new Uint8Array(12));
+  const iterations = VAULT_DEFAULT_ITER;
+  const key = await deriveAesGcmKey(cleanPass, salt, iterations);
+  const plainBytes = new TextEncoder().encode(JSON.stringify(bundle));
+  const ctBuf = await subtle.encrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, plainBytes);
+  return JSON.stringify({
+    v: 1,
+    kdf: 'PBKDF2-SHA256',
+    iter: iterations,
+    salt: bytesToB64(salt),
+    iv: bytesToB64(iv),
+    ct: bytesToB64(new Uint8Array(ctBuf))
+  });
+}
+
+async function decryptVaultJs(envelopeStr, passphrase) {
+  const cleanPass = String(passphrase || '').trim();
+  if (!cleanPass) throw new Error('Vui lòng nhập Mật khẩu đồng bộ khóa.');
+  const env = JSON.parse(String(envelopeStr || ''));
+  const { iter, salt, iv, ct } = validateVaultEnvelope(env, [1]);
+  const { subtle } = getCryptoSubtle();
+  const key = await deriveAesGcmKey(cleanPass, salt, iter);
+  const plainBuf = await subtle.decrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, ct);
+  return JSON.parse(new TextDecoder().decode(plainBuf));
+}
+
+function createEmptyVault() {
+  return {
+    aiKeys: [],
+    fingerprintConfig: { auddApiToken: '', acrHost: '', acrAccessKey: '', acrAccessSecret: '' },
+    fshareVip: null,
+    updatedAtEpochMs: 0
+  };
+}
+
+function mergeSecretsBundlesJs(localBundle, remoteBundle, deletedAiKeySet = new Set()) {
+  const local = localBundle || createEmptyVault();
+  const remote = remoteBundle || createEmptyVault();
+  const remoteIsNewer = Number(remote.updatedAtEpochMs || 0) >= Number(local.updatedAtEpochMs || 0);
+  const primary = remoteIsNewer ? remote : local;
+  const secondary = remoteIsNewer ? local : remote;
+
+  const mergedMap = new Map();
+  for (const entry of (Array.isArray(secondary.aiKeys) ? secondary.aiKeys : [])) {
+    const keyVal = String(entry && entry.apiKey || '').trim();
+    const prov = String(entry && entry.provider || '').trim();
+    if (!keyVal || !prov) continue;
+    const dedupKey = `${prov}:${keyVal}`;
+    if (deletedAiKeySet.has(dedupKey)) continue;
+    mergedMap.set(dedupKey, entry);
+  }
+  for (const entry of (Array.isArray(primary.aiKeys) ? primary.aiKeys : [])) {
+    const keyVal = String(entry && entry.apiKey || '').trim();
+    const prov = String(entry && entry.provider || '').trim();
+    if (!keyVal || !prov) continue;
+    const dedupKey = `${prov}:${keyVal}`;
+    if (deletedAiKeySet.has(dedupKey)) continue;
+    mergedMap.set(dedupKey, entry);
+  }
+
+  const pFp = primary.fingerprintConfig || {};
+  const sFp = secondary.fingerprintConfig || {};
+  const pickNonBlank = (a, b) => (String(a || '').trim() ? String(a).trim() : String(b || '').trim());
+
+  const mergedFp = {
+    auddApiToken: pickNonBlank(pFp.auddApiToken, sFp.auddApiToken),
+    acrHost: pickNonBlank(pFp.acrHost, sFp.acrHost),
+    acrAccessKey: pickNonBlank(pFp.acrAccessKey, sFp.acrAccessKey),
+    acrAccessSecret: pickNonBlank(pFp.acrAccessSecret, sFp.acrAccessSecret)
+  };
+
+  const hasValidFshare = (f) => Boolean(f && String(f.email || '').trim() && String(f.password || '').length > 0);
+  const mergedFshare = hasValidFshare(primary.fshareVip)
+    ? primary.fshareVip
+    : (hasValidFshare(secondary.fshareVip) ? secondary.fshareVip : null);
+
+  return {
+    aiKeys: Array.from(mergedMap.values()),
+    fingerprintConfig: mergedFp,
+    fshareVip: mergedFshare,
+    updatedAtEpochMs: Math.max(
+      Number(local.updatedAtEpochMs || 0),
+      Number(remote.updatedAtEpochMs || 0),
+      Date.now()
+    )
+  };
+}
+
+function mergeUserSettingsPayload(latestRemoteRow, userId, patch, nowIso) {
+  const base = latestRemoteRow && typeof latestRemoteRow === 'object' ? { ...latestRemoteRow } : {};
+  return {
+    ...base,
+    user_id: userId,
+    theme_mode: patch.theme_mode !== undefined ? patch.theme_mode : (base.theme_mode || 'system'),
+    dynamic_color: patch.dynamic_color !== undefined ? patch.dynamic_color : (base.dynamic_color !== false),
+    crossfade_ms: patch.crossfade_ms !== undefined ? patch.crossfade_ms : (base.crossfade_ms || 0),
+    skip_silence_enabled: patch.skip_silence_enabled !== undefined ? patch.skip_silence_enabled : Boolean(base.skip_silence_enabled),
+    playback_speed: patch.playback_speed !== undefined ? patch.playback_speed : (base.playback_speed || 1.0),
+    sync_tracks_metadata: patch.sync_tracks_metadata !== undefined ? patch.sync_tracks_metadata : Boolean(base.sync_tracks_metadata),
+    eq_settings: base.eq_settings !== undefined ? base.eq_settings : {},
+    last_handoff: base.last_handoff !== undefined ? base.last_handoff : null,
+    encrypted_secrets_vault: patch.encrypted_secrets_vault !== undefined
+      ? patch.encrypted_secrets_vault
+      : (base.encrypted_secrets_vault || null),
+    secrets_updated_at: patch.secrets_updated_at !== undefined
+      ? patch.secrets_updated_at
+      : (base.secrets_updated_at || null),
+    updated_at: nowIso
+  };
+}
+
+// ===================== ANDROID TV PAIRING CRYPTO (v1 + v2 BACKWARDS-COMPATIBLE) =====================
+function normalizeTvCode(raw) {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .split('')
+    .filter((ch) => TV_CODE_ALPHABET.includes(ch))
+    .join('');
+}
+
+function formatTvCode(raw) {
+  const clean = normalizeTvCode(raw);
+  if (clean.length === 12) return `${clean.slice(0, 4)}-${clean.slice(4, 8)}-${clean.slice(8, 12)}`;
+  if (clean.length === 8) return `${clean.slice(0, 4)}-${clean.slice(4, 8)}`;
+  return clean;
+}
+
+function parseTvPairingInput(rawInput) {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return null;
+  let candidate = trimmed;
+  if (/tvpair=/i.test(trimmed)) {
+    try {
+      const qStart = trimmed.indexOf('?');
+      const params = new URLSearchParams(qStart >= 0 ? trimmed.slice(qStart + 1).split('#')[0] : trimmed);
+      candidate = params.get('tvPair') || params.get('tvpair') || trimmed;
+    } catch (_) {}
+  }
+  const cleanCode = normalizeTvCode(candidate);
+  if (cleanCode.length !== 8 && cleanCode.length !== 12) return null;
+  const version = cleanCode.length === 12 ? 2 : 1;
+  return {
+    version,
+    cleanCode,
+    displayCode: formatTvCode(cleanCode),
+    sessionId: cleanCode.slice(0, 6)
+  };
+}
+
+async function encryptTvPairingPayloadJs(payloadObj, rawCodeOrParsed) {
+  const parsed = typeof rawCodeOrParsed === 'string'
+    ? parseTvPairingInput(rawCodeOrParsed)
+    : rawCodeOrParsed;
+  if (!parsed || (parsed.version !== 1 && parsed.version !== 2)) {
+    throw new Error('Mã ghép đôi TV phải gồm 8 ký tự (XXXX-YYYY) hoặc 12 ký tự (XXXX-YYYY-ZZZZ).');
+  }
+  const { cryptoObj, subtle } = getCryptoSubtle();
+  const salt = cryptoObj.getRandomValues(new Uint8Array(16));
+  const iv = cryptoObj.getRandomValues(new Uint8Array(12));
+  const iterations = parsed.version === 2 ? TV_PAIR_V2_ITER : TV_PAIR_V1_ITER;
+  const domainSuffix = parsed.version === 2 ? ':music-c-tv-pair-v2' : ':music-c-tv-pair-v1';
+  const secretInput = parsed.cleanCode + domainSuffix;
+  const key = await deriveAesGcmKey(secretInput, salt, iterations);
+  const plainBytes = new TextEncoder().encode(JSON.stringify(payloadObj));
+  const ctBuf = await subtle.encrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, plainBytes);
+  return JSON.stringify({
+    v: parsed.version,
+    kdf: 'PBKDF2-SHA256',
+    iter: iterations,
+    salt: bytesToB64(salt),
+    iv: bytesToB64(iv),
+    ct: bytesToB64(new Uint8Array(ctBuf))
+  });
+}
+
+async function decryptTvPairingPayloadJs(envelopeStr, rawCode) {
+  const parsed = parseTvPairingInput(rawCode);
+  if (!parsed) throw new Error('Mã ghép đôi TV không hợp lệ.');
+  const env = JSON.parse(String(envelopeStr || ''));
+  const { v, iter, salt, iv, ct } = validateVaultEnvelope(env, [1, 2]);
+  if (v === 2 && parsed.cleanCode.length !== 12) {
+    throw new Error('Gói ghép đôi v2 yêu cầu mã TV 12 ký tự.');
+  }
+  const domainSuffix = v === 2 ? ':music-c-tv-pair-v2' : ':music-c-tv-pair-v1';
+  const { subtle } = getCryptoSubtle();
+  const key = await deriveAesGcmKey(parsed.cleanCode + domainSuffix, salt, iter);
+  const plainBuf = await subtle.decrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, ct);
+  return JSON.parse(new TextDecoder().decode(plainBuf));
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     buildTrackFingerprint,
+    parseLyricsSourceMeta,
     parseLrcLines,
     stripLrcTimestamps,
     shiftLrcOffset,
     formatLrcTimestamp,
-    resolveUniqueFileName
+    resolveUniqueFileName,
+    debounce,
+    appendOrderTieBreaker,
+    classifyLink,
+    resolveRootOriginLabel,
+    isGenericAlbumName,
+    isSafeDuplicateReadOnlySource,
+    validateVaultEnvelope,
+    encryptVaultJs,
+    decryptVaultJs,
+    mergeSecretsBundlesJs,
+    mergeUserSettingsPayload,
+    normalizeTvCode,
+    formatTvCode,
+    parseTvPairingInput,
+    encryptTvPairingPayloadJs,
+    decryptTvPairingPayloadJs
   };
 }
 
@@ -131,23 +591,40 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   let allTracks = [];
   let lyricsByFingerprint = new Map();
   let albums = [];
+  let currentSettingsRow = null;
 
-  let activeView = 'library';
+  let activeView = 'library'; // 'library' | 'sources' | 'merge' | 'lyrics' | 'settings'
+  let activeSettingsSubtab = 'general'; // 'general' | 'keys' | 'tv'
   let librarySubtab = 'albums'; // 'albums' | 'tracks' | 'favorites'
   let libraryFilter = 'all';
   let openAlbumId = null;
 
+  // Multi-Cloud Sources state (merged from Companion)
+  let selectedSourceIds = new Set();
+  let expandedGroupKeys = new Set();
+  let groupSourcesMode = true;
+
+  // E2E API Keys Vault state (merged from Companion)
+  let unlockedVault = createEmptyVault();
+  let isVaultUnlocked = false;
+  let lastLoadedVaultEnvelope = null;
+  let vaultDeletedAiKeys = new Set();
+
+  // Android TV Pairing state
+  let pendingTvPairCode = null;
+
   // Drive OAuth state
   let driveAuth = { accessToken: '', expiresAtMs: 0, email: '', displayName: '' };
-  let gisTokenClient = null;
+  let activeDriveRefreshPromise = null;
   let deferredPwaPrompt = null;
 
   // Merge Organizer state
   let mergeThreshold = 2;
   let mergeSelectedIds = new Set();
   let mergeExpandedIds = new Set();
-  let readOnlyAuditMap = new Map(); // albumId -> { status: 'playable' | 'blocked', count, error, folderId }
+  let readOnlyAuditMap = new Map(); // albumId -> { status: 'playable' | 'blocked' | 'error', count, error, folderId }
   let isMerging = false;
+  let isBulkScanning = false;
 
   // Lyrics Studio state
   let lyricsFilter = 'all';
@@ -164,6 +641,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   let isShuffle = false;
   let repeatMode = 'off'; // 'off' | 'all' | 'one'
   let activeObjectUrl = null;
+  let activePlaybackRequestId = 0;
+  let activePlaybackAbortController = null;
   let isSeeking = false;
   let lastVolume = 0.9;
 
@@ -286,15 +765,103 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const fp = buildTrackFingerprint(track.provider, track.remote_file_id, track.title, track.artist);
     const row = lyricsByFingerprint.get(fp);
     if (!row) return { status: 'none', label: 'Chưa có', pillClass: 'muted', row: null, fp };
-    const src = String(row.source || '').toLowerCase();
+    const meta = parseLyricsSourceMeta(row.source);
     const hasSynced = Boolean(row.synced_lrc && row.synced_lrc.trim());
     const hasPlain = Boolean(row.plain_lyrics && row.plain_lyrics.trim());
-    if (src === 'studio_locked') {
-      return { status: 'locked', label: 'Khóa Studio', pillClass: 'lock', row, fp };
+    if (meta.isStudioLocked) {
+      return { status: 'locked', label: 'Khóa Studio', pillClass: 'lock', row, fp, meta };
     }
-    if (hasSynced) return { status: 'lrc', label: 'Có LRC', pillClass: '', row, fp };
-    if (hasPlain) return { status: 'plain', label: 'Lời thường', pillClass: 'warn', row, fp };
-    return { status: 'none', label: 'Chưa có', pillClass: 'muted', row, fp };
+    if (hasSynced) return { status: 'lrc', label: 'Có LRC', pillClass: '', row, fp, meta };
+    if (hasPlain) return { status: 'plain', label: 'Lời thường', pillClass: 'warn', row, fp, meta };
+    return { status: 'none', label: 'Chưa có', pillClass: 'muted', row, fp, meta };
+  }
+
+  function sleepMs(ms, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal && signal.aborted) return reject(new DOMException('Aborted', 'AbortError'));
+      const timer = setTimeout(resolve, ms);
+      if (signal) {
+        signal.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(new DOMException('Aborted', 'AbortError'));
+        }, { once: true });
+      }
+    });
+  }
+
+  // ===================== SERVICE WORKER TOKEN SYNC =====================
+  async function postSwMessageWithReply(message, timeoutMs = 1500) {
+    if (!('serviceWorker' in navigator)) return null;
+    const target = navigator.serviceWorker.controller ||
+      (await navigator.serviceWorker.getRegistration().then((r) => r && r.active).catch(() => null));
+    if (!target) return null;
+    return new Promise((resolve) => {
+      const ch = new MessageChannel();
+      let done = false;
+      const finish = (res) => {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        resolve(res);
+      };
+      const t = setTimeout(() => finish(null), timeoutMs);
+      ch.port1.onmessage = (ev) => finish(ev.data || null);
+      try {
+        target.postMessage(message, [ch.port2]);
+      } catch (_) {
+        finish(null);
+      }
+    });
+  }
+
+  async function syncDriveTokenToSw() {
+    if (!driveAuth.accessToken) return false;
+    const res = await postSwMessageWithReply({
+      type: 'SET_DRIVE_TOKEN',
+      token: driveAuth.accessToken,
+      expiresAtMs: driveAuth.expiresAtMs || 0
+    });
+    return Boolean(res && res.ok);
+  }
+
+  async function clearDriveTokenInSw() {
+    await postSwMessageWithReply({ type: 'CLEAR_DRIVE_TOKEN' }).catch(() => {});
+  }
+
+  function setupServiceWorkerBridge() {
+    if (!('serviceWorker' in navigator) || window.location.protocol === 'file:') return;
+    navigator.serviceWorker.register('./sw.js').then(() => {
+      if (hasValidDriveToken()) syncDriveTokenToSw();
+    }).catch(() => {});
+
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hasValidDriveToken()) syncDriveTokenToSw();
+    });
+
+    navigator.serviceWorker.addEventListener('message', async (event) => {
+      const data = event.data || {};
+      const replyPort = event.ports && event.ports[0];
+      if (data.type !== 'REQUEST_DRIVE_TOKEN' || !replyPort) return;
+      try {
+        if (!data.forceRefresh && hasValidDriveToken()) {
+          replyPort.postMessage({
+            token: driveAuth.accessToken,
+            expiresAtMs: driveAuth.expiresAtMs || 0
+          });
+          return;
+        }
+        const refreshedToken = await ensureValidDriveToken({
+          forceRefresh: Boolean(data.forceRefresh),
+          interactive: false
+        });
+        replyPort.postMessage({
+          token: refreshedToken || '',
+          expiresAtMs: driveAuth.expiresAtMs || 0
+        });
+      } catch (_) {
+        replyPort.postMessage({ token: '', expiresAtMs: 0 });
+      }
+    });
   }
 
   // ===================== SUPABASE API =====================
@@ -352,10 +919,51 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         return supaFetch(path, { ...options, headers: retryHeaders }, false);
       }
     }
-    if (!res.ok) throw new Error(errMsg);
+    if (!res.ok) {
+      const err = new Error(errMsg);
+      err.status = res.status;
+      throw err;
+    }
     return data;
   }
 
+  async function fetchAllSupaRows(basePath) {
+    const orderedPath = appendOrderTieBreaker(basePath);
+    const all = [];
+    const seenKeys = new Set();
+    const pageSize = 1000;
+    const maxSafetyPages = 500; // 500,000 rows safety guard against infinite loops (removes old 20k cap)
+    let offset = 0;
+
+    for (let page = 0; page < maxSafetyPages; page++) {
+      const sep = orderedPath.includes('?') ? '&' : '?';
+      const batch = await supaFetch(`${orderedPath}${sep}limit=${pageSize}&offset=${offset}`, {
+        headers: authHeaders()
+      });
+      if (!Array.isArray(batch) || batch.length === 0) break;
+      for (const row of batch) {
+        const dedup = row && (row.id || row.track_fingerprint);
+        if (dedup) {
+          if (seenKeys.has(dedup)) continue;
+          seenKeys.add(dedup);
+        }
+        all.push(row);
+      }
+      if (batch.length < pageSize) break;
+      offset += pageSize;
+    }
+    return all;
+  }
+
+  async function fetchLatestUserSettingsRow() {
+    if (!session || !session.user || !session.user.id) return null;
+    const rows = await supaFetch('/rest/v1/user_settings?user_id=eq.' + encodeURIComponent(session.user.id), {
+      headers: authHeaders()
+    });
+    return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+  }
+
+  // ===================== AUTH & COMPLETE SIGNOUT CLEANUP =====================
   async function signIn() {
     const email = $('loginEmail').value.trim();
     const password = $('loginPassword').value;
@@ -373,6 +981,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(session));
       enterStudio();
       await refreshAll();
+      applyPendingTvPairUi();
       showToast('Đăng nhập Music-C Studio thành công!');
     } catch (e) {
       showToast('Đăng nhập thất bại: ' + e.message, true);
@@ -381,17 +990,100 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
+  function resetPlayerOnSignOut() {
+    activePlaybackRequestId++;
+    if (activePlaybackAbortController) {
+      try { activePlaybackAbortController.abort(); } catch (_) {}
+      activePlaybackAbortController = null;
+    }
+    audioEl.pause();
+    audioEl.removeAttribute('src');
+    try { audioEl.load(); } catch (_) {}
+    if (activeObjectUrl) {
+      URL.revokeObjectURL(activeObjectUrl);
+      activeObjectUrl = null;
+    }
+    queue = [];
+    queueIndex = -1;
+    updatePlayPauseIcons(false);
+    $('playerTitle').textContent = 'Chưa phát bài hát';
+    $('playerSub').textContent = 'Chọn 1 Album để bắt đầu nghe nhạc';
+    $('playerFormatPill').classList.add('hidden');
+    $('miniTitle').textContent = 'Chưa phát bài hát';
+    $('miniSub').textContent = 'Chạm vào 1 bài hát để phát';
+    $('miniProgressLine').style.width = '0%';
+    $('timeCurrent').textContent = '0:00';
+    $('timeTotal').textContent = '0:00';
+    $('seekSlider').value = '0';
+    $('sheetTimeCurrent').textContent = '0:00';
+    $('sheetTimeTotal').textContent = '0:00';
+    $('sheetSeekSlider').value = '0';
+    $('nowPlayingSheet').classList.add('hidden');
+    $('queueDrawer').classList.add('hidden');
+    if ('mediaSession' in navigator) {
+      try { navigator.mediaSession.metadata = null; } catch (_) {}
+    }
+  }
+
   function signOut() {
     session = null;
-    localStorage.removeItem(STORAGE_SESSION_KEY);
-    audioEl.pause();
+    activeRefreshPromise = null;
+
+    // Stop playback, abort active stream, revoke ObjectURL
+    resetPlayerOnSignOut();
+
+    // Clear Drive auth in RAM, sessionStorage & Service Worker RAM
+    driveAuth = { accessToken: '', expiresAtMs: 0, email: '', displayName: '' };
+    activeDriveRefreshPromise = null;
+    clearDriveTokenInSw();
+
+    // Clear browser storage tokens/passphrase
+    try { localStorage.removeItem(STORAGE_SESSION_KEY); } catch (_) {}
+    try { sessionStorage.removeItem(SESSION_GDRIVE_TOKEN_KEY); } catch (_) {}
+    try { sessionStorage.removeItem(SESSION_PASS_KEY); } catch (_) {}
+
+    // Clear all in-memory user data & sensitive DOM fields
+    savedSources = [];
+    allTracks = [];
+    albums = [];
+    lyricsByFingerprint.clear();
+    currentSettingsRow = null;
+    unlockedVault = createEmptyVault();
+    isVaultUnlocked = false;
+    lastLoadedVaultEnvelope = null;
+    vaultDeletedAiKeys.clear();
+    selectedSourceIds.clear();
+    expandedGroupKeys.clear();
+    mergeSelectedIds.clear();
+    mergeExpandedIds.clear();
+    readOnlyAuditMap.clear();
+    openAlbumId = null;
+    selectedLyricsTrackId = null;
+    stopTapSync();
+
+    ['syncPassphrase', 'fpAudd', 'fpAcrHost', 'fpAcrKey', 'fpAcrSecret', 'fsEmail', 'fsPass', 'manualDriveTokenInput', 'loginPassword'].forEach((id) => {
+      const el = $(id);
+      if (el) el.value = '';
+    });
+    $('vaultEditor').classList.add('hidden');
+    $('aiKeysList').innerHTML = '';
+    $('albumGrid').innerHTML = '';
+    $('allTracksList').innerHTML = '';
+    $('detailTracksList').innerHTML = '';
+    $('sourcesList').innerHTML = '';
+    $('mergeAlbumList').innerHTML = '';
+    $('lyricsTrackList').innerHTML = '';
+    $('lyricsActiveEditor').classList.add('hidden');
+    $('lyricsEmptyState').classList.remove('hidden');
+
+    updateDriveStatusUi();
     $('accountPopover').classList.add('hidden');
     $('authScreen').classList.remove('hidden');
     $('studioShell').classList.add('hidden');
     $('desktopPlayerBar').classList.add('hidden');
     $('mobileMiniPlayer').classList.add('hidden');
     $('mobileBottomNav').classList.add('hidden');
-    showToast('Đã đăng xuất.');
+    showToast('Đã đăng xuất và xóa sạch phiên cục bộ.');
   }
 
   function enterStudio() {
@@ -406,7 +1098,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     updateDriveStatusUi();
   }
 
-  // ===================== GOOGLE DRIVE WEB OAUTH & API =====================
+  // ===================== GOOGLE DRIVE WEB OAUTH & RESILIENT API =====================
   function hasValidDriveToken() {
     return Boolean(driveAuth.accessToken) && (driveAuth.expiresAtMs === 0 || Date.now() < driveAuth.expiresAtMs - 30000);
   }
@@ -442,7 +1134,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const res = await fetch('https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress)', {
       headers: { Authorization: 'Bearer ' + token }
     });
-    if (!res.ok) throw new Error('Token Google Drive không hợp lệ hoặc đã hết hạn (HTTP ' + res.status + ').');
+    if (!res.ok) {
+      const err = new Error('Token Google Drive không hợp lệ hoặc đã hết hạn (HTTP ' + res.status + ').');
+      err.status = res.status;
+      throw err;
+    }
     const data = await res.json();
     return (data && data.user) || {};
   }
@@ -451,52 +1147,145 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return (localStorage.getItem(STORAGE_GDRIVE_CLIENT_ID) || '').trim() || DEFAULT_GOOGLE_WEB_CLIENT_ID;
   }
 
+  function requestGoogleDriveToken({ prompt = '', silent = false } = {}) {
+    if (activeDriveRefreshPromise) return activeDriveRefreshPromise;
+
+    activeDriveRefreshPromise = new Promise((resolve, reject) => {
+      const clientId = getEffectiveDriveClientId();
+      if (!clientId) {
+        return reject(new Error('Chưa có Google Web OAuth Client ID.'));
+      }
+      if (!window.google || !window.google.accounts || !window.google.accounts.oauth2) {
+        return reject(new Error('Đang tải thư viện Google OAuth, thử lại sau 2 giây...'));
+      }
+
+      let settled = false;
+      const timeoutMs = silent ? 20000 : 120000;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error('Hết thời gian chờ xác thực Google Drive.'));
+      }, timeoutMs);
+
+      const finishResolve = (val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(val);
+      };
+      const finishReject = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      };
+
+      try {
+        const client = window.google.accounts.oauth2.initTokenClient({
+          client_id: clientId,
+          scope: GDRIVE_SCOPE,
+          callback: async (tokenResp) => {
+            if (!tokenResp || tokenResp.error || !tokenResp.access_token) {
+              const err = new Error('Kết nối Google Drive bị hủy: ' + ((tokenResp && (tokenResp.error_description || tokenResp.error)) || 'unknown'));
+              err.status = 401;
+              return finishReject(err);
+            }
+            try {
+              let email = driveAuth.email || '';
+              let displayName = driveAuth.displayName || '';
+              if (!silent || !email) {
+                const user = await fetchDriveUserProfile(tokenResp.access_token).catch(() => ({}));
+                email = user.emailAddress || email;
+                displayName = user.displayName || displayName;
+              }
+              driveAuth = {
+                accessToken: tokenResp.access_token,
+                expiresAtMs: Date.now() + Number(tokenResp.expires_in || 3500) * 1000,
+                email,
+                displayName
+              };
+              saveDriveAuthToSession();
+              localStorage.setItem(STORAGE_GDRIVE_LINKED_FLAG, '1');
+              await syncDriveTokenToSw();
+              updateDriveStatusUi();
+              finishResolve(driveAuth);
+            } catch (err) {
+              finishReject(err);
+            }
+          },
+          error_callback: (errObj) => {
+            const type = (errObj && (errObj.type || errObj.message)) || 'popup_error';
+            const err = new Error(
+              type === 'popup_closed'
+                ? 'Bạn đã đóng cửa sổ đăng nhập Google Drive.'
+                : type === 'popup_failed_to_open'
+                  ? 'Trình duyệt chặn cửa sổ đăng nhập Google Drive (hãy cho phép popup).'
+                  : 'Lỗi Google OAuth: ' + type
+            );
+            err.status = 401;
+            err.code = type;
+            finishReject(err);
+          }
+        });
+        client.requestAccessToken({ prompt });
+      } catch (e) {
+        finishReject(e);
+      }
+    }).finally(() => {
+      activeDriveRefreshPromise = null;
+    });
+
+    return activeDriveRefreshPromise;
+  }
+
+  async function ensureValidDriveToken({ forceRefresh = false, interactive = false } = {}) {
+    if (!forceRefresh && hasValidDriveToken()) {
+      return driveAuth.accessToken;
+    }
+    const wasLinked = localStorage.getItem(STORAGE_GDRIVE_LINKED_FLAG) === '1' || Boolean(driveAuth.accessToken);
+    if (wasLinked && window.google && window.google.accounts && window.google.accounts.oauth2) {
+      try {
+        const refreshed = await requestGoogleDriveToken({ prompt: '', silent: true });
+        if (refreshed && refreshed.accessToken) return refreshed.accessToken;
+      } catch (err) {
+        if (!interactive) {
+          const e = new Error('Phiên Google Drive đã hết hạn — hãy bấm nút Drive để gia hạn.');
+          e.status = 401;
+          throw e;
+        }
+      }
+    }
+    if (interactive) {
+      const auth = await requestGoogleDriveToken({ prompt: wasLinked ? '' : 'consent', silent: false });
+      return auth.accessToken;
+    }
+    const err = new Error('Phiên Google Drive chưa kết nối hoặc đã hết hạn.');
+    err.status = 401;
+    throw err;
+  }
+
   async function connectGoogleDrive(silent = false) {
     const clientId = getEffectiveDriveClientId();
     if (!clientId) {
       if (!silent) {
         switchView('settings');
+        switchSettingsSubtab('general');
         showToast('Chưa có Google Web OAuth Client ID.', true);
       }
-      return;
-    }
-    if (!window.google || !window.google.accounts || !window.google.accounts.oauth2) {
-      if (!silent) showToast('Đang tải thư viện Google OAuth, thử lại sau 2 giây...', true);
-      return;
+      return false;
     }
     try {
-      gisTokenClient = window.google.accounts.oauth2.initTokenClient({
-        client_id: clientId,
-        scope: GDRIVE_SCOPE,
-        callback: async (tokenResp) => {
-          if (!tokenResp || tokenResp.error || !tokenResp.access_token) {
-            if (!silent) {
-              showToast('Kết nối Google Drive bị hủy: ' + ((tokenResp && tokenResp.error) || 'unknown'), true);
-            }
-            return;
-          }
-          try {
-            const user = await fetchDriveUserProfile(tokenResp.access_token);
-            driveAuth = {
-              accessToken: tokenResp.access_token,
-              expiresAtMs: Date.now() + Number(tokenResp.expires_in || 3500) * 1000,
-              email: user.emailAddress || '',
-              displayName: user.displayName || ''
-            };
-            saveDriveAuthToSession();
-            localStorage.setItem(STORAGE_GDRIVE_LINKED_FLAG, '1');
-            updateDriveStatusUi();
-            if (!silent) showToast('Đã kết nối Google Drive: ' + (driveAuth.email || 'OK'));
-            if (openAlbumId) openAlbumDetail(openAlbumId);
-          } catch (err) {
-            if (!silent) showToast(err.message, true);
-          }
-        }
-      });
       const wasLinked = localStorage.getItem(STORAGE_GDRIVE_LINKED_FLAG) === '1';
-      gisTokenClient.requestAccessToken({ prompt: (silent || wasLinked || hasValidDriveToken()) ? '' : 'consent' });
+      await requestGoogleDriveToken({
+        prompt: (silent || wasLinked || hasValidDriveToken()) ? '' : 'consent',
+        silent
+      });
+      if (!silent) showToast('Đã kết nối Google Drive: ' + (driveAuth.email || 'OK'));
+      if (openAlbumId) openAlbumDetail(openAlbumId);
+      return true;
     } catch (e) {
-      if (!silent) showToast('Không khởi tạo được Google OAuth: ' + e.message, true);
+      if (!silent) showToast(e.message, true);
+      return false;
     }
   }
 
@@ -512,6 +1301,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         displayName: user.displayName || ''
       };
       saveDriveAuthToSession();
+      await syncDriveTokenToSw();
       $('manualDriveTokenInput').value = '';
       updateDriveStatusUi();
       showToast('Đã kết nối Google Drive: ' + (driveAuth.email || 'OK'));
@@ -522,25 +1312,94 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   function disconnectGoogleDrive() {
     driveAuth = { accessToken: '', expiresAtMs: 0, email: '', displayName: '' };
+    activeDriveRefreshPromise = null;
+    clearDriveTokenInSw();
     sessionStorage.removeItem(SESSION_GDRIVE_TOKEN_KEY);
     localStorage.removeItem(STORAGE_GDRIVE_LINKED_FLAG);
     updateDriveStatusUi();
     showToast('Đã ngắt kết nối Google Drive.');
   }
 
+  function parseRetryAfterHeaderMs(res) {
+    const raw = res && res.headers && res.headers.get('Retry-After');
+    if (!raw) return 0;
+    const secs = Number(raw);
+    if (Number.isFinite(secs) && secs > 0) return Math.min(10000, Math.round(secs * 1000));
+    const dateMs = Date.parse(raw);
+    if (Number.isFinite(dateMs) && dateMs > Date.now()) return Math.min(10000, dateMs - Date.now());
+    return 0;
+  }
+
+  async function gdriveFetchWithRetry(url, options = {}, { maxRetries = 3, allowSilentRefresh = true } = {}) {
+    let token = await ensureValidDriveToken({ forceRefresh: false, interactive: false });
+    let refreshedAuthOnce = false;
+    const method = String(options.method || 'GET').toUpperCase();
+    const isIdempotent = method === 'GET' || method === 'HEAD';
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const headers = { Authorization: 'Bearer ' + token, ...(options.headers || {}) };
+      let res;
+      try {
+        res = await fetch(url, { ...options, headers });
+      } catch (netErr) {
+        if (netErr && netErr.name === 'AbortError') throw netErr;
+        if (isIdempotent && attempt < maxRetries) {
+          const backoff = Math.min(8000, 500 * Math.pow(2, attempt)) + Math.random() * 250;
+          await sleepMs(backoff, options.signal);
+          continue;
+        }
+        const err = new Error('Lỗi mạng khi kết nối Google Drive: ' + (netErr && netErr.message || 'network_error'));
+        err.status = 0;
+        err.isNetworkError = true;
+        throw err;
+      }
+
+      if (res.status === 401 && allowSilentRefresh && !refreshedAuthOnce) {
+        refreshedAuthOnce = true;
+        try {
+          token = await ensureValidDriveToken({ forceRefresh: true, interactive: false });
+          attempt--; // do not consume rate-limit retry slot
+          continue;
+        } catch (refreshErr) {
+          const err = new Error('Phiên Google Drive đã hết hạn (401). Vui lòng kết nối lại.');
+          err.status = 401;
+          throw err;
+        }
+      }
+
+      if ((res.status === 429 || res.status === 503 || res.status === 500 || res.status === 502 || res.status === 504) && attempt < maxRetries) {
+        const retryAfter = parseRetryAfterHeaderMs(res);
+        const backoff = retryAfter || (Math.min(8000, 500 * Math.pow(2, attempt)) + Math.random() * 250);
+        await sleepMs(backoff, options.signal);
+        continue;
+      }
+
+      if (!res.ok) {
+        let errText = '';
+        let data = null;
+        try {
+          errText = await res.text();
+          data = errText ? JSON.parse(errText) : null;
+        } catch (_) {}
+        const msg = (data && data.error && data.error.message) || ('Google Drive HTTP ' + res.status);
+        const err = new Error(msg);
+        err.status = res.status;
+        err.isNetworkError = false;
+        throw err;
+      }
+
+      return res;
+    }
+
+    const err = new Error('Google Drive quá tải sau nhiều lần thử lại.');
+    err.status = 503;
+    throw err;
+  }
+
   async function gdriveFetchJson(url, options = {}) {
-    if (!hasValidDriveToken()) {
-      throw new Error('Phiên Google Drive chưa kết nối hoặc đã hết hạn.');
-    }
-    const headers = { Authorization: 'Bearer ' + driveAuth.accessToken, ...(options.headers || {}) };
-    const res = await fetch(url, { ...options, headers });
+    const res = await gdriveFetchWithRetry(url, options);
     const text = await res.text();
-    let data = null;
-    try { data = text ? JSON.parse(text) : null; } catch (_) {}
-    if (!res.ok) {
-      throw new Error((data && data.error && data.error.message) || ('Google Drive HTTP ' + res.status));
-    }
-    return data;
+    try { return text ? JSON.parse(text) : null; } catch (_) { return null; }
   }
 
   async function listDriveFolderFiles(folderId, audioOnly = true) {
@@ -574,34 +1433,37 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return files;
   }
 
-  async function fetchAllSupaRows(basePath) {
-    const all = [];
-    const pageSize = 1000;
-    let offset = 0;
-    while (offset < 20000) {
-      const sep = basePath.includes('?') ? '&' : '?';
-      const batch = await supaFetch(`${basePath}${sep}limit=${pageSize}&offset=${offset}`, {
-        headers: authHeaders()
-      });
-      if (!Array.isArray(batch) || batch.length === 0) break;
-      all.push(...batch);
-      if (batch.length < pageSize) break;
-      offset += pageSize;
+  function partitionDriveFolderItems(items) {
+    const audioFiles = [];
+    const subfolders = [];
+    const sidecars = [];
+    for (const f of (items || [])) {
+      const mime = String(f.mimeType || '').toLowerCase();
+      if (mime === 'application/vnd.google-apps.folder') {
+        subfolders.push(f);
+      } else if (mime.startsWith('audio/') || mime === 'application/ogg' || AUDIO_EXT_RE.test(f.name || '')) {
+        audioFiles.push(f);
+      } else {
+        sidecars.push(f);
+      }
     }
-    return all;
+    return { audioFiles, subfolders, sidecars };
   }
 
   // ===================== DATA SYNC & AGGREGATION =====================
   async function refreshAll() {
     if (!session) return;
     try {
-      const [sourcesData, tracksData, lyricsData] = await Promise.all([
+      const [sourcesData, tracksData, lyricsData, settingsRow] = await Promise.all([
         fetchAllSupaRows('/rest/v1/saved_sources?deleted_at=is.null&order=updated_at.desc'),
         fetchAllSupaRows('/rest/v1/tracks?deleted_at=is.null&order=album.asc,title.asc'),
-        fetchAllSupaRows('/rest/v1/track_lyrics?deleted_at=is.null').catch(() => [])
+        fetchAllSupaRows('/rest/v1/track_lyrics?deleted_at=is.null').catch(() => []),
+        fetchLatestUserSettingsRow().catch(() => null)
       ]);
       savedSources = Array.isArray(sourcesData) ? sourcesData : [];
       allTracks = Array.isArray(tracksData) ? tracksData : [];
+      currentSettingsRow = settingsRow;
+
       lyricsByFingerprint = new Map();
       if (Array.isArray(lyricsData)) {
         for (const row of lyricsData) {
@@ -610,8 +1472,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
       rebuildAlbums();
       renderAllViews();
+      renderSettingsForm();
+      updateVaultStatusBanner();
     } catch (e) {
-      if (String(e.message).includes('JWT') || String(e.message).includes('401')) {
+      if (e.status === 401 || String(e.message).includes('JWT') || String(e.message).includes('401')) {
         showToast('Phiên đăng nhập hết hạn, vui lòng đăng nhập lại.', true);
         signOut();
       } else {
@@ -673,12 +1537,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   function renderAllViews() {
     $('badgeAlbumCount').textContent = String(albums.length);
+    $('badgeSourcesCount').textContent = String(savedSources.length);
     const smallCount = albums.filter((a) => a.isPersonalDrive && a.trackCount <= mergeThreshold).length;
     $('badgeSmallCount').textContent = String(smallCount);
 
     let lockedCount = 0;
     for (const row of lyricsByFingerprint.values()) {
-      if (String(row.source || '').toLowerCase() === 'studio_locked') lockedCount++;
+      if (parseLyricsSourceMeta(row.source).isStudioLocked) lockedCount++;
     }
     $('badgeLockedLyrics').textContent = String(lockedCount);
 
@@ -687,6 +1552,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       `Đã đồng bộ <b>${savedSources.length}</b> nguồn (<b>${personalCount}</b> thư mục Google Drive cá nhân), <b>${allTracks.length}</b> bài hát và <b>${lyricsByFingerprint.size}</b> bản Lyric (<b>${lockedCount}</b> khóa Studio).`;
 
     renderLibraryView();
+    renderSourcesView();
     renderMergeView();
     renderLyricsTrackList();
     if (openAlbumId) {
@@ -700,18 +1566,30 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     activeView = view;
     const titles = {
       library: openAlbumId ? (albums.find((a) => a.id === openAlbumId)?.name || 'Album') : 'Thư viện',
+      sources: 'Nguồn Cloud',
       merge: 'Gom Album',
       lyrics: 'Lyrics Studio',
-      settings: 'Cài đặt'
+      settings: 'Cài đặt & Đồng bộ'
     };
     $('topbarTitle').textContent = titles[view] || 'Music-C Studio';
     $('btnTopbarBack').classList.toggle('hidden', !(view === 'library' && openAlbumId));
 
-    ['library', 'merge', 'lyrics', 'settings'].forEach((v) => {
+    ['library', 'sources', 'merge', 'lyrics', 'settings'].forEach((v) => {
       $('view' + v.charAt(0).toUpperCase() + v.slice(1)).classList.toggle('hidden', v !== view);
     });
     document.querySelectorAll('.nav-btn, .mobile-nav-item').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.view === view);
+    });
+  }
+
+  function switchSettingsSubtab(subtab) {
+    activeSettingsSubtab = subtab;
+    ['general', 'keys', 'tv'].forEach((t) => {
+      const panel = $('settingsPanel' + t.charAt(0).toUpperCase() + t.slice(1));
+      if (panel) panel.classList.toggle('hidden', t !== subtab);
+    });
+    $('settingsSubtabGroup').querySelectorAll('button[data-ssubtab]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.ssubtab === subtab);
     });
   }
 
@@ -884,34 +1762,46 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
 
   async function liveScanAlbumFromDrive(alb) {
-    if (!hasValidDriveToken()) {
-      return showToast('Hãy kết nối Google Drive trước để quét thư mục này.', true);
-    }
     const btn = $('btnScanDetailDrive');
     btn.disabled = true;
     try {
+      await ensureValidDriveToken({ interactive: false });
       const files = await listDriveFolderFiles(alb.remoteId, true);
       const nowIso = new Date().toISOString();
-      const mapped = files.map((f) => ({
-        id: makeUuid(),
-        user_id: session.user.id,
-        saved_source_id: alb.id,
-        provider: 'google_drive',
-        remote_file_id: f.id,
-        title: stripAudioExt(f.name) || f.name,
-        artist: 'Google Drive',
-        album: alb.name,
-        duration_ms: 0,
-        file_size_bytes: Number(f.size || 0),
-        mime_type: f.mimeType || null,
-        artwork_url: f.thumbnailLink || null,
-        is_favorite: false,
-        play_count: 0,
-        last_position_ms: 0,
-        updated_at: nowIso,
-        deleted_at: null
-      }));
-      // Save scanned tracks to Supabase so Phone/TV/Web all keep the index
+
+      // Reuse existing track IDs & user metadata (favorites, play_count, artist, duration) by remote_file_id
+      const existingByRemoteId = new Map();
+      for (const t of allTracks) {
+        if (t.remote_file_id) {
+          if (!existingByRemoteId.has(t.remote_file_id) || t.saved_source_id === alb.id) {
+            existingByRemoteId.set(t.remote_file_id, t);
+          }
+        }
+      }
+
+      const mapped = files.map((f) => {
+        const prev = existingByRemoteId.get(f.id);
+        return {
+          id: (prev && prev.id) || makeUuid(),
+          user_id: session.user.id,
+          saved_source_id: alb.id,
+          provider: 'google_drive',
+          remote_file_id: f.id,
+          title: (prev && prev.title) || stripAudioExt(f.name) || f.name,
+          artist: (prev && prev.artist) || 'Google Drive',
+          album: alb.name,
+          duration_ms: Number((prev && prev.duration_ms) || 0),
+          file_size_bytes: Number(f.size || (prev && prev.file_size_bytes) || 0),
+          mime_type: f.mimeType || (prev && prev.mime_type) || null,
+          artwork_url: (prev && prev.artwork_url) || f.thumbnailLink || null,
+          is_favorite: Boolean(prev && prev.is_favorite),
+          play_count: Number((prev && prev.play_count) || 0),
+          last_position_ms: Number((prev && prev.last_position_ms) || 0),
+          updated_at: nowIso,
+          deleted_at: null
+        };
+      });
+
       if (mapped.length > 0) {
         for (let i = 0; i < mapped.length; i += 80) {
           await supaFetch('/rest/v1/tracks', {
@@ -921,9 +1811,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           });
         }
       }
-      alb.tracks = mapped;
-      alb.trackCount = mapped.length;
-      renderAlbumDetail(alb.id);
+
+      // Sync allTracks in RAM cleanly (keep other albums' tracks, replace/merge scanned tracks)
+      const scannedIds = new Set(mapped.map((t) => t.id));
+      allTracks = allTracks.filter((t) => t.saved_source_id !== alb.id && !scannedIds.has(t.id));
+      allTracks.push(...mapped);
+      rebuildAlbums();
+      renderAllViews();
       showToast(`Đã quét ${mapped.length} bài từ Google Drive!`);
     } catch (e) {
       showToast('Quét Drive thất bại: ' + e.message, true);
@@ -970,11 +1864,296 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         method: 'PATCH',
         headers: authHeaders(),
         body: JSON.stringify({ deleted_at: nowIso, updated_at: nowIso })
-      }).catch(() => {});
+      });
     }
   }
 
-  // ===================== VIEW 2: MERGE SMALL ALBUMS =====================
+  // ===================== VIEW 2: MULTI-CLOUD SOURCES (100% EVENT DELEGATION) =====================
+  function buildOriginGroups(sources) {
+    const map = new Map();
+    for (const src of sources) {
+      const label = resolveRootOriginLabel(src);
+      if (!label) continue;
+      const key = label.toLowerCase();
+      if (!map.has(key)) map.set(key, { key, label, sources: [] });
+      map.get(key).sources.push(src);
+    }
+    const multi = new Map();
+    for (const [k, v] of map.entries()) {
+      if (v.sources.length >= 2) multi.set(k, v);
+    }
+    return multi;
+  }
+
+  function buildDuplicateUrlSet(sources) {
+    const counts = new Map();
+    for (const src of sources) {
+      const u = String(src.stream_url || '').trim().toLowerCase();
+      if (!u) continue;
+      counts.set(u, (counts.get(u) || 0) + 1);
+    }
+    const dups = new Set();
+    for (const [u, c] of counts.entries()) {
+      if (c >= 2) dups.add(u);
+    }
+    return dups;
+  }
+
+  function detectSourceHost(src) {
+    const url = String(src.stream_url || '');
+    if (url) return classifyLink(url).host;
+    const path = String(src.remote_path || '').toLowerCase();
+    if (path.includes('google drive')) return 'Google Drive';
+    if (path.includes('onedrive')) return 'OneDrive';
+    if (path.includes('mega')) return 'MEGA';
+    if (path.includes('mediafire')) return 'MediaFire';
+    if (path.includes('fshare')) return 'Fshare';
+    if (path.includes('dropbox')) return 'Dropbox';
+    return 'HTTPS';
+  }
+
+  function getFilteredSources() {
+    const q = ($('sourceSearchInput')?.value || '').trim().toLowerCase();
+    const filter = $('sourceHostFilter')?.value || 'all';
+    const originGroups = buildOriginGroups(savedSources);
+    const dupUrls = buildDuplicateUrlSet(savedSources);
+
+    return savedSources.filter((src) => {
+      const host = detectSourceHost(src);
+      const originLabel = resolveRootOriginLabel(src);
+      const inMultiGroup = originLabel && originGroups.has(originLabel.toLowerCase());
+      const normUrl = String(src.stream_url || '').trim().toLowerCase();
+      const isDup = Boolean(normUrl && dupUrls.has(normUrl));
+
+      if (filter === 'unscanned' && src.last_scanned_at) return false;
+      else if (filter === 'multi_group' && !inMultiGroup) return false;
+      else if (filter === 'duplicate' && !isDup) return false;
+      else if (!['all', 'unscanned', 'multi_group', 'duplicate'].includes(filter) && host !== filter) return false;
+
+      if (q) {
+        const hay = `${src.display_name || ''} ${src.stream_url || ''} ${src.remote_path || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function updateSourceBatchDeleteButton() {
+    const btn = $('btnDeleteSelectedSources');
+    if (!btn) return;
+    const validIds = new Set(savedSources.map((s) => s.id));
+    for (const id of Array.from(selectedSourceIds)) {
+      if (!validIds.has(id)) selectedSourceIds.delete(id);
+    }
+    const n = selectedSourceIds.size;
+    btn.disabled = n === 0;
+    btn.textContent = `Xóa đã chọn (${n})`;
+  }
+
+  function renderSingleSourceCard(src, dupUrls, showOriginTag) {
+    const scannedBadge = src.last_scanned_at
+      ? '<span class="pill">Đã quét</span>'
+      : '<span class="pill warn">Chờ quét</span>';
+    const host = detectSourceHost(src);
+    const normUrl = String(src.stream_url || '').trim().toLowerCase();
+    const dupBadge = (normUrl && dupUrls.has(normUrl))
+      ? '<span class="pill danger">Trùng link</span>'
+      : '';
+    const originLabel = showOriginTag ? resolveRootOriginLabel(src) : null;
+    const originLine = originLabel
+      ? `<div class="source-item-sub" style="color: var(--primary);">Nguồn gốc: ${escapeHtml(originLabel)}</div>`
+      : '';
+    const checkedAttr = selectedSourceIds.has(src.id) ? 'checked' : '';
+    const safeId = escapeHtml(src.id);
+    const openLinkBtn = /^https?:\/\//i.test(src.stream_url || '')
+      ? `<a class="btn-link secondary sm" href="${escapeHtml(src.stream_url)}" target="_blank" rel="noopener noreferrer">Mở link</a>`
+      : '';
+
+    return `
+      <div class="source-item">
+        <div class="source-item-head">
+          <input type="checkbox" data-src-check="${safeId}" ${checkedAttr} style="margin-top: 2px;" />
+          <div style="flex: 1; min-width: 0;">
+            <div class="source-item-title">${scannedBadge}${dupBadge}<span>${escapeHtml(src.display_name)}</span></div>
+            <div class="source-item-sub">${escapeHtml(host)} · ${escapeHtml(src.stream_url || src.remote_path || '')}</div>
+            ${originLine}
+          </div>
+        </div>
+        <div class="source-item-actions">
+          ${openLinkBtn}
+          <button class="secondary sm" data-src-action="edit" data-src-id="${safeId}">Sửa</button>
+          <button class="danger sm" data-src-action="delete" data-src-id="${safeId}">Xóa</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderSourcesView() {
+    $('sourcesCountInline').textContent = String(savedSources.length);
+    const list = $('sourcesList');
+    const filtered = getFilteredSources();
+    const dupUrls = buildDuplicateUrlSet(savedSources);
+
+    $('filteredStatsLabel').textContent = `Hiển thị ${filtered.length}/${savedSources.length} nguồn`;
+    updateSourceBatchDeleteButton();
+
+    if (savedSources.length === 0) {
+      list.innerHTML = '<div class="sub">Chưa có nguồn nào. Dán link nhạc ở khung trên để đồng bộ sang Điện thoại &amp; TV!</div>';
+      return;
+    }
+    if (filtered.length === 0) {
+      list.innerHTML = '<div class="sub">Không tìm thấy nguồn nào khớp bộ lọc hiện tại.</div>';
+      return;
+    }
+
+    if (!groupSourcesMode) {
+      list.innerHTML = filtered.map((src) => renderSingleSourceCard(src, dupUrls, true)).join('');
+      return;
+    }
+
+    const groupedMap = new Map();
+    const standalone = [];
+    for (const src of filtered) {
+      const lbl = resolveRootOriginLabel(src);
+      if (!lbl) {
+        standalone.push(src);
+        continue;
+      }
+      const key = lbl.toLowerCase();
+      if (!groupedMap.has(key)) groupedMap.set(key, { key, label: lbl, items: [] });
+      groupedMap.get(key).items.push(src);
+    }
+
+    const multiGroups = [];
+    for (const g of groupedMap.values()) {
+      if (g.items.length >= 2) multiGroups.push(g);
+      else standalone.push(...g.items);
+    }
+    multiGroups.sort((a, b) => b.items.length - a.items.length);
+
+    let html = '';
+    for (const g of multiGroups) {
+      const isExpanded = expandedGroupKeys.has(g.key);
+      const allChecked = g.items.every((s) => selectedSourceIds.has(s.id));
+      const safeKey = escapeHtml(g.key);
+      const itemsHtml = isExpanded
+        ? `<div class="source-group-children">${g.items.map((s) => renderSingleSourceCard(s, dupUrls, false)).join('')}</div>`
+        : '';
+      html += `
+        <div class="source-item source-group">
+          <div class="source-item-head">
+            <input type="checkbox" data-group-check="${safeKey}" ${allChecked ? 'checked' : ''} style="margin-top: 2px;" />
+            <div style="flex: 1; min-width: 0; cursor: pointer;" data-src-action="toggle-group" data-group-key="${safeKey}">
+              <div class="source-item-title" style="color: var(--primary);">${escapeHtml(g.label)}</div>
+              <div class="source-item-sub">Nhóm nguồn gốc gồm <b>${g.items.length}</b> Album/thư mục con · Bấm để ${isExpanded ? 'thu gọn' : 'xem danh sách'}</div>
+            </div>
+          </div>
+          <div class="source-item-actions">
+            <button class="secondary sm" data-src-action="toggle-group" data-group-key="${safeKey}">${isExpanded ? 'Thu gọn' : 'Xem ' + g.items.length + ' album'}</button>
+            <button class="danger sm" data-src-action="delete-group" data-group-key="${safeKey}">Xóa cả nhóm (${g.items.length})</button>
+          </div>
+          ${itemsHtml}
+        </div>
+      `;
+    }
+    if (standalone.length > 0) {
+      html += standalone.map((src) => renderSingleSourceCard(src, dupUrls, false)).join('');
+    }
+    list.innerHTML = html;
+  }
+
+  async function addBulkSources() {
+    const raw = $('bulkUrls').value;
+    const customName = $('customSourceName').value.trim();
+    const lines = raw.split(/\r?\n/).map((s) => s.trim()).filter((s) => /^https?:\/\//i.test(s));
+    if (lines.length === 0) {
+      return showToast('Vui lòng dán ít nhất 1 đường dẫn bắt đầu bằng http:// hoặc https://', true);
+    }
+
+    const nowIso = new Date().toISOString();
+    const rows = lines.map((url, idx) => {
+      const info = classifyLink(url);
+      const displayName = (lines.length === 1 && customName)
+        ? customName
+        : `Nguồn ${info.host} (${new Date().toLocaleDateString('vi-VN')}${lines.length > 1 ? ' #' + (idx + 1) : ''})`;
+      return {
+        id: makeUuid(),
+        user_id: session.user.id,
+        source_type: info.sourceType,
+        display_name: displayName,
+        remote_path: `${info.host} (Từ Studio)`,
+        stream_url: url,
+        auto_sync: true,
+        last_scanned_at: null,
+        updated_at: nowIso,
+        deleted_at: null
+      };
+    });
+
+    try {
+      await supaFetch('/rest/v1/saved_sources', {
+        method: 'POST',
+        headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
+        body: JSON.stringify(rows)
+      });
+      $('bulkUrls').value = '';
+      $('customSourceName').value = '';
+      await refreshAll();
+      showToast(`Đã lưu ${rows.length} nguồn lên Đám mây! Điện thoại & TV bấm "Đồng bộ ngay" sẽ tự quét.`);
+    } catch (e) {
+      showToast('Không lưu được nguồn: ' + e.message, true);
+    }
+  }
+
+  async function editSourcePrompt(id) {
+    const src = savedSources.find((s) => s.id === id);
+    if (!src) return;
+    const newName = prompt('Tên hiển thị của nguồn:', src.display_name || '');
+    if (newName === null) return;
+    const newUrl = prompt('Đường dẫn mới (giữ nguyên nếu chỉ đổi tên):', src.stream_url || '');
+    if (newUrl === null) return;
+
+    const cleanName = newName.trim() || src.display_name;
+    const cleanUrl = newUrl.trim();
+    const urlChanged = Boolean(cleanUrl && cleanUrl !== String(src.stream_url || '').trim());
+    if (urlChanged && !/^https?:\/\//i.test(cleanUrl)) {
+      return showToast('Đường dẫn mới phải bắt đầu bằng http:// hoặc https://', true);
+    }
+
+    try {
+      const nowIso = new Date().toISOString();
+      const patch = { display_name: cleanName, updated_at: nowIso };
+      if (urlChanged) {
+        patch.stream_url = cleanUrl;
+        patch.last_scanned_at = null;
+      }
+      await supaFetch('/rest/v1/saved_sources?id=eq.' + encodeURIComponent(id), {
+        method: 'PATCH',
+        headers: authHeaders(),
+        body: JSON.stringify(patch)
+      });
+      await refreshAll();
+      showToast(urlChanged
+        ? `Đã cập nhật link mới cho "${cleanName}"!`
+        : `Đã đổi tên nguồn thành "${cleanName}".`);
+    } catch (e) {
+      showToast('Lỗi cập nhật nguồn: ' + e.message, true);
+    }
+  }
+
+  async function softDeleteSourceBatch(ids, labelText) {
+    if (!ids || ids.length === 0) return;
+    try {
+      await softDeleteSourcesOnSupabase(ids);
+      ids.forEach((id) => selectedSourceIds.delete(id));
+      await refreshAll();
+      showToast(`Đã xóa ${labelText}! Bấm "Đồng bộ ngay" trên điện thoại để dọn sạch các Album liên quan.`);
+    } catch (e) {
+      showToast('Lỗi xóa nguồn: ' + e.message, true);
+    }
+  }
+
+  // ===================== VIEW 3: MERGE SMALL ALBUMS =====================
   function getFilteredMergeAlbums() {
     const q = ($('mergeSearchInput').value || '').trim().toLowerCase();
     return albums.filter((alb) => {
@@ -1023,9 +2202,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         if (audit.folderId) {
           extraActionBtn = `<button class="secondary sm" data-copy-shared="${escapeHtml(alb.id)}">Thử chép về Drive</button>`;
         }
+      } else if (audit && audit.status === 'error') {
+        badge = '<span class="pill warn">Lỗi tạm thời khi kiểm tra (giữ nguyên)</span>';
       } else {
         badge = '<span class="pill warn">Chỉ đọc</span>';
-        const sharedFolderId = extractSharedDriveFolderId(alb);
+        const sharedFolderId = extractSharedDriveFolderIdPure(alb);
         if (sharedFolderId) {
           extraActionBtn = `<button class="secondary sm" data-copy-shared="${escapeHtml(alb.id)}">Chép về Drive</button>`;
         }
@@ -1055,11 +2236,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }).join('');
   }
 
-  let isBulkScanning = false;
-
   async function bulkScanPersonalDriveAlbums() {
     if (isBulkScanning) return;
-    if (!hasValidDriveToken()) {
+    try {
+      await ensureValidDriveToken({ interactive: false });
+    } catch (e) {
       showToast('Hãy bấm nút Drive để kết nối Google Drive trước khi quét!', true);
       return;
     }
@@ -1085,7 +2266,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (t.remote_file_id) existingByRemoteId.set(t.remote_file_id, t);
     }
     const nowIso = new Date().toISOString();
-    const concurrency = 5;
+    const concurrency = 4;
     let cursor = 0;
     statusEl.textContent = `Bắt đầu quét ${scanList.length} thư mục trên Google Drive...`;
 
@@ -1105,7 +2286,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               title: (prev && prev.title) || stripAudioExt(f.name) || f.name,
               artist: (prev && prev.artist) || 'Google Drive',
               album: alb.name,
-              duration_ms: (prev && prev.duration_ms) || 0,
+              duration_ms: Number((prev && prev.duration_ms) || 0),
               file_size_bytes: Number(f.size || 0),
               mime_type: f.mimeType || (prev && prev.mime_type) || null,
               artwork_url: (prev && prev.artwork_url) || f.thumbnailLink || null,
@@ -1133,18 +2314,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     try {
       await Promise.all(Array.from({ length: Math.min(concurrency, scanList.length) }, () => worker()));
 
-      // Deduplicate by id before upserting to Supabase
       const uniqueMap = new Map();
-      for (const t of allNewTracks) {
-        uniqueMap.set(t.id, t);
-      }
+      for (const t of allNewTracks) uniqueMap.set(t.id, t);
       const uniqueTracks = Array.from(uniqueMap.values());
 
-      // Immediately reflect scanned counts in UI even before Supabase round-trip
       const mergedTrackMap = new Map();
       for (const t of allTracks) mergedTrackMap.set(t.id, t);
       for (const t of uniqueTracks) mergedTrackMap.set(t.id, t);
       allTracks = Array.from(mergedTrackMap.values());
+      rebuildAlbums();
       renderAllViews();
 
       let supaSaved = 0;
@@ -1185,25 +2363,18 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  function extractSharedDriveFolderId(alb) {
-    if (!alb) return null;
-    const rid = String(alb.remoteId || '').trim();
-    if (rid && !rid.includes(':') && !rid.includes('/')) return rid;
-    const url = String(alb.streamUrl || '').trim();
-    const m = url.match(/\/folders\/([a-zA-Z0-9_-]{10,})/) || url.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
-    return m ? m[1] : null;
-  }
-
   async function smartAuditAndCleanLibrary() {
     if (isBulkScanning) return;
-    if (!hasValidDriveToken()) {
+    try {
+      await ensureValidDriveToken({ interactive: false });
+    } catch (_) {
       return showToast('Hãy kết nối Google Drive trước để rà soát & dọn thư viện!', true);
     }
     if (!confirm(
-      'Rà soát & Dọn thông minh sẽ:\n' +
-      '• Tự động xóa các thư mục 0 bài (rỗng)\n' +
-      '• Tự động xóa nguồn Chỉ đọc bị trùng tên với Album đã có trên Drive cá nhân\n' +
-      '• Giữ lại nguồn Chỉ đọc vẫn nghe được và cảnh báo nguồn bị chặn quyền để bạn chép về Drive\n\nTiếp tục?'
+      'Rà soát & Dọn thông minh (An toàn v2.2.2):\n' +
+      '• Chỉ xóa thư mục Drive cá nhân khi xác nhận thành công 0 bài & không chứa subfolder/sidecar\n' +
+      '• KHÔNG xóa album khi gặp lỗi mạng, 401, 429 hoặc 5xx\n' +
+      '• Chỉ xóa nguồn Chỉ đọc khi trùng chính xác Folder ID hoặc trùng tên riêng + ≥ 60% bài hát (không xóa trùng tên phổ thông như CD1/Nhạc Vàng)\n\nTiếp tục?'
     )) return;
 
     isBulkScanning = true;
@@ -1212,108 +2383,127 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     btn.disabled = true;
     statusEl.classList.remove('hidden');
 
-    const emptyPersonalIds = [];
+    const emptyPersonalToTrash = [];
     const emptyReadOnlyIds = [];
     const duplicateReadOnlyIds = [];
     let keptPlayableReadOnly = 0;
     let blockedReadOnly = 0;
+    let skippedDueToError = 0;
+    let skippedHasSubitems = 0;
+
+    const existingByRemoteId = new Map();
+    for (const t of allTracks) {
+      if (t.remote_file_id) existingByRemoteId.set(t.remote_file_id, t);
+    }
 
     try {
-      // 1. Verify 0-track personal Drive albums directly on Drive
+      // 1. Verify 0-track personal Drive albums directly on Drive (NEVER delete on error!)
       const personalZero = albums.filter((a) => a.isPersonalDrive && a.remoteId && a.trackCount === 0);
       for (let i = 0; i < personalZero.length; i++) {
         const alb = personalZero[i];
         statusEl.textContent = `Kiểm tra thư mục Drive cá nhân rỗng (${i + 1}/${personalZero.length})...`;
         try {
-          const files = await listDriveFolderFiles(alb.remoteId, true);
-          if (files.length === 0) {
-            emptyPersonalIds.push(alb);
+          const allItems = await listDriveFolderFiles(alb.remoteId, false);
+          const { audioFiles, subfolders, sidecars } = partitionDriveFolderItems(allItems);
+          if (audioFiles.length === 0) {
+            if (subfolders.length === 0 && sidecars.length === 0) {
+              emptyPersonalToTrash.push(alb);
+            } else {
+              skippedHasSubitems++;
+            }
           }
-        } catch (_) {
-          emptyPersonalIds.push(alb);
+        } catch (err) {
+          // NEVER delete album on network/401/429/5xx error!
+          skippedDueToError++;
         }
       }
 
-      const activePersonalNames = new Set(
-        albums
-          .filter((a) => a.isPersonalDrive && a.trackCount > 0)
-          .map((a) => a.name.trim().toLowerCase())
-      );
-
-      // 2. Audit read-only / shared albums
+      const personalAlbums = albums.filter((a) => a.isPersonalDrive);
       const readOnlyAlbums = albums.filter((a) => !a.isPersonalDrive && a.source);
       const newTracksToSave = [];
       const nowIso = new Date().toISOString();
 
+      // 2. Audit read-only / shared albums safely
       for (let i = 0; i < readOnlyAlbums.length; i++) {
         const alb = readOnlyAlbums[i];
         statusEl.textContent = `Đang rà soát nguồn chỉ đọc (${i + 1}/${readOnlyAlbums.length}): ${alb.name}...`;
-        if (activePersonalNames.has(alb.name.trim().toLowerCase())) {
+
+        // Fast exact-duplicate check when tracks already indexed (never matches generic names alone!)
+        if (isSafeDuplicateReadOnlySource(alb, personalAlbums, null)) {
           duplicateReadOnlyIds.push(alb.id);
           continue;
         }
-        const folderId = extractSharedDriveFolderId(alb);
+
+        const folderId = extractSharedDriveFolderIdPure(alb);
         if (!folderId) {
           if (alb.trackCount > 0) {
             readOnlyAuditMap.set(alb.id, { status: 'playable', count: alb.trackCount, folderId: null });
             keptPlayableReadOnly++;
-          } else {
-            emptyReadOnlyIds.push(alb.id);
           }
+          // Non-Drive sources with 0 indexed tracks might just be awaiting phone scan -> do NOT delete blindly
           continue;
         }
+
         try {
           const files = await listDriveFolderFiles(folderId, true);
           if (files.length === 0) {
             emptyReadOnlyIds.push(alb.id);
+          } else if (isSafeDuplicateReadOnlySource(alb, personalAlbums, files.map((f) => f.name))) {
+            duplicateReadOnlyIds.push(alb.id);
           } else {
             readOnlyAuditMap.set(alb.id, { status: 'playable', count: files.length, folderId });
             keptPlayableReadOnly++;
             if (alb.trackCount === 0) {
-              const mapped = files.map((f) => ({
-                id: makeUuid(),
-                user_id: session.user.id,
-                saved_source_id: alb.id,
-                provider: 'google_drive',
-                remote_file_id: f.id,
-                title: stripAudioExt(f.name) || f.name,
-                artist: 'Google Drive (Chia sẻ)',
-                album: alb.name,
-                duration_ms: 0,
-                file_size_bytes: Number(f.size || 0),
-                mime_type: f.mimeType || null,
-                artwork_url: f.thumbnailLink || null,
-                is_favorite: false,
-                play_count: 0,
-                last_position_ms: 0,
-                updated_at: nowIso,
-                deleted_at: null
-              }));
+              const mapped = files.map((f) => {
+                const prev = existingByRemoteId.get(f.id);
+                return {
+                  id: (prev && prev.id) || makeUuid(),
+                  user_id: session.user.id,
+                  saved_source_id: alb.id,
+                  provider: 'google_drive',
+                  remote_file_id: f.id,
+                  title: (prev && prev.title) || stripAudioExt(f.name) || f.name,
+                  artist: (prev && prev.artist) || 'Google Drive (Chia sẻ)',
+                  album: alb.name,
+                  duration_ms: Number((prev && prev.duration_ms) || 0),
+                  file_size_bytes: Number(f.size || 0),
+                  mime_type: f.mimeType || (prev && prev.mime_type) || null,
+                  artwork_url: (prev && prev.artwork_url) || f.thumbnailLink || null,
+                  is_favorite: Boolean(prev && prev.is_favorite),
+                  play_count: Number((prev && prev.play_count) || 0),
+                  last_position_ms: Number((prev && prev.last_position_ms) || 0),
+                  updated_at: nowIso,
+                  deleted_at: null
+                };
+              });
               newTracksToSave.push(...mapped);
             }
           }
         } catch (err) {
-          readOnlyAuditMap.set(alb.id, { status: 'blocked', error: err.message, folderId });
-          blockedReadOnly++;
+          const st = Number(err && err.status || 0);
+          if (err && (err.isNetworkError || st === 0 || st === 429 || st >= 500)) {
+            readOnlyAuditMap.set(alb.id, { status: 'error', error: err.message, folderId });
+            skippedDueToError++;
+          } else {
+            readOnlyAuditMap.set(alb.id, { status: 'blocked', error: err.message, folderId });
+            blockedReadOnly++;
+          }
         }
       }
 
-      // 3. Soft-delete empty personal folders (+ trash empty folder on Drive) & duplicate/empty read-only
-      statusEl.textContent = 'Đang dọn thư mục 0 bài & nguồn trùng trên Supabase...';
-      for (const alb of emptyPersonalIds) {
+      // 3. Trash verified-empty personal folders & soft-delete on Supabase
+      statusEl.textContent = 'Đang dọn thư mục 0 bài & nguồn trùng xác thực trên Supabase...';
+      for (const alb of emptyPersonalToTrash) {
         try {
-          const anyFiles = await listDriveFolderFiles(alb.remoteId, false);
-          if (anyFiles.length === 0) {
-            await gdriveFetchJson(
-              `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(alb.remoteId)}?supportsAllDrives=true`,
-              { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }
-            ).catch(() => {});
-          }
+          await gdriveFetchJson(
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(alb.remoteId)}?supportsAllDrives=true`,
+            { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }
+          );
         } catch (_) {}
       }
 
       const idsToSoftDelete = [
-        ...emptyPersonalIds.map((a) => a.id),
+        ...emptyPersonalToTrash.map((a) => a.id),
         ...emptyReadOnlyIds,
         ...duplicateReadOnlyIds
       ];
@@ -1327,16 +2517,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             method: 'POST',
             headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
             body: JSON.stringify(newTracksToSave.slice(i, i + 80))
-          }).catch(() => {});
+          });
         }
       }
 
       await refreshAll();
-      const emptyCount = emptyPersonalIds.length + emptyReadOnlyIds.length;
+      const emptyCount = emptyPersonalToTrash.length + emptyReadOnlyIds.length;
+      const extraNotes = [];
+      if (blockedReadOnly > 0) extraNotes.push(`Cảnh báo ${blockedReadOnly} nguồn không có quyền nghe`);
+      if (skippedDueToError > 0) extraNotes.push(`Bỏ qua an toàn ${skippedDueToError} nguồn do lỗi mạng/API`);
+      if (skippedHasSubitems > 0) extraNotes.push(`Giữ ${skippedHasSubitems} thư mục có subfolder/sidecar`);
       statusEl.textContent =
-        `✓ Dọn xong: xóa ${emptyCount} folder 0 bài, ${duplicateReadOnlyIds.length} nguồn trùng • ` +
+        `✓ Dọn xong: xóa ${emptyCount} folder rỗng, ${duplicateReadOnlyIds.length} nguồn trùng xác thực • ` +
         `Giữ ${keptPlayableReadOnly} nguồn chỉ đọc nghe được` +
-        (blockedReadOnly > 0 ? ` • Cảnh báo ${blockedReadOnly} nguồn không có quyền nghe (nên chép về Drive)` : '');
+        (extraNotes.length ? ` • ${extraNotes.join(' • ')}` : '');
       showToast(`Rà soát xong: dọn ${idsToSoftDelete.length} nguồn rỗng/trùng!`);
     } catch (e) {
       statusEl.textContent = 'Lỗi rà soát: ' + e.message;
@@ -1349,12 +2543,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   async function copySharedAlbumToPersonalDrive(albumId) {
     if (isBulkScanning) return;
-    if (!hasValidDriveToken()) {
+    try {
+      await ensureValidDriveToken({ interactive: false });
+    } catch (_) {
       return showToast('Hãy kết nối Google Drive trước khi chép Album!', true);
     }
     const alb = albums.find((a) => a.id === albumId);
     if (!alb) return;
-    const srcFolderId = extractSharedDriveFolderId(alb);
+    const srcFolderId = extractSharedDriveFolderIdPure(alb);
     if (!srcFolderId) {
       return showToast('Nguồn này không phải thư mục Google Drive nên không thể chép tự động.', true);
     }
@@ -1416,7 +2612,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         });
       }
 
-      statusEl.textContent = `Đang lưu Album mới và xóa nguồn Chỉ đọc cũ để tránh trùng...`;
+      statusEl.textContent = `Đang lưu Album mới lên Supabase...`;
       await supaFetch('/rest/v1/saved_sources', {
         method: 'POST',
         headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
@@ -1443,7 +2639,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         });
       }
 
-      // Automatically soft-delete the old read-only source to prevent duplicates!
       await softDeleteSourcesOnSupabase([alb.id]);
       readOnlyAuditMap.delete(alb.id);
       await refreshAll();
@@ -1471,6 +2666,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     if (!hasValidDriveToken()) {
       showToast('Vui lòng kết nối Google Drive trước khi gom Album!', true);
       switchView('settings');
+      switchSettingsSubtab('general');
       return;
     }
     const selectedAlbums = albums.filter((a) => mergeSelectedIds.has(a.id) && a.isPersonalDrive);
@@ -1498,7 +2694,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   async function populateDriveParentFolderDropdown() {
     const sel = $('mergeNewParentSelect');
     if (!sel) return;
-    sel.innerHTML = '<option value="">📁 Thư mục gốc (My Drive)</option><option value="" disabled>⏳ Đang tải danh sách thư mục Drive...</option>';
+    sel.innerHTML = '<option value="">Thư mục gốc (My Drive)</option><option value="" disabled>Đang tải danh sách thư mục Drive...</option>';
     try {
       const q = "mimeType = 'application/vnd.google-apps.folder' and trashed = false and 'root' in parents";
       const params = new URLSearchParams({
@@ -1511,13 +2707,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       });
       const data = await gdriveFetchJson('https://www.googleapis.com/drive/v3/files?' + params.toString());
       const rootFolders = (data && data.files) || [];
-      const opts = ['<option value="">📁 Thư mục gốc (My Drive)</option>'];
+      const opts = ['<option value="">Thư mục gốc (My Drive)</option>'];
       for (const f of rootFolders) {
-        opts.push(`<option value="${escapeHtml(f.id)}">📂 My Drive / ${escapeHtml(f.name)}</option>`);
+        opts.push(`<option value="${escapeHtml(f.id)}">My Drive / ${escapeHtml(f.name)}</option>`);
       }
       sel.innerHTML = opts.join('');
     } catch (_) {
-      sel.innerHTML = '<option value="">📁 Thư mục gốc (My Drive)</option>';
+      sel.innerHTML = '<option value="">Thư mục gốc (My Drive)</option>';
     }
   }
 
@@ -1537,7 +2733,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
 
   async function executeMergeAlbums() {
-    if (isMerging || !hasValidDriveToken()) return;
+    if (isMerging) return;
+    try {
+      await ensureValidDriveToken({ interactive: false });
+    } catch (e) {
+      return showToast(e.message, true);
+    }
+
     const mode = $('mergeTargetMode').value;
     let destFolderId = '';
     let destFolderName = '';
@@ -1571,8 +2773,38 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     $('mergeLogBox').innerHTML = '';
 
     try {
+      // Pre-scan all source folders FIRST (audio + subfolders + sidecar files) before creating/modifying anything
+      const sourcePlans = [];
+      const foldersWithExtras = [];
+      let totalFilesToMove = 0;
+
+      for (let i = 0; i < sourcesToMerge.length; i++) {
+        const srcAlb = sourcesToMerge[i];
+        setMergeProgress(5 + (i / sourcesToMerge.length) * 15, `Đang kiểm tra "${srcAlb.name}"...`);
+        const allItems = await listDriveFolderFiles(srcAlb.remoteId, false);
+        const { audioFiles, subfolders, sidecars } = partitionDriveFolderItems(allItems);
+        sourcePlans.push({ album: srcAlb, files: audioFiles, subfolders, sidecars });
+        totalFilesToMove += audioFiles.length;
+        if (subfolders.length > 0 || sidecars.length > 0) {
+          foldersWithExtras.push(`• "${srcAlb.name}": ${subfolders.length} thư mục con, ${sidecars.length} file đi kèm (LRC/ảnh/cue...)`);
+        }
+        appendMergeLog(`• "${srcAlb.name}": ${audioFiles.length} nhạc${subfolders.length ? `, ${subfolders.length} subfolder` : ''}${sidecars.length ? `, ${sidecars.length} sidecar` : ''}`);
+      }
+
+      if (foldersWithExtras.length > 0) {
+        const ok = confirm(
+          'Cảnh báo: Một số thư mục nguồn đang chứa subfolder hoặc file đi kèm (sidecar):\n\n' +
+          foldersWithExtras.join('\n') +
+          '\n\nQuá trình gom chỉ di chuyển file nhạc, KHÔNG đưa thư mục còn subfolder/sidecar vào Thùng rác Drive.\nBạn vẫn muốn tiếp tục gom?'
+        );
+        if (!ok) {
+          appendMergeLog('! Đã hủy gom Album theo yêu cầu người dùng.');
+          return;
+        }
+      }
+
       if (mode === 'new') {
-        setMergeProgress(5, 'Đang tạo thư mục đích trên Google Drive...');
+        setMergeProgress(22, 'Đang tạo thư mục đích trên Google Drive...');
         const parentId = ($('mergeNewParentSelect') && $('mergeNewParentSelect').value || '').trim();
         const body = { name: destFolderName, mimeType: 'application/vnd.google-apps.folder' };
         if (parentId) body.parents = [parentId];
@@ -1583,29 +2815,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         destFolderId = created.id;
         destSourceId = makeUuid();
         const parentLabel = parentId && $('mergeNewParentSelect').selectedOptions[0]
-          ? $('mergeNewParentSelect').selectedOptions[0].textContent.replace(/^📂\s*My Drive\s*\/\s*/, '').trim()
+          ? $('mergeNewParentSelect').selectedOptions[0].textContent.replace(/^My Drive\s*\/\s*/, '').trim()
           : '';
         destRemotePath = parentLabel ? `Google Drive / ${parentLabel} / ${destFolderName}` : ('Google Drive / ' + destFolderName);
         appendMergeLog(`✓ Tạo thư mục đích "${destFolderName}"`);
       }
 
-      setMergeProgress(12, 'Đang kiểm tra file tại thư mục đích...');
+      setMergeProgress(25, 'Đang kiểm tra file tại thư mục đích...');
       const existingDestFiles = await listDriveFolderFiles(destFolderId, false);
       const existingNamesLower = new Set(existingDestFiles.map((f) => String(f.name || '').toLowerCase()));
 
-      const sourcePlans = [];
-      let totalFilesToMove = 0;
-      for (let i = 0; i < sourcesToMerge.length; i++) {
-        const srcAlb = sourcesToMerge[i];
-        setMergeProgress(12 + (i / sourcesToMerge.length) * 15, `Đang quét "${srcAlb.name}"...`);
-        const audioFiles = await listDriveFolderFiles(srcAlb.remoteId, true);
-        sourcePlans.push({ album: srcAlb, files: audioFiles });
-        totalFilesToMove += audioFiles.length;
-        appendMergeLog(`• "${srcAlb.name}": ${audioFiles.length} file nhạc`);
-      }
-
       let movedGlobal = 0;
-      const trashedSourceIds = [];
+      const movedSourceIds = [];
+      const softDeleteCandidateIds = [];
+      const copiedIdUpdates = []; // { oldFileId, newFileId, srcSourceId }
 
       for (const plan of sourcePlans) {
         const srcAlb = plan.album;
@@ -1631,32 +2854,44 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               body: JSON.stringify(renamed ? { name: finalName } : {})
             });
             movedGlobal++;
-            const pct = totalFilesToMove > 0 ? (28 + (movedGlobal / totalFilesToMove) * 56) : 84;
+            const pct = totalFilesToMove > 0 ? (28 + (movedGlobal / totalFilesToMove) * 54) : 82;
             setMergeProgress(pct, `Đang chuyển (${movedGlobal}/${totalFilesToMove}): ${finalName}`);
             if (renamed) appendMergeLog(`  ↪ Trùng tên: "${file.name}" → "${finalName}"`);
           } catch (err) {
-            // Fallback: if Drive rejects moving (e.g. file owned by another user / shared parent), server-side copy into destFolderId!
-            try {
-              await gdriveFetchJson(
-                `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}/copy?supportsAllDrives=true&fields=id,name`,
-                {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ name: finalName, parents: [destFolderId] })
-                }
-              );
-              movedGlobal++;
-              const pct = totalFilesToMove > 0 ? (28 + (movedGlobal / totalFilesToMove) * 56) : 84;
-              setMergeProgress(pct, `Đang chép (${movedGlobal}/${totalFilesToMove}): ${finalName}`);
-              appendMergeLog(`  ↪ Chép server-side "${finalName}" (file chia sẻ không cho di chuyển trực tiếp)`);
-            } catch (copyErr) {
+            // ONLY fallback to server-side copy on explicit permission/not-found errors (403/404)
+            const status = Number(err && err.status || 0);
+            if (status === 403 || status === 404) {
+              try {
+                const copied = await gdriveFetchJson(
+                  `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}/copy?supportsAllDrives=true&fields=id,name`,
+                  {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: finalName, parents: [destFolderId] })
+                  }
+                );
+                copiedIdUpdates.push({
+                  oldFileId: file.id,
+                  newFileId: copied.id,
+                  srcSourceId: srcAlb.id
+                });
+                movedGlobal++;
+                const pct = totalFilesToMove > 0 ? (28 + (movedGlobal / totalFilesToMove) * 54) : 82;
+                setMergeProgress(pct, `Đang chép (${movedGlobal}/${totalFilesToMove}): ${finalName}`);
+                appendMergeLog(`  ↪ Chép server-side "${finalName}" (lỗi quyền HTTP ${status}, ID mới: ${copied.id})`);
+              } catch (copyErr) {
+                srcFailed++;
+                appendMergeLog(`  ✗ Lỗi chép "${file.name}": ${copyErr.message}`);
+              }
+            } else {
               srcFailed++;
-              appendMergeLog(`  ✗ Lỗi "${file.name}": ${copyErr.message}`);
+              appendMergeLog(`  ✗ Lỗi chuyển "${file.name}" (HTTP ${status || 'net'}): ${err.message}`);
             }
           }
         }
 
         if (srcFailed === 0) {
+          movedSourceIds.push(srcAlb.id);
           try {
             const remaining = await listDriveFolderFiles(srcAlb.remoteId, false);
             if (remaining.length === 0) {
@@ -1665,25 +2900,33 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                 { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }
               );
               appendMergeLog(`✓ Đưa thư mục rỗng "${srcAlb.name}" vào Thùng rác Drive`);
+              softDeleteCandidateIds.push(srcAlb.id);
+            } else {
+              const { subfolders, sidecars } = partitionDriveFolderItems(remaining);
+              appendMergeLog(`! Thư mục "${srcAlb.name}" còn ${subfolders.length} subfolder / ${sidecars.length} file sidecar — giữ nguyên trên Drive`);
+              const confirmRemoveSource = confirm(
+                `Thư mục nguồn "${srcAlb.name}" trên Google Drive vẫn còn ${remaining.length} mục (${subfolders.length} thư mục con, ${sidecars.length} file khác) nên KHÔNG bị xóa trên Drive.\n\nBạn có muốn gỡ nguồn "${srcAlb.name}" khỏi danh sách Album Music-C (các bài hát đã chuyển sang "${destFolderName}")?`
+              );
+              if (confirmRemoveSource) {
+                softDeleteCandidateIds.push(srcAlb.id);
+              }
             }
-            trashedSourceIds.push(srcAlb.id);
           } catch (err) {
-            appendMergeLog(`! Không xóa được "${srcAlb.name}": ${err.message}`);
+            appendMergeLog(`! Không kiểm tra/xóa được thư mục Drive "${srcAlb.name}": ${err.message}`);
           }
+        } else {
+          appendMergeLog(`! Giữ nguyên nguồn "${srcAlb.name}" vì có ${srcFailed} file chuyển thất bại.`);
         }
       }
 
-      setMergeProgress(88, 'Đang cập nhật Supabase cho Điện thoại & TV...');
-      const nowIso = new Date().toISOString();
-
-      for (const oldId of trashedSourceIds) {
-        await supaFetch('/rest/v1/saved_sources?id=eq.' + encodeURIComponent(oldId), {
-          method: 'PATCH',
-          headers: authHeaders(),
-          body: JSON.stringify({ deleted_at: nowIso, updated_at: nowIso })
-        });
+      if (movedSourceIds.length === 0 && mode !== 'new') {
+        throw new Error('Không có Album nguồn nào chuyển hoàn tất 100%, đã hủy cập nhật Supabase để bảo toàn dữ liệu.');
       }
 
+      // SAFE SUPABASE WRITE ORDER (Fail-Fast — zero swallowed errors!):
+      // Step 1: Upsert destination saved_source FIRST
+      setMergeProgress(86, 'Bước 1/3: Lưu Album đích lên Supabase...');
+      const nowIso = new Date().toISOString();
       await supaFetch('/rest/v1/saved_sources', {
         method: 'POST',
         headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
@@ -1702,16 +2945,52 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         }])
       });
 
-      for (const oldId of trashedSourceIds) {
-        await supaFetch('/rest/v1/tracks?saved_source_id=eq.' + encodeURIComponent(oldId) + '&deleted_at=is.null', {
+      // Step 2: Patch copied tracks with new remote_file_id AND patch all moved tracks (FAIL-FAST!)
+      setMergeProgress(91, 'Bước 2/3: Cập nhật chỉ mục bài hát sang Album đích...');
+      for (const upd of copiedIdUpdates) {
+        await supaFetch(
+          '/rest/v1/tracks?saved_source_id=eq.' + encodeURIComponent(upd.srcSourceId) +
+          '&remote_file_id=eq.' + encodeURIComponent(upd.oldFileId) + '&deleted_at=is.null',
+          {
+            method: 'PATCH',
+            headers: authHeaders(),
+            body: JSON.stringify({
+              remote_file_id: upd.newFileId,
+              saved_source_id: destSourceId,
+              album: destFolderName,
+              updated_at: nowIso
+            })
+          }
+        );
+      }
+
+      for (const oldId of movedSourceIds) {
+        await supaFetch(
+          '/rest/v1/tracks?saved_source_id=eq.' + encodeURIComponent(oldId) + '&deleted_at=is.null',
+          {
+            method: 'PATCH',
+            headers: authHeaders(),
+            body: JSON.stringify({
+              saved_source_id: destSourceId,
+              album: destFolderName,
+              updated_at: nowIso
+            })
+          }
+        );
+      }
+
+      // Step 3: Soft-delete old saved_sources LAST (only after Step 1 & Step 2 succeeded!)
+      setMergeProgress(96, 'Bước 3/3: Dọn các nguồn Album cũ đã rỗng...');
+      for (const oldId of softDeleteCandidateIds) {
+        await supaFetch('/rest/v1/saved_sources?id=eq.' + encodeURIComponent(oldId), {
           method: 'PATCH',
           headers: authHeaders(),
-          body: JSON.stringify({ saved_source_id: destSourceId, album: destFolderName, updated_at: nowIso })
-        }).catch(() => {});
+          body: JSON.stringify({ deleted_at: nowIso, updated_at: nowIso })
+        });
       }
 
       setMergeProgress(100, 'Hoàn tất gom Album!');
-      appendMergeLog(`✓ XONG! Đã gom ${movedGlobal} bài từ ${trashedSourceIds.length} Album vào "${destFolderName}".`);
+      appendMergeLog(`✓ XONG! Đã gom ${movedGlobal} bài từ ${movedSourceIds.length} Album vào "${destFolderName}".`);
       mergeSelectedIds.clear();
       await refreshAll();
       showToast(`Gom xong ${movedGlobal} bài vào "${destFolderName}"!`);
@@ -1725,7 +3004,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  // ===================== VIEW 3: LYRICS STUDIO (BATCH 3) =====================
+  // ===================== VIEW 4: LYRICS STUDIO =====================
   function renderLyricsTrackList() {
     const q = ($('lyricsSearchInput').value || '').trim().toLowerCase();
     const list = allTracks.filter((t) => {
@@ -1820,7 +3099,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         return;
       }
 
-      // Sort: synced first, then closest duration
       items.sort((a, b) => {
         const aHas = Boolean(a.syncedLyrics) ? 1 : 0;
         const bHas = Boolean(b.syncedLyrics) ? 1 : 0;
@@ -1913,6 +3191,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
+  function syncTapSyncLinesToEditor() {
+    $('lyEditorTextarea').value = tapSyncLines
+      .map((l) => (l.timeSec !== null ? `${formatLrcTimestamp(l.timeSec)} ${l.text}` : l.text))
+      .join('\n');
+    renderKaraokePreview();
+  }
+
   function toggleTapSync() {
     if (tapSyncActive) {
       stopTapSync();
@@ -1930,7 +3215,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       $('btnToggleTapSync').classList.add('danger');
       updateTapSyncUi();
 
-      // Auto-play selected track if not already playing it
       const playing = queueIndex >= 0 ? queue[queueIndex] : null;
       const track = allTracks.find((t) => t.id === selectedLyricsTrackId);
       if (track && (!playing || playing.id !== track.id)) {
@@ -1959,10 +3243,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     if (!tapSyncActive || tapSyncCursor >= tapSyncLines.length) return;
     tapSyncLines[tapSyncCursor].timeSec = audioEl.currentTime || 0;
     tapSyncCursor++;
-    $('lyEditorTextarea').value = tapSyncLines
-      .map((l) => (l.timeSec !== null ? `${formatLrcTimestamp(l.timeSec)} ${l.text}` : l.text))
-      .join('\n');
-    renderKaraokePreview();
+    syncTapSyncLinesToEditor();
+    updateTapSyncUi();
+  }
+
+  function undoTapSyncLine() {
+    if (!tapSyncActive || tapSyncCursor <= 0) return;
+    tapSyncCursor--;
+    tapSyncLines[tapSyncCursor].timeSec = null;
+    syncTapSyncLinesToEditor();
     updateTapSyncUi();
   }
 
@@ -2011,7 +3300,328 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  // ===================== WEB PLAYER + MEDIA SESSION + QUEUE =====================
+  // ===================== VIEW 5: APP SETTINGS, E2E KEYS VAULT & TV PAIRING =====================
+  function renderSettingsForm() {
+    const s = currentSettingsRow || {};
+    $('setTheme').value = s.theme_mode || 'system';
+    $('setCrossfade').value = String(s.crossfade_ms || 0);
+    $('setSpeed').value = String(s.playback_speed || 1.0);
+    $('setDynamicColor').checked = s.dynamic_color !== false;
+    $('setSkipSilence').checked = Boolean(s.skip_silence_enabled);
+    $('setSyncTracks').checked = Boolean(s.sync_tracks_metadata);
+  }
+
+  async function saveSettingsToCloud(vaultOverride = undefined) {
+    if (!session || !session.user) return;
+    const nowIso = new Date().toISOString();
+    try {
+      // ALWAYS re-fetch latest user_settings row before saving so eq_settings / last_handoff / vault are NEVER clobbered!
+      const latestRow = await fetchLatestUserSettingsRow();
+      let patch;
+      if (vaultOverride !== undefined) {
+        patch = {
+          encrypted_secrets_vault: vaultOverride,
+          secrets_updated_at: nowIso
+        };
+      } else {
+        const speedVal = Math.min(2.0, Math.max(0.5, parseFloat($('setSpeed').value) || 1.0));
+        patch = {
+          theme_mode: $('setTheme').value,
+          dynamic_color: $('setDynamicColor').checked,
+          crossfade_ms: parseInt($('setCrossfade').value, 10) || 0,
+          skip_silence_enabled: $('setSkipSilence').checked,
+          playback_speed: Number(speedVal.toFixed(2)),
+          sync_tracks_metadata: $('setSyncTracks').checked
+        };
+      }
+
+      const payload = mergeUserSettingsPayload(latestRow || currentSettingsRow, session.user.id, patch, nowIso);
+      await supaFetch('/rest/v1/user_settings', {
+        method: 'POST',
+        headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
+        body: JSON.stringify(payload)
+      });
+      currentSettingsRow = payload;
+      if (vaultOverride !== undefined) {
+        lastLoadedVaultEnvelope = vaultOverride;
+      }
+      updateVaultStatusBanner();
+      showToast(vaultOverride !== undefined
+        ? 'Đã mã hóa E2E & lưu toàn bộ API Keys lên Đám mây!'
+        : 'Đã lưu Cài đặt App lên Đám mây (giữ nguyên EQ & Handoff)!');
+    } catch (e) {
+      showToast('Lỗi lưu cài đặt: ' + e.message, true);
+    }
+  }
+
+  function updateVaultStatusBanner() {
+    const el = $('vaultStatus');
+    if (!el) return;
+    if (currentSettingsRow && currentSettingsRow.encrypted_secrets_vault) {
+      el.innerHTML = isVaultUnlocked
+        ? '<span style="color: var(--primary);">✓ Kho mã hóa E2E đã mở khóa — sẵn sàng chỉnh sửa &amp; gộp 2 chiều.</span>'
+        : '<span style="color: var(--warn);">Kho API Keys đã mã hóa trên Đám mây. Nhập Mật khẩu đồng bộ rồi bấm "Mở khóa / Giải mã".</span>';
+    } else {
+      el.textContent = 'Chưa có kho API Keys trên Đám mây. Nhập mật khẩu mới rồi bấm "Mở khóa / Giải mã" để khởi tạo.';
+    }
+  }
+
+  async function unlockVault(silent = false) {
+    const pass = $('syncPassphrase').value.trim();
+    if (pass.length < 4) {
+      if (!silent) showToast('Mật khẩu đồng bộ cần ít nhất 4 ký tự.', true);
+      return false;
+    }
+
+    try {
+      const latestRow = await fetchLatestUserSettingsRow().catch(() => currentSettingsRow);
+      if (latestRow) currentSettingsRow = latestRow;
+
+      if (currentSettingsRow && currentSettingsRow.encrypted_secrets_vault) {
+        const decoded = await decryptVaultJs(currentSettingsRow.encrypted_secrets_vault, pass);
+        unlockedVault = {
+          aiKeys: Array.isArray(decoded.aiKeys) ? decoded.aiKeys : [],
+          fingerprintConfig: decoded.fingerprintConfig || { auddApiToken: '', acrHost: '', acrAccessKey: '', acrAccessSecret: '' },
+          fshareVip: decoded.fshareVip || null,
+          updatedAtEpochMs: Number(decoded.updatedAtEpochMs || Date.now())
+        };
+        lastLoadedVaultEnvelope = currentSettingsRow.encrypted_secrets_vault;
+        if (!silent) showToast(`Giải mã thành công (${unlockedVault.aiKeys.length} AI Key)!`);
+      } else {
+        unlockedVault = createEmptyVault();
+        unlockedVault.updatedAtEpochMs = Date.now();
+        lastLoadedVaultEnvelope = null;
+        if (!silent) showToast('Đã khởi tạo kho mã hóa E2E mới!');
+      }
+      vaultDeletedAiKeys.clear();
+      isVaultUnlocked = true;
+      if ($('rememberPassSession').checked) {
+        sessionStorage.setItem(SESSION_PASS_KEY, pass);
+      }
+      $('vaultEditor').classList.remove('hidden');
+      renderVaultEditor();
+      updateVaultStatusBanner();
+      return true;
+    } catch (e) {
+      if (!silent) showToast('Giải mã thất bại: ' + e.message, true);
+      return false;
+    }
+  }
+
+  function renderVaultEditor() {
+    const list = $('aiKeysList');
+    if (unlockedVault.aiKeys.length === 0) {
+      list.innerHTML = '<div class="sub">Chưa có AI API Key nào. Thêm nhanh ở khung trên!</div>';
+    } else {
+      list.innerHTML = unlockedVault.aiKeys.map((k, idx) => {
+        const keyStr = String(k.apiKey || '');
+        const masked = keyStr.length > 8 ? keyStr.slice(0, 4) + '••••••' + keyStr.slice(-4) : '••••••';
+        return `
+          <div class="vault-key-row">
+            <div style="min-width: 0; flex: 1;">
+              <div style="font-weight: 600; font-size: 13.5px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                <span class="pill">${escapeHtml(k.provider)}</span>
+                <span>${escapeHtml(k.label || k.provider)}</span>
+              </div>
+              <div class="sub" style="margin-top: 2px;">${escapeHtml(masked)} · Model: ${escapeHtml(k.model || 'auto')}</div>
+            </div>
+            <button class="danger sm" data-remove-ai-idx="${idx}">Xóa</button>
+          </div>
+        `;
+      }).join('');
+    }
+    const fp = unlockedVault.fingerprintConfig || {};
+    $('fpAudd').value = fp.auddApiToken || '';
+    $('fpAcrHost').value = fp.acrHost || '';
+    $('fpAcrKey').value = fp.acrAccessKey || '';
+    $('fpAcrSecret').value = fp.acrAccessSecret || '';
+
+    const fs = unlockedVault.fshareVip || {};
+    $('fsEmail').value = fs.email || '';
+    $('fsPass').value = fs.password || '';
+    $('fsAppKey').value = fs.appKey || DEFAULT_FSHARE_APP_KEY;
+  }
+
+  function addAiKeysFromForm() {
+    const provider = $('newAiProvider').value;
+    const defaults = PROVIDER_DEFAULTS[provider] || PROVIDER_DEFAULTS.GEMINI;
+    const label = $('newAiLabel').value.trim();
+    const model = $('newAiModel').value.trim() || defaults.model;
+    const baseUrl = $('newAiBaseUrl').value.trim() || defaults.baseUrl;
+    const rawKeys = $('newAiKey').value.split(/[\r\n,;]+/).map((s) => s.trim()).filter(Boolean);
+    if (rawKeys.length === 0) return showToast('Vui lòng dán ít nhất 1 API Key.', true);
+
+    rawKeys.forEach((key, i) => {
+      const dedupKey = `${provider}:${key}`;
+      vaultDeletedAiKeys.delete(dedupKey);
+      const existsIdx = unlockedVault.aiKeys.findIndex((e) => e.provider === provider && e.apiKey === key);
+      const entry = {
+        id: makeUuid(),
+        label: label ? (rawKeys.length === 1 ? label : `${label} #${i + 1}`) : `${defaults.label} #${unlockedVault.aiKeys.length + 1}`,
+        provider,
+        apiKey: key,
+        model,
+        baseUrl,
+        enabled: true,
+        resolvedModel: null
+      };
+      if (existsIdx >= 0) {
+        unlockedVault.aiKeys[existsIdx] = { ...unlockedVault.aiKeys[existsIdx], ...entry, id: unlockedVault.aiKeys[existsIdx].id };
+      } else {
+        unlockedVault.aiKeys.push(entry);
+      }
+    });
+    $('newAiKey').value = '';
+    $('newAiLabel').value = '';
+    renderVaultEditor();
+    showToast(`Đã thêm ${rawKeys.length} Key (bấm "Mã hóa E2E & Đẩy lên Đám mây" để đồng bộ!).`);
+  }
+
+  function removeAiKeyByIndex(idx) {
+    if (idx < 0 || idx >= unlockedVault.aiKeys.length) return;
+    const [removed] = unlockedVault.aiKeys.splice(idx, 1);
+    if (removed && removed.provider && removed.apiKey) {
+      vaultDeletedAiKeys.add(`${removed.provider}:${String(removed.apiKey).trim()}`);
+    }
+    renderVaultEditor();
+  }
+
+  async function saveVaultToCloud() {
+    const pass = $('syncPassphrase').value.trim();
+    if (pass.length < 4) return showToast('Cần nhập Mật khẩu đồng bộ (>= 4 ký tự) trước khi mã hóa.', true);
+    if (!isVaultUnlocked) return showToast('Hãy bấm "Mở khóa / Giải mã" trước để tránh ghi đè mất khóa cũ trên Cloud.', true);
+
+    const fsEmail = $('fsEmail').value.trim();
+    const fsPass = $('fsPass').value;
+    const fsAppKey = $('fsAppKey').value.trim() || DEFAULT_FSHARE_APP_KEY;
+
+    let localBundle = {
+      aiKeys: unlockedVault.aiKeys.slice(),
+      fingerprintConfig: {
+        auddApiToken: $('fpAudd').value.trim(),
+        acrHost: $('fpAcrHost').value.trim(),
+        acrAccessKey: $('fpAcrKey').value.trim(),
+        acrAccessSecret: $('fpAcrSecret').value.trim()
+      },
+      fshareVip: (fsEmail && fsPass) ? {
+        email: fsEmail,
+        password: fsPass,
+        appKey: fsAppKey,
+        userAgent: 'MusicC-Fshare-1.2'
+      } : null,
+      updatedAtEpochMs: Date.now()
+    };
+
+    try {
+      // 2-way merge with latest remote vault if changed on another device (Phone/TV) while Studio was open
+      const latestRow = await fetchLatestUserSettingsRow();
+      if (latestRow) currentSettingsRow = latestRow;
+
+      if (latestRow && latestRow.encrypted_secrets_vault && latestRow.encrypted_secrets_vault !== lastLoadedVaultEnvelope) {
+        try {
+          const remoteBundle = await decryptVaultJs(latestRow.encrypted_secrets_vault, pass);
+          localBundle = mergeSecretsBundlesJs(localBundle, remoteBundle, vaultDeletedAiKeys);
+          showToast('Đã tự động gộp 2 chiều (2-way merge) các khóa mới từ thiết bị khác!');
+        } catch (_) {
+          const overwrite = confirm(
+            'Kho API Keys trên Đám mây vừa được thay đổi (có thể bằng Mật khẩu E2E khác).\nBạn vẫn muốn ghi đè bằng bản hiện tại trên Studio?'
+          );
+          if (!overwrite) return;
+        }
+      }
+
+      const hasAnySecret =
+        localBundle.aiKeys.length > 0 ||
+        Boolean(localBundle.fingerprintConfig.auddApiToken) ||
+        Boolean(localBundle.fingerprintConfig.acrHost && localBundle.fingerprintConfig.acrAccessKey) ||
+        Boolean(localBundle.fshareVip);
+      if (!hasAnySecret) {
+        if (!confirm('Kho hiện tại chưa có API Key hay Fshare VIP nào (0 khóa). Bạn vẫn muốn lưu kho rỗng này lên Đám mây?')) {
+          return;
+        }
+      }
+
+      const envelopeJson = await encryptVaultJs(localBundle, pass);
+      unlockedVault = localBundle;
+      await saveSettingsToCloud(envelopeJson);
+      vaultDeletedAiKeys.clear();
+      renderVaultEditor();
+    } catch (e) {
+      showToast('Lỗi mã hóa E2E: ' + e.message, true);
+    }
+  }
+
+  async function approveTvPairing() {
+    if (!session || !session.refresh_token) {
+      return showToast('Phiên đăng nhập thiếu refresh token. Hãy đăng xuất rồi đăng nhập lại.', true);
+    }
+    const parsed = parseTvPairingInput($('tvPairCode').value);
+    if (!parsed) {
+      return showToast('Mã ghép đôi TV phải gồm 8 ký tự (XXXX-YYYY) hoặc 12 ký tự (XXXX-YYYY-ZZZZ).', true);
+    }
+
+    const includePass = $('tvIncludePassphrase').checked;
+    const currentPass = (($('syncPassphrase') && $('syncPassphrase').value) || sessionStorage.getItem(SESSION_PASS_KEY) || '').trim();
+    const syncPassphrase = (includePass && currentPass.length >= 4) ? currentPass : null;
+
+    const btn = $('btnApproveTv');
+    const statusEl = $('tvPairStatus');
+    btn.disabled = true;
+    statusEl.textContent = `Đang mã hóa E2E (v${parsed.version}) & gửi xác nhận lên Android TV...`;
+
+    try {
+      const payload = {
+        refreshToken: session.refresh_token,
+        email: (session.user && session.user.email) || null,
+        syncPassphrase,
+        issuedAtEpochMs: Date.now()
+      };
+      const encryptedPayload = await encryptTvPairingPayloadJs(payload, parsed);
+      const result = await supaFetch('/rest/v1/rpc/approve_tv_pairing_session', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({
+          p_code: parsed.sessionId,
+          p_encrypted_payload: encryptedPayload
+        })
+      });
+
+      if (result && result.ok) {
+        $('tvPairCode').value = '';
+        pendingTvPairCode = null;
+        statusEl.innerHTML = `<span style="color: var(--primary);">✓ Liên kết Android TV thành công (chuẩn E2E v${parsed.version})! Màn hình TV sẽ tự đăng nhập trong 2–3 giây.</span>`;
+        showToast(`Đã liên kết Android TV thành công!${syncPassphrase ? ' (Kèm khóa E2E)' : ''}`);
+      } else {
+        const reason = result && result.reason === 'not_found_or_expired'
+          ? 'Mã ghép đôi không tồn tại hoặc đã hết hạn (5 phút). Hãy bấm "Tạo mã mới" trên TV.'
+          : ('Không thể xác nhận liên kết TV (' + ((result && result.reason) || 'unknown') + ').');
+        statusEl.innerHTML = `<span style="color: var(--danger);">⚠ ${escapeHtml(reason)}</span>`;
+        showToast(reason, true);
+      }
+    } catch (e) {
+      statusEl.innerHTML = `<span style="color: var(--danger);">⚠ Lỗi liên kết TV: ${escapeHtml(e.message)}</span>`;
+      showToast('Lỗi liên kết TV: ' + e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function applyPendingTvPairUi() {
+    if (!pendingTvPairCode) return;
+    const input = $('tvPairCode');
+    if (input) input.value = pendingTvPairCode;
+    if (session && session.access_token) {
+      switchView('settings');
+      switchSettingsSubtab('tv');
+      $('tvPairPendingBanner').classList.add('hidden');
+    } else {
+      const banner = $('tvPairPendingBanner');
+      banner.innerHTML = `<span>Đã nhận mã liên kết Android TV <b>${escapeHtml(pendingTvPairCode)}</b> từ mã QR! Đăng nhập bên dưới để xác nhận liên kết TV trong 1 chạm.</span>`;
+      banner.classList.remove('hidden');
+    }
+  }
+
+  // ===================== WEB PLAYER (SW RANGE-STREAMING + ABORT + REQUESTID GUARD) =====================
   function updatePlayPauseIcons(isPlaying) {
     const svg = isPlaying ? SVG_PAUSE : SVG_PLAY;
     $('icoPlayPause').innerHTML = svg;
@@ -2069,13 +3679,19 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const track = queue[queueIndex];
     if (!track) return;
 
+    const requestId = ++activePlaybackRequestId;
+    if (activePlaybackAbortController) {
+      try { activePlaybackAbortController.abort(); } catch (_) {}
+    }
+    const controller = new AbortController();
+    activePlaybackAbortController = controller;
+
     const title = track.title || 'Không rõ tên bài';
     const sub = `${track.artist || 'Nghệ sĩ chưa rõ'} · ${track.album || ''}`;
     const fmt = detectFormatBadge(track.mime_type, track.title || track.remote_file_id);
     const { grad } = buildCoverStyleAndMonogram(track.album || title);
     const coverHtml = renderCoverInner(track.album || title, track.artwork_url, 'album-monogram');
 
-    // Update Desktop Player, Mobile Mini-Player & Fullscreen Sheet
     $('playerTitle').textContent = title;
     $('playerSub').textContent = sub;
     $('playerFormatPill').textContent = fmt;
@@ -2101,30 +3717,54 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const isDriveTrack = track.provider === 'google_drive' || rawRemote.includes('drive.google.com') || rawRemote.includes('drive.usercontent.google.com');
 
     try {
+      audioEl.pause();
       if (activeObjectUrl) {
         URL.revokeObjectURL(activeObjectUrl);
         activeObjectUrl = null;
       }
+
       if (isDriveTrack) {
         const fileId = extractDriveFileId(rawRemote);
         if (!fileId) throw new Error('Không tìm thấy File ID Google Drive.');
-        if (!hasValidDriveToken()) throw new Error('Hãy kết nối Google Drive trước để phát nhạc.');
-        const streamUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
-        const res = await fetch(streamUrl, { headers: { Authorization: 'Bearer ' + driveAuth.accessToken } });
-        if (!res.ok) throw new Error('Không tải được luồng nhạc Drive (HTTP ' + res.status + ').');
-        const blob = await res.blob();
-        activeObjectUrl = URL.createObjectURL(blob);
-        audioEl.src = activeObjectUrl;
+
+        // Ensure token is valid (triggers silent GIS refresh if expired)
+        await ensureValidDriveToken({ forceRefresh: false, interactive: false });
+        if (requestId !== activePlaybackRequestId || controller.signal.aborted) return;
+
+        // Primary path: Ultra-lightweight Service Worker Range-streaming proxy (zero RAM bloat, instant seek, iOS Safari friendly!)
+        const swReady = Boolean('serviceWorker' in navigator && navigator.serviceWorker.controller);
+        if (swReady) {
+          await syncDriveTokenToSw();
+          if (requestId !== activePlaybackRequestId || controller.signal.aborted) return;
+          audioEl.src = `./gdrive-stream/${encodeURIComponent(fileId)}`;
+        } else {
+          // Graceful fallback when running without Service Worker (e.g. file://)
+          const streamUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
+          const res = await gdriveFetchWithRetry(streamUrl, { signal: controller.signal });
+          const blob = await res.blob();
+          if (requestId !== activePlaybackRequestId || controller.signal.aborted) return;
+          const nextObjUrl = URL.createObjectURL(blob);
+          if (requestId !== activePlaybackRequestId || controller.signal.aborted) {
+            URL.revokeObjectURL(nextObjUrl);
+            return;
+          }
+          activeObjectUrl = nextObjUrl;
+          audioEl.src = activeObjectUrl;
+        }
       } else if (/^https?:\/\//i.test(rawRemote)) {
         audioEl.src = rawRemote;
       } else {
         throw new Error(`Nguồn "${track.provider}" chưa hỗ trợ phát trực tiếp trên trình duyệt.`);
       }
+
+      if (requestId !== activePlaybackRequestId || controller.signal.aborted) return;
       await audioEl.play();
+      if (requestId !== activePlaybackRequestId) return;
       updatePlayPauseIcons(true);
     } catch (e) {
+      if (requestId !== activePlaybackRequestId || (e && e.name === 'AbortError')) return;
       updatePlayPauseIcons(false);
-      showToast('Không phát được "' + title + '": ' + e.message, true);
+      showToast('Không phát được "' + title + '": ' + (e && e.message || String(e)), true);
     }
   }
 
@@ -2174,18 +3814,33 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     $('btnRepeat').title = repeatMode === 'one' ? 'Lặp 1 bài' : repeatMode === 'all' ? 'Lặp toàn bộ' : 'Không lặp';
   }
 
-  // ===================== EVENT BINDINGS =====================
+  // ===================== EVENT BINDINGS (100% EVENT DELEGATION) =====================
   function bindEvents() {
+    const debouncedLibraryRender = debounce(renderLibraryView, 160);
+    const debouncedAlbumDetailRender = debounce(() => { if (openAlbumId) renderAlbumDetail(openAlbumId); }, 150);
+    const debouncedSourcesRender = debounce(renderSourcesView, 160);
+    const debouncedMergeRender = debounce(renderMergeView, 160);
+    const debouncedLyricsRender = debounce(renderLyricsTrackList, 160);
+
     $('btnSignIn').addEventListener('click', signIn);
     $('loginPassword').addEventListener('keydown', (e) => { if (e.key === 'Enter') signIn(); });
     $('btnSignOut').addEventListener('click', signOut);
     $('btnRefreshAll').addEventListener('click', () => refreshAll().then(() => showToast('Đã đồng bộ lại từ Supabase.')));
     $('btnSettingsRefresh').addEventListener('click', () => refreshAll().then(() => showToast('Đã đồng bộ lại từ Supabase.')));
+    $('btnRefreshSources').addEventListener('click', () => refreshAll().then(() => showToast('Đã tải lại danh sách nguồn.')));
 
-    // Account popover
+    // Account popover + quick shortcuts
     $('btnAccountMenu').addEventListener('click', (e) => {
       e.stopPropagation();
       $('accountPopover').classList.toggle('hidden');
+    });
+    $('accountPopover').addEventListener('click', (e) => {
+      const gotoBtn = e.target.closest('[data-goto-settings]');
+      if (gotoBtn) {
+        $('accountPopover').classList.add('hidden');
+        switchView('settings');
+        switchSettingsSubtab(gotoBtn.dataset.gotoSettings);
+      }
     });
     document.addEventListener('click', (e) => {
       if (!e.target.closest('#accountPopover') && !e.target.closest('#btnAccountMenu')) {
@@ -2193,11 +3848,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
     });
 
-    // Navigation (Sidebar + Mobile Bottom Nav + Back)
+    // Navigation (Sidebar + Mobile Bottom Nav + Back + Settings Subtabs)
     document.querySelectorAll('.nav-btn, .mobile-nav-item').forEach((btn) => {
       btn.addEventListener('click', () => switchView(btn.dataset.view));
     });
     $('btnTopbarBack').addEventListener('click', closeAlbumDetail);
+    $('settingsSubtabGroup').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-ssubtab]');
+      if (btn) switchSettingsSubtab(btn.dataset.ssubtab);
+    });
 
     // Drive controls
     $('btnConnectDriveSidebar').addEventListener('click', () => connectGoogleDrive(false));
@@ -2208,18 +3867,18 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     $('btnSaveGoogleClientId').addEventListener('click', () => {
       const val = $('googleWebClientIdInput').value.trim();
       localStorage.setItem(STORAGE_GDRIVE_CLIENT_ID, val);
-      showToast(val ? 'Đã lưu Google Web OAuth Client ID.' : 'Đã xóa Client ID.');
+      showToast(val ? 'Đã lưu Google Web OAuth Client ID.' : 'Đã xóa Client ID riêng (dùng mặc định).');
     });
     $('btnApplyManualDriveToken').addEventListener('click', applyManualDriveToken);
 
-    // Library search, subtabs, filters, sort
+    // Library search (debounced), subtabs, filters, sort
     $('globalSearchInput').addEventListener('input', () => {
       $('mobileSearchInput').value = $('globalSearchInput').value;
-      renderLibraryView();
+      debouncedLibraryRender();
     });
     $('mobileSearchInput').addEventListener('input', () => {
       $('globalSearchInput').value = $('mobileSearchInput').value;
-      renderLibraryView();
+      debouncedLibraryRender();
     });
     $('librarySortSelect').addEventListener('change', renderLibraryView);
     $('librarySubtabGroup').addEventListener('click', (e) => {
@@ -2253,7 +3912,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (card && card.dataset.albumId) openAlbumDetail(card.dataset.albumId);
     });
 
-    // Shared track list click handler (All Tracks + Album Detail)
+    // Shared track list click handler
     [$('allTracksList'), $('detailTracksList')].forEach((listEl) => {
       listEl.addEventListener('click', (e) => {
         const lyBtn = e.target.closest('[data-open-lyrics]');
@@ -2272,7 +3931,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     });
 
     // Album Detail actions
-    $('detailTrackSearch').addEventListener('input', () => { if (openAlbumId) renderAlbumDetail(openAlbumId); });
+    $('detailTrackSearch').addEventListener('input', debouncedAlbumDetailRender);
     $('btnPlayDetailAlbum').addEventListener('click', () => {
       const alb = albums.find((a) => a.id === openAlbumId);
       if (alb) playTrackList(alb.tracks, 0);
@@ -2302,6 +3961,91 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
     });
 
+    // Multi-Cloud Sources view (100% event delegation)
+    $('btnAddBulkSources').addEventListener('click', addBulkSources);
+    $('sourceSearchInput').addEventListener('input', debouncedSourcesRender);
+    $('sourceHostFilter').addEventListener('change', renderSourcesView);
+    $('btnToggleGroupMode').addEventListener('click', () => {
+      groupSourcesMode = !groupSourcesMode;
+      $('btnToggleGroupMode').textContent = groupSourcesMode ? 'Gom theo nhóm: BẬT' : 'Danh sách phẳng';
+      renderSourcesView();
+    });
+    $('btnSelectAllSources').addEventListener('click', () => {
+      getFilteredSources().forEach((s) => selectedSourceIds.add(s.id));
+      renderSourcesView();
+    });
+    $('btnClearSelectedSources').addEventListener('click', () => {
+      selectedSourceIds.clear();
+      renderSourcesView();
+    });
+    $('btnSelectDuplicateSources').addEventListener('click', () => {
+      const seen = new Set();
+      selectedSourceIds.clear();
+      for (const src of savedSources) {
+        const u = String(src.stream_url || '').trim().toLowerCase();
+        if (!u) continue;
+        if (seen.has(u)) selectedSourceIds.add(src.id);
+        else seen.add(u);
+      }
+      renderSourcesView();
+      if (selectedSourceIds.size === 0) showToast('Không phát hiện link URL nào bị trùng lặp!');
+      else showToast(`Đã tự động tick ${selectedSourceIds.size} nguồn trùng URL (giữ lại 1 bản mới nhất).`);
+    });
+    $('btnDeleteSelectedSources').addEventListener('click', async () => {
+      const ids = Array.from(selectedSourceIds);
+      if (ids.length === 0) return;
+      if (!confirm(`Xóa ${ids.length} nguồn đã tick? Khi điện thoại đồng bộ, các Album/bài hát thuộc những nguồn này cũng sẽ được dọn sạch.`)) return;
+      await softDeleteSourceBatch(ids, `${ids.length} nguồn`);
+    });
+    $('sourcesList').addEventListener('change', (e) => {
+      const srcCb = e.target.closest('input[data-src-check]');
+      if (srcCb) {
+        const id = srcCb.dataset.srcCheck;
+        if (srcCb.checked) selectedSourceIds.add(id);
+        else selectedSourceIds.delete(id);
+        updateSourceBatchDeleteButton();
+        return;
+      }
+      const grpCb = e.target.closest('input[data-group-check]');
+      if (grpCb) {
+        const gKey = grpCb.dataset.groupCheck;
+        for (const src of getFilteredSources()) {
+          const lbl = resolveRootOriginLabel(src);
+          if (lbl && lbl.toLowerCase() === gKey) {
+            if (grpCb.checked) selectedSourceIds.add(src.id);
+            else selectedSourceIds.delete(src.id);
+          }
+        }
+        renderSourcesView();
+      }
+    });
+    $('sourcesList').addEventListener('click', async (e) => {
+      const actEl = e.target.closest('[data-src-action]');
+      if (!actEl) return;
+      const action = actEl.dataset.srcAction;
+      if (action === 'edit') {
+        await editSourcePrompt(actEl.dataset.srcId);
+      } else if (action === 'delete') {
+        const id = actEl.dataset.srcId;
+        const src = savedSources.find((s) => s.id === id);
+        const name = (src && src.display_name) || 'nguồn này';
+        if (!confirm(`Xóa nguồn "${name}" khỏi danh sách đồng bộ?`)) return;
+        await softDeleteSourceBatch([id], `nguồn "${name}"`);
+      } else if (action === 'toggle-group') {
+        const gKey = actEl.dataset.groupKey;
+        if (expandedGroupKeys.has(gKey)) expandedGroupKeys.delete(gKey);
+        else expandedGroupKeys.add(gKey);
+        renderSourcesView();
+      } else if (action === 'delete-group') {
+        const gKey = actEl.dataset.groupKey;
+        const groups = buildOriginGroups(savedSources);
+        const group = groups.get(gKey);
+        if (!group) return;
+        if (!confirm(`Xóa cả nhóm nguồn gốc "${group.label}" gồm ${group.sources.length} Album/thư mục con?`)) return;
+        await softDeleteSourceBatch(group.sources.map((s) => s.id), `nhóm "${group.label}" (${group.sources.length} nguồn)`);
+      }
+    });
+
     // Merge Organizer controls
     $('mergeThresholdChips').addEventListener('click', (e) => {
       const chip = e.target.closest('.chip[data-threshold]');
@@ -2311,7 +4055,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       renderMergeView();
       $('badgeSmallCount').textContent = String(albums.filter((a) => a.isPersonalDrive && a.trackCount <= mergeThreshold).length);
     });
-    $('mergeSearchInput').addEventListener('input', renderMergeView);
+    $('mergeSearchInput').addEventListener('input', debouncedMergeRender);
     $('btnBulkScanDrive').addEventListener('click', bulkScanPersonalDriveAlbums);
     $('btnSmartAuditClean').addEventListener('click', smartAuditAndCleanLibrary);
     $('btnMergeSelectAll').addEventListener('click', () => {
@@ -2363,7 +4107,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     });
 
     // Lyrics Studio controls
-    $('lyricsSearchInput').addEventListener('input', renderLyricsTrackList);
+    $('lyricsSearchInput').addEventListener('input', debouncedLyricsRender);
     $('lyricsFilterChips').addEventListener('click', (e) => {
       const chip = e.target.closest('.chip[data-lfilter]');
       if (!chip) return;
@@ -2398,6 +4142,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     $('karaokePreviewBox').addEventListener('click', (e) => {
       const line = e.target.closest('.karaoke-line');
       if (!line || !line.dataset.kSec) return;
+      // Block seeking if another track (or no track) is currently playing!
+      const playingTrack = queueIndex >= 0 ? queue[queueIndex] : null;
+      if (!playingTrack || !selectedLyricsTrackId || playingTrack.id !== selectedLyricsTrackId) {
+        showToast('Đang phát bài khác — hãy bấm "Phát bài này" để tua đúng bài đang biên tập.', true);
+        return;
+      }
       const sec = Number(line.dataset.kSec);
       if (Number.isFinite(sec)) {
         audioEl.currentTime = sec;
@@ -2406,12 +4156,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     });
     $('btnToggleTapSync').addEventListener('click', toggleTapSync);
     $('btnTapStampNow').addEventListener('click', stampTapSyncCurrentLine);
-    $('btnTapUndo').addEventListener('click', () => {
-      if (!tapSyncActive || tapSyncCursor <= 0) return;
-      tapSyncCursor--;
-      tapSyncLines[tapSyncCursor].timeSec = null;
-      updateTapSyncUi();
-    });
+    $('btnTapUndo').addEventListener('click', undoTapSyncLine);
     $('btnSeekBack3').addEventListener('click', () => { audioEl.currentTime = Math.max(0, (audioEl.currentTime || 0) - 3); });
     $('btnSeekFwd3').addEventListener('click', () => { audioEl.currentTime = (audioEl.currentTime || 0) + 3; });
     document.querySelectorAll('[data-offset]').forEach((btn) => {
@@ -2424,6 +4169,29 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     });
     $('btnLySaveLocked').addEventListener('click', saveLyricsStudioLocked);
     $('btnLySaveLockedBottom').addEventListener('click', saveLyricsStudioLocked);
+
+    // Settings, E2E Vault & TV Pairing controls
+    $('btnSaveAppSettings').addEventListener('click', () => saveSettingsToCloud(undefined));
+    $('syncPassphrase').addEventListener('keydown', (e) => { if (e.key === 'Enter') unlockVault(false); });
+    $('btnUnlockVault').addEventListener('click', () => unlockVault(false));
+    $('btnSaveVaultTop').addEventListener('click', saveVaultToCloud);
+    $('btnSaveVaultBottom').addEventListener('click', saveVaultToCloud);
+    $('rememberPassSession').addEventListener('change', () => {
+      if (!$('rememberPassSession').checked) {
+        sessionStorage.removeItem(SESSION_PASS_KEY);
+      } else {
+        const pass = $('syncPassphrase').value.trim();
+        if (pass.length >= 4 && isVaultUnlocked) sessionStorage.setItem(SESSION_PASS_KEY, pass);
+      }
+    });
+    $('btnAddAiKeys').addEventListener('click', addAiKeysFromForm);
+    $('aiKeysList').addEventListener('click', (e) => {
+      const delBtn = e.target.closest('[data-remove-ai-idx]');
+      if (!delBtn) return;
+      removeAiKeyByIndex(Number(delBtn.dataset.removeAiIdx));
+    });
+    $('tvPairCode').addEventListener('keydown', (e) => { if (e.key === 'Enter') approveTvPairing(); });
+    $('btnApproveTv').addEventListener('click', approveTvPairing);
 
     // Player, Sheet & Queue bindings
     $('btnPlayPause').addEventListener('click', togglePlayPause);
@@ -2517,7 +4285,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
     });
 
-    // Keyboard shortcuts (Tap-Sync Space & ±3s arrows, or Play/Pause Space)
+    // Keyboard shortcuts
     document.addEventListener('keydown', (e) => {
       const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
       const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select';
@@ -2570,12 +4338,30 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   (async function boot() {
     bindEvents();
+
+    if (!window.crypto || !window.crypto.subtle) {
+      ['cryptoWarningAuth', 'cryptoWarningVault', 'cryptoWarningTv'].forEach((id) => {
+        const el = $(id);
+        if (el) el.classList.remove('hidden');
+      });
+    }
+
     $('googleWebClientIdInput').value = localStorage.getItem(STORAGE_GDRIVE_CLIENT_ID) || '';
     loadDriveAuthFromSession();
+    setupServiceWorkerBridge();
 
-    if ('serviceWorker' in navigator && window.location.protocol !== 'file:') {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
-    }
+    // Parse ?tvPair= query param (for Android TV QR scans, both v1 8-char and v2 12-char)
+    try {
+      const urlParams = new URLSearchParams(window.location.search || '');
+      const qrPairRaw = urlParams.get('tvPair') || urlParams.get('tvpair');
+      if (qrPairRaw) {
+        const parsed = parseTvPairingInput(qrPairRaw);
+        if (parsed) pendingTvPairCode = parsed.displayCode;
+      }
+    } catch (_) {}
+
+    const savedPass = sessionStorage.getItem(SESSION_PASS_KEY);
+    if (savedPass) $('syncPassphrase').value = savedPass;
 
     try {
       const saved = localStorage.getItem(STORAGE_SESSION_KEY);
@@ -2584,8 +4370,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         if (session && session.access_token && session.user && session.user.id) {
           enterStudio();
           await refreshAll();
+          if (savedPass && savedPass.length >= 4 && currentSettingsRow && currentSettingsRow.encrypted_secrets_vault) {
+            await unlockVault(true);
+          }
         }
       }
     } catch (_) {}
+
+    applyPendingTvPairUi();
   })();
 }

@@ -28,8 +28,11 @@ import com.cloudpulse.music.data.preferences.StoredEqPreferences
 import com.cloudpulse.music.data.remote.SupabaseClientProvider
 import com.cloudpulse.music.domain.lyrics.AiLyricsService
 import com.cloudpulse.music.domain.lyrics.AudioFingerprintService
+import com.cloudpulse.music.domain.model.CloudProviderType
+import com.cloudpulse.music.domain.model.SourceType
 import com.cloudpulse.music.domain.model.SyncState
 import com.cloudpulse.music.domain.model.ThemeMode
+import java.io.File
 import com.cloudpulse.music.playback.PlaybackHandoffSelector
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
@@ -86,7 +89,18 @@ data class CloudSyncSummary(
   val syncedSettings: Boolean = false,
   val syncedSecretsCount: Int = 0,
   val syncedLyricsCount: Int = 0,
-  val unscannedSourcesCount: Int = 0
+  val unscannedSourcesCount: Int = 0,
+  val removedTrackIds: Set<String> = emptySet(),
+  val indexedTracksPushedCount: Int = 0
+)
+
+data class CloudReconcileSummary(
+  val activeSourcesCount: Int,
+  val removedStaleSourcesCount: Int,
+  val removedOrphanTracksCount: Int,
+  val removedTrackIds: Set<String> = emptySet(),
+  val unscannedSourcesCount: Int = 0,
+  val pushedTracksIndexCount: Int = 0
 )
 
 @Serializable
@@ -454,6 +468,32 @@ class CloudSyncManager(
   }
 
   /**
+   * Triggers a silent background sync when the user is signed in (e.g. right after deleting a
+   * source/album locally so `deleted_at` reaches Supabase immediately for other devices).
+   */
+  fun triggerBackgroundSyncIfSignedIn() {
+    if (supabaseClient == null || !_state.value.isSignedIn) return
+    scope.launch {
+      runCatching { syncNow() }
+    }
+  }
+
+  /**
+   * Pushes newly scanned/dirty cloud tracks metadata to Supabase (`public.tracks`) so the
+   * Web/Desktop Studio Hub immediately sees updated tracks even in Lightweight Sync mode.
+   */
+  suspend fun pushLightweightTracksIndexIfSignedIn(): Int = withContext(Dispatchers.IO) {
+    val client = supabaseClient ?: return@withContext 0
+    val userId = client.auth.currentUserOrNull()?.id ?: return@withContext 0
+    syncMutex.withLock {
+      runCatching {
+        pushSavedSources(client, userId)
+        pushTracks(client, userId, includeAllActive = false)
+      }.getOrDefault(0)
+    }
+  }
+
+  /**
    * Instant on-demand cloud lyrics lookup for a single track (used on TV before falling back to LRCLIB).
    * Matches via canonical `provider:remoteFileId` fingerprint so curated Phone lyrics/offsets appear immediately.
    */
@@ -477,12 +517,39 @@ class CloudSyncManager(
         }
         limit(1)
       }.decodeList<RemoteTrackLyricsDto>().firstOrNull()
-    }.getOrNull() ?: return@withContext null
+    }.getOrNull()
+      ?: if (track.provider != CloudProviderType.LOCAL.dbValue && track.remoteFileId.isNotBlank()) {
+        runCatching {
+          client.from("track_lyrics").select {
+            filter {
+              eq("user_id", userId)
+              eq("provider", track.provider)
+              eq("remote_file_id", track.remoteFileId)
+            }
+            limit(1)
+          }.decodeList<RemoteTrackLyricsDto>().firstOrNull()
+        }.getOrNull()
+      } else {
+        null
+      }
+      ?: return@withContext null
 
     if (remote.deletedAt != null) return@withContext null
     if (remote.syncedLrc.isNullOrBlank() && remote.plainLyrics.isNullOrBlank()) return@withContext null
 
     val remoteUpdated = SyncConflictResolver.isoToEpochMs(remote.updatedAt) ?: System.currentTimeMillis()
+    val local = database.trackLyricsDao().getByTrackIdIncludingDeleted(track.id)
+    if (local != null && local.deletedAtEpochMs == null) {
+      val remoteWins = LyricsSyncCodec.shouldRemoteWin(
+        localSource = local.source,
+        localUpdatedAtMs = local.updatedAtEpochMs,
+        localHasSynced = !local.syncedLrc.isNullOrBlank(),
+        remoteSource = remote.source,
+        remoteUpdatedAtMs = remoteUpdated,
+        remoteHasSynced = !remote.syncedLrc.isNullOrBlank()
+      )
+      if (!remoteWins) return@withContext local
+    }
     val entity = TrackLyricsEntity(
       trackId = track.id,
       syncedLrc = remote.syncedLrc,
@@ -497,20 +564,21 @@ class CloudSyncManager(
   }
 
   /**
-   * Returns active synced sources (e.g. added from PC Web Companion) that have not been scanned
-   * into the local Room tracks table yet (`lastScannedAtEpochMs == null && !streamUrl.isNullOrBlank()`).
+   * Returns active synced sources (e.g. added from Phone or PC Web Companion) that have not been
+   * scanned into the local Room tracks table yet (`lastScannedAtEpochMs == null`).
    */
   suspend fun findUnscannedSyncedSources(): List<SavedSourceEntity> = withContext(Dispatchers.IO) {
     database.savedSourceDao().getAllActive().filter { src ->
       val hasAddress = !src.streamUrl.isNullOrBlank() || (!src.remoteId.isNullOrBlank() && !src.remoteId.contains(':'))
-      src.lastScannedAtEpochMs == null && hasAddress
+      src.sourceType != SourceType.LOCAL_FOLDER.dbValue && src.lastScannedAtEpochMs == null && hasAddress
     }
   }
 
   /**
    * Executes a fast 2-way Push + Pull sync cycle guarded by [syncMutex].
-   * Always syncs Saved Sources + App Settings + EQ Presets + optional E2E Secrets Vault.
-   * Only syncs per-track rows & Playlists when `syncTracksMetadata` is enabled.
+   * Always syncs Saved Sources + Lightweight Tracks Index (for Web Hub) + App Settings + EQ Presets
+   * + optional E2E Secrets Vault.
+   * Pulls per-track rows & syncs Playlists when `syncTracksMetadata` is enabled.
    */
   suspend fun syncNow(): Result<CloudSyncSummary> = withContext(Dispatchers.IO) {
     syncMutex.withLock {
@@ -530,8 +598,12 @@ class CloudSyncManager(
         var pushed = 0
         pushed += pushCloudAccounts(client, userId)
         pushed += pushSavedSources(client, userId)
+        // Always push lightweight cloud tracks index so Web/Desktop Studio stays in sync
+        val indexedTracksPushed = runCatching {
+          pushTracks(client, userId, includeAllActive = false)
+        }.getOrDefault(0)
+        pushed += indexedTracksPushed
         if (syncTracks) {
-          pushed += pushTracks(client, userId)
           pushed += pushPlaylists(client, userId)
           pushed += pushPlaylistTracks(client, userId)
         }
@@ -543,11 +615,12 @@ class CloudSyncManager(
         } else {
           null
         }
+        val removedTrackIds = mutableSetOf<String>()
         var pulled = 0
         pulled += pullCloudAccounts(client, sinceIso)
-        pulled += pullSavedSources(client, sinceIso)
+        pulled += pullSavedSources(client, sinceIso, removedTrackIds)
         if (syncTracks) {
-          pulled += pullTracks(client, sinceIso)
+          pulled += pullTracks(client, sinceIso, removedTrackIds)
           pulled += pullPlaylists(client, sinceIso)
           pulled += pullPlaylistTracks(client, sinceIso)
         }
@@ -574,16 +647,19 @@ class CloudSyncManager(
           syncedSettings = settingsOutcome.syncedSettings,
           syncedSecretsCount = settingsOutcome.syncedSecretsCount,
           syncedLyricsCount = lyricsSyncedCount,
-          unscannedSourcesCount = unscannedCount
+          unscannedSourcesCount = unscannedCount,
+          removedTrackIds = removedTrackIds,
+          indexedTracksPushedCount = indexedTracksPushed
         )
-        val modeTag = if (syncTracks) "Đầy đủ" else "Nhẹ (Nguồn & Cài đặt)"
+        val modeTag = if (syncTracks) "Đầy đủ" else "Nhẹ (Nguồn & Chỉ mục)"
         val secretTag = if (settingsOutcome.syncedSecretsCount > 0) " • ${settingsOutcome.syncedSecretsCount} Key" else ""
         val lyricsTag = if (lyricsSyncedCount > 0) " • $lyricsSyncedCount lời" else ""
+        val cleanedTag = if (removedTrackIds.isNotEmpty()) " • Dọn ${removedTrackIds.size} bài đã xóa" else ""
         _state.update {
           it.copy(
             isSyncing = false,
             lastSyncedAtEpochMs = syncStartedMs,
-            lastSyncMessage = "$modeTag: Đẩy $pushed • Kéo $pulled$lyricsTag$secretTag",
+            lastSyncMessage = "$modeTag: Đẩy $pushed • Kéo $pulled$lyricsTag$secretTag$cleanedTag",
             hasRemoteEncryptedVault = settingsOutcome.hasRemoteVault,
             vaultStatusMessage = settingsOutcome.vaultNotice,
             errorMessage = null
@@ -597,6 +673,151 @@ class CloudSyncManager(
             errorMessage = SyncConflictResolver.sanitizeErrorMessage(
               err.localizedMessage,
               "Đồng bộ đám mây thất bại"
+            )
+          )
+        }
+      }
+    }
+  }
+
+  /**
+   * Full-snapshot library reconciliation against Supabase:
+   * 1. Pushes any local pending changes/deletes first.
+   * 2. Pulls ALL `saved_sources` from Supabase (ignoring `lastCloudSyncAt`), cascade-deleting
+   *    tracks for any soft-deleted sources and resetting `lastScannedAt` for empty active sources.
+   * 3. Purges stale local synced sources absent from Supabase, legacy duplicate folder sources,
+   *    and orphaned cloud tracks whose `saved_source_id` is missing or deleted.
+   * 4. Pushes the full lightweight cloud tracks index to Supabase for Web/Desktop Studio.
+   */
+  suspend fun reconcileLibraryWithCloud(): Result<CloudReconcileSummary> = withContext(Dispatchers.IO) {
+    syncMutex.withLock {
+      val client = supabaseClient
+        ?: return@withLock Result.failure(IllegalStateException("Chưa cấu hình Supabase."))
+      val userId = client.auth.currentUserOrNull()?.id
+        ?: return@withLock Result.failure(IllegalStateException("Hãy đăng nhập tài khoản Music-C để đối chiếu thư viện."))
+
+      _state.update { it.copy(isSyncing = true, errorMessage = null) }
+      runCatching {
+        val syncStartedMs = System.currentTimeMillis()
+        val syncLyrics = playbackPreferences.syncLyricsFlow.first()
+
+        // 1. Push local pending changes & deletes first so nothing is lost
+        pushCloudAccounts(client, userId)
+        pushSavedSources(client, userId)
+        pushEqPresets(client, userId)
+
+        // 2. Pull FULL snapshot of cloud_accounts and saved_sources (sinceIso = null)
+        val removedTrackIds = mutableSetOf<String>()
+        pullCloudAccounts(client, sinceIso = null)
+        val remoteSources = client.from("saved_sources").select {
+          filter { eq("user_id", userId) }
+        }.decodeList<RemoteSavedSourceDto>()
+
+        val remoteActiveSourceIds = mutableSetOf<String>()
+        val remoteActiveRemoteIds = mutableSetOf<String>()
+        applyPulledSavedSources(remoteSources, removedTrackIds)
+        for (dto in remoteSources) {
+          if (dto.deletedAt == null) {
+            remoteActiveSourceIds += dto.id
+            dto.remoteId?.trim()?.takeIf { it.isNotBlank() }?.let { remoteActiveRemoteIds += it }
+          }
+        }
+
+        // 3. Remove stale local synced sources absent from Supabase active snapshot
+        val localActiveSources = database.savedSourceDao().getAllActive()
+        val staleSources = SyncConflictResolver.findStaleSyncedSources(
+          localActiveSources = localActiveSources,
+          remoteActiveSourceIds = remoteActiveSourceIds
+        )
+        var removedStaleSourcesCount = 0
+        for (stale in staleSources) {
+          removedTrackIds += cascadeDeleteLocalSourceTracks(stale.id, syncStartedMs)
+          database.savedSourceDao().markRemoteDeleted(stale.id, syncStartedMs)
+          removedStaleSourcesCount++
+        }
+
+        // 3b. Deduplicate legacy folder sources sharing the same remoteId where one is canonical on Supabase
+        val remainingActiveSources = database.savedSourceDao().getAllActive()
+        val folderGroupsByRemoteId = remainingActiveSources
+          .filter { it.sourceType == SourceType.FOLDER.dbValue && !it.remoteId.isNullOrBlank() }
+          .groupBy { it.remoteId!!.trim() }
+        for ((remoteId, group) in folderGroupsByRemoteId) {
+          if (group.size <= 1 || remoteId !in remoteActiveRemoteIds) continue
+          val canonical = group.firstOrNull { it.id in remoteActiveSourceIds } ?: continue
+          for (dup in group) {
+            if (dup.id == canonical.id) continue
+            removedTrackIds += cascadeDeleteLocalSourceTracks(dup.id, syncStartedMs)
+            database.savedSourceDao().markRemoteDeleted(dup.id, syncStartedMs)
+            removedStaleSourcesCount++
+          }
+        }
+
+        // 4. Purge orphaned local cloud tracks whose saved_source_id is null or no longer active
+        val finalActiveSources = database.savedSourceDao().getAllActive()
+        val finalActiveSourceIds = finalActiveSources.map { it.id }.toSet()
+        val orphanedTracks = SyncConflictResolver.findOrphanedCloudTracks(
+          activeCloudTracks = database.trackDao().getAllActiveCloudTracks(),
+          activeSourceIds = finalActiveSourceIds
+        )
+        if (orphanedTracks.isNotEmpty()) {
+          orphanedTracks.forEach { t ->
+            t.localFilePath?.let { path -> runCatching { File(path).delete() } }
+          }
+          val orphanIds = orphanedTracks.map { it.id }
+          orphanIds.chunked(200).forEach { batch ->
+            database.trackDao().markRemoteDeletedByIds(batch, syncStartedMs)
+          }
+          removedTrackIds += orphanIds
+        }
+
+        // 5. Mark any remaining active cloud source with 0 local tracks as unscanned so auto-scan populates it
+        for (src in finalActiveSources) {
+          if (src.sourceType == SourceType.LOCAL_FOLDER.dbValue) continue
+          val trackCount = database.trackDao().countActiveBySourceId(src.id)
+          if (trackCount == 0 && src.lastScannedAtEpochMs != null) {
+            database.savedSourceDao().updateLocalLastScannedAt(src.id, null)
+          }
+        }
+
+        // 6. Push full lightweight tracks index to Supabase for Web/Desktop Studio
+        val pushedTracksIndex = runCatching {
+          pushTracks(client, userId, includeAllActive = true)
+        }.getOrDefault(0)
+
+        if (syncLyrics) {
+          runCatching { pushTrackLyrics(client, userId) }
+          runCatching { pullTrackLyrics(client, userId, sinceIso = null) }
+        }
+        val settingsOutcome = syncUserSettingsAndVault(client, userId, syncStartedMs)
+        val unscannedCount = findUnscannedSyncedSources().size
+        playbackPreferences.saveLastCloudSyncAt(syncStartedMs)
+
+        val summary = CloudReconcileSummary(
+          activeSourcesCount = finalActiveSources.size,
+          removedStaleSourcesCount = removedStaleSourcesCount,
+          removedOrphanTracksCount = removedTrackIds.size,
+          removedTrackIds = removedTrackIds,
+          unscannedSourcesCount = unscannedCount,
+          pushedTracksIndexCount = pushedTracksIndex
+        )
+        _state.update {
+          it.copy(
+            isSyncing = false,
+            lastSyncedAtEpochMs = syncStartedMs,
+            lastSyncMessage = "Đối chiếu xong: ${summary.activeSourcesCount} nguồn • Dọn ${summary.removedStaleSourcesCount} nguồn cũ, ${summary.removedOrphanTracksCount} bài mồ côi • Đẩy $pushedTracksIndex bài lên Web Hub",
+            hasRemoteEncryptedVault = settingsOutcome.hasRemoteVault,
+            vaultStatusMessage = settingsOutcome.vaultNotice,
+            errorMessage = null
+          )
+        }
+        summary
+      }.onFailure { err ->
+        _state.update {
+          it.copy(
+            isSyncing = false,
+            errorMessage = SyncConflictResolver.sanitizeErrorMessage(
+              err.localizedMessage,
+              "Đối chiếu & dọn sạch thư viện thất bại"
             )
           )
         }
@@ -932,10 +1153,37 @@ class CloudSyncManager(
     return dirty.size
   }
 
-  private suspend fun pushTracks(client: SupabaseClient, userId: String): Int {
+  private suspend fun pushTracks(
+    client: SupabaseClient,
+    userId: String,
+    includeAllActive: Boolean = false
+  ): Int {
     val dirty = database.trackDao().getPendingSyncCloudTracks()
-    if (dirty.isEmpty()) return 0
-    val dtos = dirty.map { t ->
+    val candidates = if (includeAllActive) {
+      val byId = LinkedHashMap<String, TrackEntity>()
+      database.trackDao().getAllActiveCloudTracks().forEach { byId[it.id] = it }
+      dirty.forEach { byId[it.id] = it }
+      byId.values.toList()
+    } else {
+      dirty
+    }
+    if (candidates.isEmpty()) return 0
+
+    // Guarantee FK integrity on Supabase: only reference saved_source_id / cloud_account_id that exist
+    val validSourceIds = mutableSetOf<String>()
+    for (srcId in candidates.mapNotNull { it.savedSourceId?.takeIf(String::isNotBlank) }.distinct()) {
+      if (database.savedSourceDao().getByIdIncludingDeleted(srcId) != null) {
+        validSourceIds += srcId
+      }
+    }
+    val validAccountIds = mutableSetOf<String>()
+    for (accId in candidates.mapNotNull { it.cloudAccountId?.takeIf(String::isNotBlank) }.distinct()) {
+      if (database.cloudAccountDao().getByIdIncludingDeleted(accId) != null) {
+        validAccountIds += accId
+      }
+    }
+
+    val dtos = candidates.map { t ->
       // Never push local file:// artwork URIs (other devices cannot read them)
       val shareableArtwork = t.artworkUrl?.takeIf {
         it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
@@ -943,8 +1191,8 @@ class CloudSyncManager(
       RemoteTrackDto(
         id = SyncConflictResolver.ensureUuid(t.id),
         userId = userId,
-        savedSourceId = t.savedSourceId?.let(SyncConflictResolver::ensureUuid),
-        cloudAccountId = t.cloudAccountId?.let(SyncConflictResolver::ensureUuid),
+        savedSourceId = t.savedSourceId?.takeIf { it in validSourceIds }?.let(SyncConflictResolver::ensureUuid),
+        cloudAccountId = t.cloudAccountId?.takeIf { it in validAccountIds }?.let(SyncConflictResolver::ensureUuid),
         provider = t.provider,
         remoteFileId = t.remoteFileId,
         title = t.title,
@@ -966,9 +1214,15 @@ class CloudSyncManager(
         deletedAt = t.deletedAtEpochMs?.let(SyncConflictResolver::epochMsToIso)
       )
     }
-    client.from("tracks").upsert(dtos)
-    database.trackDao().markSynced(dirty.map { it.id })
-    return dirty.size
+    dtos.chunked(80).forEach { batch ->
+      client.from("tracks").upsert(batch)
+    }
+    if (dirty.isNotEmpty()) {
+      dirty.map { it.id }.chunked(200).forEach { idBatch ->
+        database.trackDao().markSynced(idBatch)
+      }
+    }
+    return candidates.size
   }
 
   private suspend fun pushPlaylists(client: SupabaseClient, userId: String): Int {
@@ -1077,10 +1331,52 @@ class CloudSyncManager(
     return applied
   }
 
-  private suspend fun pullSavedSources(client: SupabaseClient, sinceIso: String?): Int {
+  private suspend fun cascadeDeleteLocalSourceTracks(
+    sourceId: String,
+    deletedAtMs: Long
+  ): Set<String> {
+    val linkedTracks = database.trackDao().getBySourceId(sourceId)
+    if (linkedTracks.isEmpty()) return emptySet()
+    linkedTracks.forEach { track ->
+      track.localFilePath?.let { path -> runCatching { File(path).delete() } }
+    }
+    database.trackDao().cascadeRemoteDeleteBySourceId(sourceId, deletedAtMs)
+    return linkedTracks.map { it.id }.toSet()
+  }
+
+  private suspend fun resolveLocalAccountForRemote(
+    remoteAccountId: String?,
+    providerHint: String?
+  ): String? {
+    val localDriveAccounts = database.cloudAccountDao()
+      .getActiveAccountsByProvider(providerHint ?: CloudProviderType.GOOGLE_DRIVE.dbValue)
+    val remoteAcc = remoteAccountId?.takeIf { it.isNotBlank() }?.let {
+      database.cloudAccountDao().getByIdIncludingDeleted(it)
+    }
+    return SyncConflictResolver.resolveLocalCloudAccountId(
+      remoteAccountId = remoteAccountId,
+      remoteProvider = remoteAcc?.provider ?: providerHint,
+      remoteProviderAccountId = remoteAcc?.providerAccountId,
+      remoteAccountEmail = remoteAcc?.accountEmail,
+      localActiveAccounts = localDriveAccounts
+    )
+  }
+
+  private suspend fun pullSavedSources(
+    client: SupabaseClient,
+    sinceIso: String?,
+    removedTrackIds: MutableSet<String>
+  ): Int {
     val rows = client.from("saved_sources").select {
       if (sinceIso != null) filter { gt("updated_at", sinceIso) }
     }.decodeList<RemoteSavedSourceDto>()
+    return applyPulledSavedSources(rows, removedTrackIds)
+  }
+
+  private suspend fun applyPulledSavedSources(
+    rows: List<RemoteSavedSourceDto>,
+    removedTrackIds: MutableSet<String>
+  ): Int {
     var applied = 0
     for (dto in rows) {
       val remoteUpdated = SyncConflictResolver.isoToEpochMs(dto.updatedAt) ?: continue
@@ -1092,29 +1388,65 @@ class CloudSyncManager(
         SyncConflictResolver.decideLastWriteWins(local.updatedAtEpochMs, local.deletedAtEpochMs, remoteUpdated, remoteDeleted)
       }
       if (decision == MergeDecision.APPLY_REMOTE) {
+        val isPersonalDrive = SyncConflictResolver.isPersonalGoogleDriveSource(
+          cloudAccountId = dto.cloudAccountId,
+          sourceType = dto.sourceType,
+          remoteId = dto.remoteId,
+          remotePath = dto.remotePath,
+          streamUrl = dto.streamUrl
+        )
+        val normalizedAccountId = if (isPersonalDrive) {
+          resolveLocalAccountForRemote(dto.cloudAccountId, CloudProviderType.GOOGLE_DRIVE.dbValue)
+        } else {
+          dto.cloudAccountId?.takeIf { accId ->
+            database.cloudAccountDao().getById(accId) != null
+          }
+        }
+        val activeLocalTrackCount = if (remoteDeleted == null) {
+          database.trackDao().countActiveBySourceId(dto.id)
+        } else {
+          0
+        }
+        val localLastScannedAt = SyncConflictResolver.resolveLocalLastScannedAtOnPull(
+          local = local,
+          remoteDeletedAtMs = remoteDeleted,
+          remoteId = dto.remoteId,
+          remoteStreamUrl = dto.streamUrl,
+          activeLocalTrackCount = activeLocalTrackCount
+        )
+
         database.savedSourceDao().upsert(
           SavedSourceEntity(
             id = dto.id,
-            cloudAccountId = dto.cloudAccountId,
+            cloudAccountId = normalizedAccountId,
             sourceType = dto.sourceType,
             displayName = dto.displayName,
             remoteId = dto.remoteId,
             remotePath = dto.remotePath,
             streamUrl = dto.streamUrl,
             autoSync = dto.autoSync,
-            lastScannedAtEpochMs = SyncConflictResolver.isoToEpochMs(dto.lastScannedAt),
+            lastScannedAtEpochMs = localLastScannedAt,
             updatedAtEpochMs = remoteUpdated,
             deletedAtEpochMs = remoteDeleted,
             syncState = SyncState.SYNCED.name
           )
         )
+
+        // Cascade-delete all local tracks belonging to a remotely deleted saved_source
+        if (remoteDeleted != null) {
+          removedTrackIds += cascadeDeleteLocalSourceTracks(dto.id, remoteDeleted)
+        }
         applied++
       }
     }
     return applied
   }
 
-  private suspend fun pullTracks(client: SupabaseClient, sinceIso: String?): Int {
+  private suspend fun pullTracks(
+    client: SupabaseClient,
+    sinceIso: String?,
+    removedTrackIds: MutableSet<String>
+  ): Int {
     val rows = client.from("tracks").select {
       if (sinceIso != null) filter { gt("updated_at", sinceIso) }
     }.decodeList<RemoteTrackDto>()
@@ -1129,10 +1461,18 @@ class CloudSyncManager(
         SyncConflictResolver.decideLastWriteWins(local.updatedAtEpochMs, local.deletedAtEpochMs, remoteUpdated, remoteDeleted)
       }
       if (decision == MergeDecision.APPLY_REMOTE) {
+        val normalizedAccountId = if (dto.provider == CloudProviderType.GOOGLE_DRIVE.dbValue) {
+          resolveLocalAccountForRemote(dto.cloudAccountId, CloudProviderType.GOOGLE_DRIVE.dbValue)
+        } else {
+          dto.cloudAccountId?.takeIf { database.cloudAccountDao().getById(it) != null }
+        }
+        val safeSourceId = dto.savedSourceId?.takeIf {
+          database.savedSourceDao().getByIdIncludingDeleted(it) != null
+        }
         val remoteEntity = TrackEntity(
           id = dto.id,
-          savedSourceId = dto.savedSourceId,
-          cloudAccountId = dto.cloudAccountId,
+          savedSourceId = safeSourceId,
+          cloudAccountId = normalizedAccountId,
           provider = dto.provider,
           remoteFileId = dto.remoteFileId,
           title = dto.title,
@@ -1154,6 +1494,10 @@ class CloudSyncManager(
           deletedAtEpochMs = remoteDeleted,
           syncState = SyncState.SYNCED.name
         )
+        if (remoteDeleted != null) {
+          local?.localFilePath?.let { path -> runCatching { File(path).delete() } }
+          removedTrackIds += dto.id
+        }
         val merged = SyncConflictResolver.mergeRemoteTrackPreservingLocalOffline(local, remoteEntity)
         database.trackDao().upsert(merged)
         applied++
@@ -1328,11 +1672,20 @@ class CloudSyncManager(
     val byFingerprint = localTracks.associateBy { t ->
       LyricsSyncCodec.buildTrackFingerprint(t.provider, t.remoteFileId, t.title, t.artist)
     }
+    val byProviderRemoteId = localTracks
+      .filter { it.provider != CloudProviderType.LOCAL.dbValue && it.remoteFileId.isNotBlank() }
+      .associateBy { "${it.provider.trim().lowercase()}:${it.remoteFileId.trim()}" }
     val byId = localTracks.associateBy { it.id }
 
     var applied = 0
     for (dto in rows) {
+      val providerRemoteKey = if (dto.provider.isNotBlank() && dto.remoteFileId.isNotBlank()) {
+        "${dto.provider.trim().lowercase()}:${dto.remoteFileId.trim()}"
+      } else {
+        null
+      }
       val matchedTrack = byFingerprint[dto.trackFingerprint]
+        ?: providerRemoteKey?.let { byProviderRemoteId[it] }
         ?: dto.trackId?.let { byId[it] }
         ?: continue
       val remoteUpdated = SyncConflictResolver.isoToEpochMs(dto.updatedAt) ?: continue

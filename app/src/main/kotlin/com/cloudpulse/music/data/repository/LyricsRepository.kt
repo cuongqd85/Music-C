@@ -9,6 +9,7 @@ import com.cloudpulse.music.domain.lyrics.LyricsLanguageHint
 import com.cloudpulse.music.domain.lyrics.LyricsMatcher
 import com.cloudpulse.music.domain.lyrics.LyricsSourceMeta
 import com.cloudpulse.music.domain.lyrics.ParsedLyrics
+import com.cloudpulse.music.sync.LyricsSyncCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -84,16 +85,24 @@ class LyricsRepository(
     localFilePath: String? = null,
     remoteHeaderUrl: String? = null,
     remoteHeaders: Map<String, String> = emptyMap(),
-    originOverride: String? = null
+    originOverride: String? = null,
+    allowOverrideStudioLocked: Boolean = false
   ): Result<AutoLyricsResult> = withContext(Dispatchers.IO) {
     runCatching {
+      val cached = trackLyricsDao.getByTrackId(trackId)
+      val hasCachedText = cached != null && (!cached.syncedLrc.isNullOrBlank() || !cached.plainLyrics.isNullOrBlank())
+
+      // Hard-lock guard: never let automatic LRCLIB / embedded lookup overwrite `studio_locked` lyrics
+      if (hasCachedText && LyricsSyncCodec.isStudioLocked(cached?.source) && !allowOverrideStudioLocked) {
+        return@runCatching AutoLyricsResult.Found(cached!!)
+      }
+
       if (!forceRemoteRefresh) {
-        val cached = trackLyricsDao.getByTrackId(trackId)
-        if (cached != null && (!cached.syncedLrc.isNullOrBlank() || !cached.plainLyrics.isNullOrBlank())) {
-          return@runCatching AutoLyricsResult.Found(cached)
+        if (hasCachedText) {
+          return@runCatching AutoLyricsResult.Found(cached!!)
         }
 
-        // Stage -1 (Cross-device Cloud Sync): check curated lyrics synced from Phone/TV before hitting LRCLIB!
+        // Stage -1 (Cross-device Cloud Sync): check curated / studio_locked lyrics before hitting LRCLIB!
         val cloudSynced = runCatching { cloudLyricsLookup?.invoke(trackId) }.getOrNull()
         if (cloudSynced != null && (!cloudSynced.syncedLrc.isNullOrBlank() || !cloudSynced.plainLyrics.isNullOrBlank())) {
           return@runCatching AutoLyricsResult.Found(cloudSynced)

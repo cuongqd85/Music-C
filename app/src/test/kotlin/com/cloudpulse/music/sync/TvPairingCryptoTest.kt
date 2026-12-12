@@ -1,5 +1,6 @@
 package com.cloudpulse.music.sync
 
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -9,28 +10,35 @@ import org.junit.Test
 
 class TvPairingCryptoTest {
 
+  private val json = Json { ignoreUnknownKeys = true }
+
   @Test
-  fun generatedCodesExcludeAmbiguousCharactersAndMatchFormat() {
+  fun generatedCodesExcludeAmbiguousCharactersAndMatchV2Format() {
     val forbidden = setOf('0', 'O', '1', 'I')
     val generated = mutableSetOf<String>()
     repeat(40) {
       val code = TvPairingCrypto.generatePairingCode()
-      assertTrue("Expected XXXX-YYYY format, got $code", code.matches(Regex("^[A-Z2-9]{4}-[A-Z2-9]{4}$")))
+      assertTrue(
+        "Expected v2 XXXX-YYYY-ZZZZ format, got $code",
+        code.matches(Regex("^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$"))
+      )
       assertFalse("Code must not contain ambiguous chars: $code", code.any { it in forbidden })
       assertTrue(TvPairingCrypto.isValidPairingCode(code))
+      val normalized = TvPairingCrypto.normalizeCode(code)
+      assertEquals(TvPairingCrypto.FULL_CODE_LENGTH_V2, normalized.length)
       val sessionId = TvPairingCrypto.extractSessionId(code)
       assertEquals(6, sessionId.length)
-      assertEquals(TvPairingCrypto.normalizeCode(code).substring(0, 6), sessionId)
+      assertEquals(normalized.substring(0, 6), sessionId)
       generated += code
     }
     assertTrue("Expected high randomness across generated codes", generated.size >= 38)
   }
 
   @Test
-  fun encryptAndDecryptRoundTripPreservesPayload() {
+  fun encryptAndDecryptRoundTripV2PreservesPayloadAndEnvelopeMetadata() {
     val code = TvPairingCrypto.generatePairingCode()
     val original = TvPairingPayload(
-      refreshToken = "sb_refresh_token_secret_abc123",
+      refreshToken = "sb_refresh_token_secret_v2_abc123",
       email = "listener@example.com",
       syncPassphrase = "my-e2e-vault-passphrase",
       issuedAtEpochMs = 1_765_000_000_000L
@@ -40,37 +48,136 @@ class TvPairingCryptoTest {
     assertFalse("Plaintext refresh token must never appear in ciphertext", encrypted.contains(original.refreshToken))
     assertFalse("Plaintext passphrase must never appear in ciphertext", encrypted.contains(original.syncPassphrase!!))
 
+    val envelope = json.decodeFromString<TvPairingEnvelope>(encrypted)
+    assertEquals(2, envelope.v)
+    assertEquals("PBKDF2-SHA256", envelope.kdf)
+    assertEquals(TvPairingEnvelope.PBKDF2_ITERATIONS_V2, envelope.iter)
+
     // Also verify case-insensitive and dash-stripped code decryption
     val decrypted = TvPairingCrypto.decryptPayload(encrypted, code.replace("-", "").lowercase()).getOrThrow()
     assertEquals(original, decrypted)
   }
 
   @Test
-  fun decryptWithWrongCodeFailsSafely() {
-    val code = "H7K2-M9P4"
-    val wrongCode = "H7K2-M9P5"
-    assertNotEquals(code, wrongCode)
+  fun encryptAndDecryptRoundTripV1BackwardsCompatibility() {
+    val v1Code = "H7K2-M9P4"
+    assertTrue(TvPairingCrypto.isValidPairingCode(v1Code))
+    assertEquals("H7K2-M9P4", TvPairingCrypto.formatDisplayCode("h7k2m9p4"))
+    assertEquals("H7K2M9", TvPairingCrypto.extractSessionId(v1Code))
 
-    val encrypted = TvPairingCrypto.encryptPayload(
-      payload = TvPairingPayload(refreshToken = "refresh_xyz", email = "a@b.com"),
-      pairingCode = code
+    val original = TvPairingPayload(
+      refreshToken = "sb_refresh_token_secret_v1_xyz789",
+      email = "legacy-tv@example.com",
+      syncPassphrase = "legacy-e2e-passphrase",
+      issuedAtEpochMs = 1_765_000_000_000L
     )
 
-    val result = TvPairingCrypto.decryptPayload(encrypted, wrongCode)
-    assertTrue("Decryption with wrong code must fail", result.isFailure)
+    val encrypted = TvPairingCrypto.encryptPayload(original, v1Code)
+    assertFalse("Plaintext refresh token must never appear in ciphertext", encrypted.contains(original.refreshToken))
+    assertFalse("Plaintext passphrase must never appear in ciphertext", encrypted.contains(original.syncPassphrase!!))
+
+    val envelope = json.decodeFromString<TvPairingEnvelope>(encrypted)
+    assertEquals(1, envelope.v)
+    assertEquals("PBKDF2-SHA256", envelope.kdf)
+    assertEquals(TvPairingEnvelope.PBKDF2_ITERATIONS_V1, envelope.iter)
+
+    val decrypted = TvPairingCrypto.decryptPayload(encrypted, "h7k2 m9p4").getOrThrow()
+    assertEquals(original, decrypted)
   }
 
   @Test
-  fun parseDeepLinkPairingCodeHandlesQrUrlsAndDirectCodes() {
-    val code = "H7K2-M9P4"
-    val qrUrl = TvPairingCrypto.buildQrPairingUrl(code)
-    assertEquals("https://cuongqd85.github.io/Music-C/companion.html?tvPair=H7K2-M9P4", qrUrl)
+  fun decryptCrossVersionAndWrongCodeRejectedSafely() {
+    val v1Code = "H7K2-M9P4"
+    val v1WrongCode = "H7K2-M9P5"
+    val v2Code = "H7K2-M9P4-Q3W8"
+    val v2WrongCode = "H7K2-M9P4-Q3W9"
+    assertNotEquals(v1Code, v1WrongCode)
+    assertNotEquals(v2Code, v2WrongCode)
 
-    assertEquals(code, TvPairingCrypto.parseDeepLinkPairingCode(qrUrl))
-    assertEquals(code, TvPairingCrypto.parseDeepLinkPairingCode("https://example.com/companion.html?foo=1&tvpair=h7k2m9p4#section"))
-    assertEquals(code, TvPairingCrypto.parseDeepLinkPairingCode("h7k2 m9p4"))
+    val payload = TvPairingPayload(refreshToken = "refresh_xyz", email = "a@b.com")
+    val encryptedV1 = TvPairingCrypto.encryptPayload(payload, v1Code)
+    val encryptedV2 = TvPairingCrypto.encryptPayload(payload, v2Code)
+
+    // Cross-version rejection: v2 envelope must reject v1 (8-char) code, and v1 envelope must reject v2 (12-char) code
+    assertTrue(
+      "v2 envelope must reject 8-char v1 code",
+      TvPairingCrypto.decryptPayload(encryptedV2, v1Code).isFailure
+    )
+    assertTrue(
+      "v1 envelope must reject 12-char v2 code",
+      TvPairingCrypto.decryptPayload(encryptedV1, v2Code).isFailure
+    )
+
+    // Wrong code within same version must fail
+    assertTrue(
+      "v1 decryption with wrong code must fail",
+      TvPairingCrypto.decryptPayload(encryptedV1, v1WrongCode).isFailure
+    )
+    assertTrue(
+      "v2 decryption with wrong code must fail",
+      TvPairingCrypto.decryptPayload(encryptedV2, v2WrongCode).isFailure
+    )
+
+    // Unsupported version & out-of-range iterations must fail
+    val unsupportedVersionEnvelope = encryptedV2.replace("\"v\":2", "\"v\":3")
+    assertTrue(
+      "Unsupported envelope version v3 must fail",
+      TvPairingCrypto.decryptPayload(unsupportedVersionEnvelope, v2Code).isFailure
+    )
+    val lowIterEnvelope = encryptedV2.replace("\"iter\":210000", "\"iter\":5000")
+    assertTrue(
+      "Envelope with iterations below 10_000 must fail",
+      TvPairingCrypto.decryptPayload(lowIterEnvelope, v2Code).isFailure
+    )
+    val highIterEnvelope = encryptedV2.replace("\"iter\":210000", "\"iter\":900000")
+    assertTrue(
+      "Envelope with iterations above 600_000 must fail",
+      TvPairingCrypto.decryptPayload(highIterEnvelope, v2Code).isFailure
+    )
+  }
+
+  @Test
+  fun parseDeepLinkPairingCodeHandlesStudioAndCompanionUrlsForV1AndV2() {
+    val v2Code = "H7K2-M9P4-Q3W8"
+    val v1Code = "H7K2-M9P4"
+
+    val qrUrlV2 = TvPairingCrypto.buildQrPairingUrl(v2Code)
+    assertEquals("https://cuongqd85.github.io/Music-C/studio.html?tvPair=H7K2-M9P4-Q3W8", qrUrlV2)
+    val qrUrlV1 = TvPairingCrypto.buildQrPairingUrl(v1Code)
+    assertEquals("https://cuongqd85.github.io/Music-C/studio.html?tvPair=H7K2-M9P4", qrUrlV1)
+
+    // studio.html deep links (v2 + v1)
+    assertEquals(v2Code, TvPairingCrypto.parseDeepLinkPairingCode(qrUrlV2))
+    assertEquals(
+      v2Code,
+      TvPairingCrypto.parseDeepLinkPairingCode("https://cuongqd85.github.io/Music-C/studio.html?foo=1&tvpair=h7k2m9p4q3w8#pair")
+    )
+    assertEquals(v1Code, TvPairingCrypto.parseDeepLinkPairingCode(qrUrlV1))
+
+    // legacy companion.html deep links (v2 + v1)
+    assertEquals(
+      v2Code,
+      TvPairingCrypto.parseDeepLinkPairingCode("https://cuongqd85.github.io/Music-C/companion.html?tvPair=H7K2-M9P4-Q3W8")
+    )
+    assertEquals(
+      v1Code,
+      TvPairingCrypto.parseDeepLinkPairingCode("https://cuongqd85.github.io/Music-C/companion.html?tvPair=H7K2-M9P4")
+    )
+    assertEquals(
+      v1Code,
+      TvPairingCrypto.parseDeepLinkPairingCode("https://example.com/companion.html?foo=1&tvpair=h7k2m9p4#section")
+    )
+
+    // Direct code inputs (v2 + v1)
+    assertEquals(v2Code, TvPairingCrypto.parseDeepLinkPairingCode("h7k2 m9p4 q3w8"))
+    assertEquals(v1Code, TvPairingCrypto.parseDeepLinkPairingCode("h7k2 m9p4"))
+
+    // Invalid inputs
+    assertNull(TvPairingCrypto.parseDeepLinkPairingCode("https://cuongqd85.github.io/Music-C/studio.html?tvPair=INVALID"))
     assertNull(TvPairingCrypto.parseDeepLinkPairingCode("https://cuongqd85.github.io/Music-C/companion.html?tvPair=INVALID"))
+    assertNull(TvPairingCrypto.parseDeepLinkPairingCode("H7K2-M9P4-Q3"))
     assertNull(TvPairingCrypto.parseDeepLinkPairingCode("0O1I-0O1I"))
+    assertNull(TvPairingCrypto.parseDeepLinkPairingCode("0O1I-0O1I-0O1I"))
     assertNull(TvPairingCrypto.parseDeepLinkPairingCode(""))
   }
 

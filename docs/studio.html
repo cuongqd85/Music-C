@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#090e0d" />
-  <title>Music-C Studio • Desktop & Mobile Music Hub</title>
+  <title>Music-C Studio v2.2.2 • Desktop &amp; Mobile Music Hub</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" href="./ic_cloudpulse_512.png" />
   <link rel="apple-touch-icon" href="./ic_cloudpulse_512.png" />
-  <link rel="stylesheet" href="./studio.css?v=2.2.6" />
+  <link rel="stylesheet" href="./studio.css?v=2.2.2-r1" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -19,12 +19,17 @@
         <img class="brand-icon" src="./ic_cloudpulse_512.png" alt="Music-C" />
         <div>
           <div class="brand-title">Music-C Studio</div>
-          <div class="brand-sub">Hi-Fi Music Hub • Gom Album • Lyrics Studio</div>
+          <div class="brand-sub">v2.2.2 • Music Hub • Cloud • Keys E2E • TV • Lyrics</div>
         </div>
       </div>
 
+      <div id="tvPairPendingBanner" class="notice hidden"></div>
+      <div id="cryptoWarningAuth" class="notice hidden">
+        ⚠ Trình duyệt đang khóa <code>Web Crypto API</code> (do mở qua <code>file://</code>). Hãy mở qua HTTPS hoặc chạy <b>Mo_Web_MusicC.bat</b> (<code>http://localhost:8765</code>) để dùng Mã hóa E2E &amp; phát Range-stream.
+      </div>
+
       <p class="sub" style="margin-bottom: 16px;">
-        Đăng nhập bằng tài khoản đồng bộ Music-C (dùng chung phiên với Web Companion, Điện thoại &amp; Android TV).
+        Đăng nhập bằng tài khoản đồng bộ Music-C (dùng chung phiên với Điện thoại &amp; Android TV).
       </p>
 
       <div style="margin-bottom: 12px;">
@@ -38,7 +43,6 @@
 
       <div class="row">
         <button id="btnSignIn" style="flex: 1;">Đăng nhập Studio</button>
-        <a class="btn-link secondary" href="./companion.html">Companion</a>
       </div>
     </div>
   </div>
@@ -51,7 +55,7 @@
         <img class="brand-icon" src="./ic_cloudpulse_512.png" alt="Music-C" />
         <div>
           <div class="brand-title" style="font-size: 15.5px;">Music-C Studio</div>
-          <div class="brand-sub">v2.2 Web Hub</div>
+          <div class="brand-sub">v2.2.2 Web Hub</div>
         </div>
       </div>
 
@@ -60,6 +64,11 @@
           <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>
           <span>Thư viện</span>
           <span id="badgeAlbumCount" class="nav-badge">0</span>
+        </button>
+        <button class="nav-btn" data-view="sources">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+          <span>Nguồn Cloud</span>
+          <span id="badgeSourcesCount" class="nav-badge">0</span>
         </button>
         <button class="nav-btn" data-view="merge">
           <svg class="ico" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M12 11v6"/><path d="M9 14h6"/></svg>
@@ -129,10 +138,14 @@
               <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
               <span>Cài App PWA lên máy</span>
             </button>
-            <a class="btn-link secondary sm" href="./companion.html" style="width: 100%; justify-content: flex-start;">
-              <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg>
-              <span>Mở Web Companion (Keys &amp; TV)</span>
-            </a>
+            <button class="secondary sm" data-goto-settings="keys" style="width: 100%; justify-content: flex-start;">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>
+              <span>Kho API Keys (E2E)</span>
+            </button>
+            <button class="secondary sm" data-goto-settings="tv" style="width: 100%; justify-content: flex-start;">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="15" rx="2"/><polyline points="17 2 12 7 7 2"/></svg>
+              <span>Liên kết Android TV</span>
+            </button>
             <button id="btnSignOut" class="danger sm" style="width: 100%; justify-content: flex-start;">
               <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
               <span>Đăng xuất</span>
@@ -145,7 +158,7 @@
         <!-- ========== VIEW 1: LIBRARY ========== -->
         <section id="viewLibrary">
           <div id="libraryDriveHint" class="notice info hidden">
-            <span>Kết nối <b>Google Drive cá nhân</b> để phát trực tiếp MP3/FLAC/WAV/M4A/OGG và quét bài mới.</span>
+            <span>Kết nối <b>Google Drive cá nhân</b> để phát trực tiếp MP3/FLAC/WAV/M4A/OGG (Range-stream siêu nhẹ) và quét bài mới.</span>
             <button id="btnHintConnectDrive" class="sm">Kết nối ngay</button>
           </div>
 
@@ -158,7 +171,7 @@
                 <button data-subtab="favorites">Yêu thích</button>
               </div>
               <div class="row" style="gap: 8px;">
-                <input id="mobileSearchInput" type="search" placeholder="Tìm Album / bài hát..." style="width: 165px; height: 34px; font-size: 12.5px;" />
+                <input id="mobileSearchInput" class="mobile-only-search" type="search" placeholder="Tìm Album / bài hát..." />
                 <select id="librarySortSelect" style="width: auto; height: 34px; padding: 4px 10px; font-size: 12.5px;">
                   <option value="az">Tên A–Z</option>
                   <option value="most">Nhiều bài nhất</option>
@@ -217,12 +230,80 @@
           </div>
         </section>
 
-        <!-- ========== VIEW 2: MERGE SMALL ALBUMS ========== -->
+        <!-- ========== VIEW 2: MULTI-CLOUD SOURCES (MERGED FROM COMPANION) ========== -->
+        <section id="viewSources" class="hidden">
+          <div class="card">
+            <h3>Thêm 1 hoặc hàng loạt Link nhạc / Thư mục đa Cloud</h3>
+            <p class="sub" style="margin-bottom: 10px;">
+              Hỗ trợ: <b>Google Drive</b> • <b>OneDrive</b> • <b>MEGA.nz</b> • <b>MediaFire</b> • <b>Fshare</b> • <b>Dropbox</b> • <b>HTTPS</b>.
+              Dán mỗi dòng 1 đường dẫn — Điện thoại &amp; Android TV bấm <b>Đồng bộ ngay</b> sẽ tự nhận và quét thành từng Album riêng.
+            </p>
+            <div style="margin-bottom: 10px;">
+              <label for="bulkUrls">Danh sách đường dẫn (mỗi dòng 1 link)</label>
+              <textarea id="bulkUrls" rows="4" placeholder="https://drive.google.com/drive/folders/...&#10;https://mega.nz/folder/...#key&#10;https://1drv.ms/f/s!...&#10;https://www.fshare.vn/folder/..."></textarea>
+            </div>
+            <div class="row">
+              <div class="col">
+                <label for="customSourceName">Tên gợi nhớ (chỉ dùng khi dán 1 link, để trống tự đặt theo nguồn)</label>
+                <input id="customSourceName" type="text" placeholder="Ví dụ: Tuyển tập Nhạc Vàng Lossless" />
+              </div>
+              <div style="align-self: flex-end;">
+                <button id="btnAddBulkSources">+ Lưu lên Đám mây</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+              <div>
+                <h3 style="margin: 0;">Danh sách nguồn đã đồng bộ (<span id="sourcesCountInline">0</span>)</h3>
+                <span class="sub">Đồng bộ 2 chiều với tab Nguồn Cloud trên Điện thoại &amp; TV • Lọc, rà soát, sửa link &amp; xóa hàng loạt</span>
+              </div>
+              <button id="btnRefreshSources" class="secondary sm">Tải lại</button>
+            </div>
+
+            <div class="row" style="margin-bottom: 10px;">
+              <div class="col">
+                <input id="sourceSearchInput" type="search" placeholder="Tìm theo tên Album, đường dẫn hoặc nguồn gốc..." />
+              </div>
+              <div style="min-width: 195px;">
+                <select id="sourceHostFilter">
+                  <option value="all">Tất cả nguồn</option>
+                  <option value="Google Drive">Google Drive</option>
+                  <option value="OneDrive">OneDrive</option>
+                  <option value="MEGA">MEGA.nz</option>
+                  <option value="MediaFire">MediaFire</option>
+                  <option value="Fshare">Fshare</option>
+                  <option value="Dropbox">Dropbox</option>
+                  <option value="HTTPS">HTTPS trực tiếp</option>
+                  <option value="unscanned">Chờ điện thoại quét</option>
+                  <option value="multi_group">Thuộc nhóm nhiều Album con</option>
+                  <option value="duplicate">Nghi trùng link URL</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="sourceBatchBar" class="row source-batch-bar">
+              <div class="row" style="gap: 6px;">
+                <button id="btnToggleGroupMode" class="secondary sm">Gom theo nhóm: BẬT</button>
+                <button id="btnSelectAllSources" class="secondary sm">Chọn tất cả</button>
+                <button id="btnClearSelectedSources" class="secondary sm">Bỏ chọn</button>
+                <button id="btnSelectDuplicateSources" class="secondary sm">Tick trùng URL</button>
+                <span id="filteredStatsLabel" class="sub" style="font-size: 12px;"></span>
+              </div>
+              <button id="btnDeleteSelectedSources" class="danger sm" disabled>Xóa đã chọn (0)</button>
+            </div>
+
+            <div id="sourcesList" class="source-list"></div>
+          </div>
+        </section>
+
+        <!-- ========== VIEW 3: MERGE SMALL ALBUMS ========== -->
         <section id="viewMerge" class="hidden">
           <div class="card">
             <h3>Quản lý &amp; Gom Album nhỏ trên Google Drive cá nhân</h3>
             <p class="sub" style="margin-bottom: 12px;">
-              Chọn nhiều Album ít bài rồi gom vào 1 Album lớn duy nhất — di chuyển file tức thì trên Google Drive (<code>addParents</code>/<code>removeParents</code>), đưa thư mục rỗng vào Thùng rác và tự đồng bộ sạch xuống Điện thoại &amp; Android TV.
+              Chọn nhiều Album ít bài rồi gom vào 1 Album lớn duy nhất — di chuyển file tức thì trên Google Drive (<code>addParents</code>/<code>removeParents</code>), bảo vệ subfolder/sidecar và đồng bộ an toàn xuống Điện thoại &amp; Android TV.
             </p>
             <div class="chip-bar" id="mergeThresholdChips" style="margin-bottom: 10px;">
               <button class="chip" data-threshold="0">0 bài (rỗng)</button>
@@ -245,7 +326,7 @@
           </div>
 
           <div id="mergeReadOnlyWarning" class="notice hidden">
-            <span>Nguồn <b>link chia sẻ chỉ đọc</b> bị khóa chọn. Hãy chép về Google Drive cá nhân trên app trước khi gom.</span>
+            <span>Nguồn <b>link chia sẻ chỉ đọc</b> bị khóa chọn. Hãy chép về Google Drive cá nhân trước khi gom.</span>
           </div>
 
           <div id="mergeAlbumList"></div>
@@ -261,7 +342,7 @@
           </div>
         </section>
 
-        <!-- ========== VIEW 3: LYRICS STUDIO (BATCH 3) ========== -->
+        <!-- ========== VIEW 4: LYRICS STUDIO ========== -->
         <section id="viewLyrics" class="hidden">
           <div class="lyrics-workspace">
             <!-- Left: Track Selector -->
@@ -376,42 +457,251 @@
           </div>
         </section>
 
-        <!-- ========== VIEW 4: SETTINGS & SYNC ========== -->
+        <!-- ========== VIEW 5: SETTINGS, E2E KEYS & ANDROID TV ========== -->
         <section id="viewSettings" class="hidden">
-          <div class="card">
-            <h3>Kết nối Google Drive cá nhân (1 chạm)</h3>
-            <p class="sub" style="margin-bottom: 12px;">
-              Đã cấu hình sẵn Music-C Web OAuth — chỉ cần bấm <b>Đăng nhập Google Drive</b> bên dưới (hoặc nút <b>Drive</b> trên thanh tiêu đề) để phát nhạc trực tiếp và gom Album.
-            </p>
-            <div class="row" style="margin-bottom: 12px;">
-              <button id="btnConnectDriveSettings">Đăng nhập Google Drive</button>
-              <button id="btnDisconnectDrive" class="danger hidden">Ngắt kết nối Drive</button>
+          <div class="subtabs" style="margin-bottom: 14px;">
+            <div class="segmented" id="settingsSubtabGroup">
+              <button class="active" data-ssubtab="general">Drive &amp; Cài đặt App</button>
+              <button data-ssubtab="keys">Kho API Keys (E2E)</button>
+              <button data-ssubtab="tv">Liên kết Android TV</button>
             </div>
-
-            <details>
-              <summary class="sub" style="cursor: pointer;">Tùy chọn nâng cao (Đổi Web Client ID riêng hoặc dán Access Token)</summary>
-              <div class="row" style="margin-top: 10px; margin-bottom: 10px;">
-                <div class="col">
-                  <label for="googleWebClientIdInput">Google Web OAuth Client ID (để trống = dùng mặc định của Music-C)</label>
-                  <input id="googleWebClientIdInput" type="text" placeholder="Mặc định: Music-C Web Studio" />
-                </div>
-                <div style="align-self: flex-end;">
-                  <button id="btnSaveGoogleClientId" class="secondary sm">Lưu Client ID</button>
-                </div>
-              </div>
-              <div class="row">
-                <div class="col"><input id="manualDriveTokenInput" type="password" placeholder="Hoặc dán trực tiếp Google Drive Access Token (ya29.a0...)" /></div>
-                <button id="btnApplyManualDriveToken" class="secondary sm">Áp dụng Token</button>
-              </div>
-            </details>
           </div>
 
-          <div class="card">
-            <h3>Trạng thái Đồng bộ Supabase</h3>
-            <div id="syncStatsBox" class="sub" style="margin-bottom: 12px;"></div>
-            <div class="row">
-              <button id="btnSettingsRefresh" class="secondary">Đồng bộ lại ngay</button>
-              <a class="btn-link secondary" href="./companion.html">Mở Web Companion (API Keys E2E &amp; TV Pairing)</a>
+          <!-- SUBTAB A: GOOGLE DRIVE + SYNC + APP SETTINGS -->
+          <div id="settingsPanelGeneral">
+            <div class="card">
+              <h3>Kết nối Google Drive cá nhân (1 chạm)</h3>
+              <p class="sub" style="margin-bottom: 12px;">
+                Đã cấu hình sẵn Music-C Web OAuth — chỉ cần bấm <b>Đăng nhập Google Drive</b> bên dưới để phát Range-stream FLAC/WAV siêu nhẹ và gom Album.
+              </p>
+              <div class="row" style="margin-bottom: 12px;">
+                <button id="btnConnectDriveSettings">Đăng nhập Google Drive</button>
+                <button id="btnDisconnectDrive" class="danger hidden">Ngắt kết nối Drive</button>
+              </div>
+
+              <details>
+                <summary class="sub" style="cursor: pointer;">Tùy chọn nâng cao (Đổi Web Client ID riêng hoặc dán Access Token)</summary>
+                <div class="row" style="margin-top: 10px; margin-bottom: 10px;">
+                  <div class="col">
+                    <label for="googleWebClientIdInput">Google Web OAuth Client ID (để trống = dùng mặc định của Music-C)</label>
+                    <input id="googleWebClientIdInput" type="text" placeholder="Mặc định: Music-C Web Studio" />
+                  </div>
+                  <div style="align-self: flex-end;">
+                    <button id="btnSaveGoogleClientId" class="secondary sm">Lưu Client ID</button>
+                  </div>
+                </div>
+                <div class="row">
+                  <div class="col"><input id="manualDriveTokenInput" type="password" placeholder="Hoặc dán trực tiếp Google Drive Access Token (ya29.a0...)" /></div>
+                  <button id="btnApplyManualDriveToken" class="secondary sm">Áp dụng Token</button>
+                </div>
+              </details>
+            </div>
+
+            <div class="card">
+              <h3>Trạng thái Đồng bộ Supabase</h3>
+              <div id="syncStatsBox" class="sub" style="margin-bottom: 12px;"></div>
+              <div class="row">
+                <button id="btnSettingsRefresh" class="secondary">Đồng bộ lại ngay</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <h3>Thông số Cài đặt ứng dụng (Điện thoại &amp; TV)</h3>
+              <p class="sub" style="margin-bottom: 12px;">
+                Tự động re-fetch &amp; merge trước khi lưu — không bao giờ ghi đè <code>eq_settings</code>, <code>last_handoff</code> hay kho E2E từ máy khác.
+              </p>
+              <div class="grid-2" style="margin-bottom: 12px;">
+                <div>
+                  <label for="setTheme">Chế độ giao diện</label>
+                  <select id="setTheme">
+                    <option value="system">Theo hệ thống</option>
+                    <option value="light">Sáng</option>
+                    <option value="dark">Tối</option>
+                    <option value="amoled">AMOLED Đen thuần</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="setCrossfade">Chuyển bài êm (Crossfade)</label>
+                  <select id="setCrossfade">
+                    <option value="0">Gapless (0 giây)</option>
+                    <option value="1000">1 giây</option>
+                    <option value="2000">2 giây</option>
+                    <option value="3000">3 giây</option>
+                    <option value="4000">4 giây</option>
+                    <option value="5000">5 giây</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="setSpeed">Tốc độ phát ưa thích</label>
+                  <input id="setSpeed" type="number" step="0.05" min="0.5" max="2.0" value="1.0" />
+                </div>
+              </div>
+              <div class="switch-row">
+                <div>
+                  <div style="font-weight: 600; font-size: 13.5px;">Màu động Material You</div>
+                  <div class="sub">Hòa màu theo hình nền Android 12+</div>
+                </div>
+                <input id="setDynamicColor" type="checkbox" checked />
+              </div>
+              <div class="switch-row">
+                <div>
+                  <div style="font-weight: 600; font-size: 13.5px;">Bỏ qua khoảng lặng (Skip Silence)</div>
+                  <div class="sub">Tự rút gọn đoạn im lặng thừa</div>
+                </div>
+                <input id="setSkipSilence" type="checkbox" />
+              </div>
+              <div class="switch-row">
+                <div>
+                  <div style="font-weight: 600; font-size: 13.5px;">Đồng bộ cả danh sách từng bài &amp; Playlist</div>
+                  <div class="sub">Tắt (khuyên dùng) để đồng bộ siêu nhẹ &amp; nhanh — chỉ đồng bộ Nguồn + Cài đặt + API Keys</div>
+                </div>
+                <input id="setSyncTracks" type="checkbox" />
+              </div>
+              <div style="margin-top: 14px;">
+                <button id="btnSaveAppSettings">Lưu Cài đặt lên Đám mây</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- SUBTAB B: E2E API KEYS VAULT -->
+          <div id="settingsPanelKeys" class="hidden">
+            <div id="cryptoWarningVault" class="notice hidden">
+              ⚠ Trình duyệt đang khóa <code>Web Crypto API</code> (do mở qua <code>file://</code>). Hãy mở qua HTTPS hoặc <code>http://localhost:8765</code> để mã hóa E2E.
+            </div>
+
+            <div class="card">
+              <h3>Mật khẩu đồng bộ khóa (Mã hóa đầu cuối AES-256-GCM)</h3>
+              <p class="sub" style="margin-bottom: 12px;">
+                Nhập cùng <b>Mật khẩu đồng bộ (Sync Passphrase)</b> bạn đặt trên điện thoại. Hỗ trợ kiểm tra an toàn <code>v</code>/<code>iter</code> và gộp 2 chiều (2-way merge) tránh mất khóa thêm từ máy khác.
+              </p>
+              <div class="row">
+                <div class="col">
+                  <label for="syncPassphrase">Mật khẩu đồng bộ E2E (tối thiểu 4 ký tự)</label>
+                  <input id="syncPassphrase" type="password" placeholder="Nhập mật khẩu đồng bộ của bạn..." autocomplete="off" />
+                </div>
+                <div style="align-self: flex-end;" class="row">
+                  <button id="btnUnlockVault">Mở khóa / Giải mã</button>
+                  <button id="btnSaveVaultTop" class="secondary">Mã hóa &amp; Lưu Cloud</button>
+                </div>
+              </div>
+              <div class="row" style="margin-top: 10px; gap: 8px;">
+                <input id="rememberPassSession" type="checkbox" checked />
+                <label for="rememberPassSession" style="margin: 0; cursor: pointer;">Nhớ tạm Mật khẩu E2E trong phiên tab này (<code>sessionStorage</code> — tự xóa khi đóng tab/đăng xuất)</label>
+              </div>
+              <div id="vaultStatus" class="sub" style="margin-top: 8px;"></div>
+            </div>
+
+            <div id="vaultEditor" class="hidden">
+              <div class="card">
+                <h3>AI Lyrics API Keys (Gemini / Groq / OpenRouter / OpenAI)</h3>
+                <div class="grid-2" style="margin-bottom: 10px;">
+                  <div>
+                    <label for="newAiProvider">Nhà cung cấp</label>
+                    <select id="newAiProvider">
+                      <option value="GEMINI">Google Gemini (auto Flash)</option>
+                      <option value="GROQ">Groq (Whisper + Llama siêu nhanh)</option>
+                      <option value="OPENROUTER">OpenRouter</option>
+                      <option value="OPENAI">OpenAI</option>
+                      <option value="OPENAI_COMPATIBLE">OpenAI-Compatible</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="newAiLabel">Tên gợi nhớ (tùy chọn)</label>
+                    <input id="newAiLabel" type="text" placeholder="Ví dụ: Gemini chính / Groq Whisper" />
+                  </div>
+                </div>
+                <div class="grid-2" style="margin-bottom: 10px;">
+                  <div>
+                    <label for="newAiKey">API Key (có thể dán nhiều key, mỗi dòng 1 key)</label>
+                    <textarea id="newAiKey" rows="3" placeholder="AIza... hoặc gsk_..."></textarea>
+                  </div>
+                  <div>
+                    <label for="newAiModel">Model (để "auto" tự chọn mới nhất)</label>
+                    <input id="newAiModel" type="text" value="auto" />
+                    <label for="newAiBaseUrl" style="margin-top: 8px;">Base URL (để trống dùng mặc định)</label>
+                    <input id="newAiBaseUrl" type="text" placeholder="Tự động theo nhà cung cấp" />
+                  </div>
+                </div>
+                <button id="btnAddAiKeys" class="sm">+ Thêm vào danh sách Key</button>
+                <div id="aiKeysList" class="source-list" style="margin-top: 10px;"></div>
+              </div>
+
+              <div class="card">
+                <h3>Nhận diện sóng âm Shazam-style (AudD &amp; ACRCloud)</h3>
+                <div class="grid-2">
+                  <div>
+                    <label for="fpAudd">AudD API Token</label>
+                    <input id="fpAudd" type="text" placeholder="Token từ dashboard.audd.io" />
+                  </div>
+                  <div>
+                    <label for="fpAcrHost">ACRCloud Host</label>
+                    <input id="fpAcrHost" type="text" placeholder="identify-ap-southeast-1.acrcloud.com" />
+                  </div>
+                  <div>
+                    <label for="fpAcrKey">ACRCloud Access Key</label>
+                    <input id="fpAcrKey" type="text" placeholder="Access Key" />
+                  </div>
+                  <div>
+                    <label for="fpAcrSecret">ACRCloud Access Secret</label>
+                    <input id="fpAcrSecret" type="password" placeholder="Access Secret" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="card">
+                <h3>Tài khoản Fshare VIP (Phát &amp; tải thư mục fshare.vn)</h3>
+                <div class="grid-2">
+                  <div>
+                    <label for="fsEmail">Email Fshare VIP</label>
+                    <input id="fsEmail" type="email" placeholder="email@example.com" />
+                  </div>
+                  <div>
+                    <label for="fsPass">Mật khẩu Fshare</label>
+                    <input id="fsPass" type="password" placeholder="Mật khẩu Fshare" />
+                  </div>
+                  <div>
+                    <label for="fsAppKey">Fshare App Key (để mặc định nếu không có riêng)</label>
+                    <input id="fsAppKey" type="text" value="dMnqMMMeMpNctkG342970096" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="row" style="justify-content: flex-end;">
+                <button id="btnSaveVaultBottom">Mã hóa E2E &amp; Đẩy toàn bộ Keys lên Đám mây</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- SUBTAB C: LINK ANDROID TV -->
+          <div id="settingsPanelTv" class="hidden">
+            <div id="cryptoWarningTv" class="notice hidden">
+              ⚠ Trình duyệt đang khóa <code>Web Crypto API</code> (do mở qua <code>file://</code>). Hãy mở qua HTTPS hoặc <code>http://localhost:8765</code> để liên kết TV.
+            </div>
+
+            <div class="card">
+              <h3>Liên kết nhanh Android TV / Google TV (Không cần gõ Remote)</h3>
+              <p class="sub" style="margin-bottom: 14px;">
+                Mở <b>Music-C</b> trên Android TV → <b>Đồng bộ &amp; Cài đặt</b> → <b>Liên kết bằng Điện thoại / QR</b>.
+                Quét mã QR trên màn hình TV (tự điền qua <code>?tvPair=</code>) hoặc nhập mã <b>8 ký tự</b> (v1: <code>XXXX-YYYY</code>) hoặc <b>12 ký tự</b> (v2: <code>XXXX-YYYY-ZZZZ</code>).
+              </p>
+              <div class="grid-2" style="margin-bottom: 12px;">
+                <div>
+                  <label for="tvPairCode">Mã ghép đôi hiển thị trên Android TV</label>
+                  <input id="tvPairCode" type="text" placeholder="H7K2-M9P4 hoặc H7K2-M9P4-Q8W3" maxlength="24" style="font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 16.5px; letter-spacing: 1.5px; text-transform: uppercase;" />
+                </div>
+                <div style="display: flex; align-items: flex-end;">
+                  <button id="btnApproveTv" style="width: 100%; padding: 11px 16px;">Xác nhận liên kết Android TV</button>
+                </div>
+              </div>
+              <div class="row" style="gap: 8px; margin-bottom: 10px;">
+                <input id="tvIncludePassphrase" type="checkbox" checked />
+                <label for="tvIncludePassphrase" style="margin: 0; cursor: pointer;">
+                  Gửi kèm <b>Mật khẩu đồng bộ E2E API Keys</b> sang TV (nếu đã nhập ở tab <i>Kho API Keys</i> — TV sẽ tự giải mã AI Keys &amp; Fshare VIP ngay).
+                </label>
+              </div>
+              <div id="tvPairStatus" class="sub">
+                Bảo mật E2E (PBKDF2-SHA256 + AES-256-GCM, hỗ trợ cả chuẩn v1 &amp; v2): Phiên đăng nhập được mã hóa ngay trên trình duyệt bằng mã trên TV và tự hủy trên máy chủ ngay sau khi TV nhận xong.
+              </div>
             </div>
           </div>
         </section>
@@ -490,9 +780,13 @@
       <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>
       <span>Thư viện</span>
     </button>
+    <button class="mobile-nav-item" data-view="sources">
+      <svg class="ico" viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+      <span>Nguồn</span>
+    </button>
     <button class="mobile-nav-item" data-view="merge">
       <svg class="ico" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M12 11v6"/><path d="M9 14h6"/></svg>
-      <span>Gom Album</span>
+      <span>Gom</span>
     </button>
     <button class="mobile-nav-item" data-view="lyrics">
       <svg class="ico" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M19 10v1a7 7 0 0 1-14 0v-1"/><path d="M12 18v3"/></svg>
@@ -583,7 +877,7 @@
         <div>
           <label for="mergeNewParentSelect">Chọn thư mục cha trên Google Drive</label>
           <select id="mergeNewParentSelect">
-            <option value="">📁 Thư mục gốc (My Drive)</option>
+            <option value="">Thư mục gốc (My Drive)</option>
           </select>
         </div>
       </div>
@@ -605,8 +899,8 @@
   </div>
 
   <div id="toast" class="toast"></div>
-  <audio id="audioEngine" preload="auto"></audio>
+  <audio id="audioEngine" preload="metadata" playsinline></audio>
 
-  <script src="./studio.js?v=2.2.6"></script>
+  <script src="./studio.js?v=2.2.2-r1"></script>
 </body>
 </html>

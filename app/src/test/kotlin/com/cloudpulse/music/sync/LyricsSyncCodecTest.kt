@@ -78,4 +78,48 @@ class LyricsSyncCodecTest {
       )
     )
   }
+
+  @Test
+  fun studioLocked_beatsAllOtherSourcesAndCannotBeOverwrittenByAutoOrManual() {
+    assertTrue(LyricsSyncCodec.isStudioLocked("studio_locked"))
+    val meta = LyricsSourceMeta.decode("studio_locked")
+    assertTrue(meta.isStudioLocked)
+    assertEquals("🔒 Studio", meta.displayOrigin)
+
+    // Remote studio_locked beats even a newer manual local record
+    assertTrue(
+      LyricsSyncCodec.shouldRemoteWin(
+        localSource = "manual",
+        localUpdatedAtMs = 99_999L,
+        localHasSynced = true,
+        remoteSource = "studio_locked",
+        remoteUpdatedAtMs = 1_000L,
+        remoteHasSynced = true
+      )
+    )
+
+    // Non-studio remote (manual/user_picked/lrclib) NEVER overwrites local studio_locked
+    assertFalse(
+      LyricsSyncCodec.shouldRemoteWin(
+        localSource = "studio_locked",
+        localUpdatedAtMs = 1_000L,
+        localHasSynced = true,
+        remoteSource = "manual",
+        remoteUpdatedAtMs = 99_999L,
+        remoteHasSynced = true
+      )
+    )
+
+    // Newer studio_locked beats older studio_locked
+    assertTrue(
+      LyricsSyncCodec.shouldRemoteWin(
+        localSource = "studio_locked",
+        localUpdatedAtMs = 1_000L,
+        localHasSynced = true,
+        remoteSource = "studio_locked",
+        remoteUpdatedAtMs = 5_000L,
+        remoteHasSynced = true
+      )
+    )
+  }
 }

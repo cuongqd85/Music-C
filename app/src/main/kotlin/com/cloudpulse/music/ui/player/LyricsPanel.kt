@@ -243,15 +243,44 @@ fun LyricsPanel(
               LyricsSourceMeta.decode(lyricsEntity?.source, lyricsEntity?.syncedLrc)
             }
             val modeLabel = if (parsedLyrics.isSynced) "Đồng bộ" else "Lời thường"
-            Text(
-              text = "${sourceInfo.displayOrigin} • $modeLabel",
-              style = MaterialTheme.typography.labelMedium,
-              color = MaterialTheme.colorScheme.primary,
-              fontWeight = FontWeight.SemiBold,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.weight(1f)
-            )
+            Row(
+              modifier = Modifier.weight(1f),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+              if (sourceInfo.isStudioLocked) {
+                Surface(
+                  shape = RoundedCornerShape(8.dp),
+                  color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                  Text(
+                    text = "🔒 Studio",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    maxLines = 1
+                  )
+                }
+                Text(
+                  text = modeLabel,
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.primary,
+                  fontWeight = FontWeight.SemiBold,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+              } else {
+                Text(
+                  text = "${sourceInfo.displayOrigin} • $modeLabel",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.primary,
+                  fontWeight = FontWeight.SemiBold,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+              }
+            }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
               if (parsedLyrics.isSynced && onAdjustLyricsOffset != null) {

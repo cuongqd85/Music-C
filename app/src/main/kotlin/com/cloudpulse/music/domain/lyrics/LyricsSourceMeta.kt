@@ -5,8 +5,12 @@ data class LyricsSourceInfo(
   val matchedTitle: String? = null,
   val matchedArtist: String? = null
 ) {
+  val isStudioLocked: Boolean
+    get() = origin.equals("studio_locked", ignoreCase = true)
+
   val displayOrigin: String
     get() = when (origin) {
+      "studio_locked" -> "🔒 Studio"
       "lrclib" -> "LRCLIB"
       "user_picked" -> "Đã chọn chuẩn"
       "ai_fingerprint" -> "AI / Sóng âm"

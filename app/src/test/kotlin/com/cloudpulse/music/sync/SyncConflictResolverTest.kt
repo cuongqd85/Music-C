@@ -1,10 +1,14 @@
 package com.cloudpulse.music.sync
 
+import com.cloudpulse.music.data.local.CloudAccountEntity
+import com.cloudpulse.music.data.local.SavedSourceEntity
 import com.cloudpulse.music.data.local.TrackEntity
 import com.cloudpulse.music.domain.model.CloudProviderType
 import com.cloudpulse.music.domain.model.DownloadState
+import com.cloudpulse.music.domain.model.SourceType
 import com.cloudpulse.music.domain.model.SyncState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -118,5 +122,154 @@ class SyncConflictResolverTest {
     assertTrue(!clean.contains("Bearer"))
     assertTrue(!clean.contains("Headers:"))
     assertTrue(!clean.contains("https://"))
+  }
+
+  @Test
+  fun resolveLocalCloudAccountId_mapsPersonalDriveWithoutDependingOnPhoneUuid() {
+    val tvAccount = CloudAccountEntity(
+      id = "tv-local-uuid-999",
+      provider = CloudProviderType.GOOGLE_DRIVE.dbValue,
+      accountLabel = "Cuong Drive",
+      providerAccountId = "perm-123",
+      accountEmail = "cuong@example.com"
+    )
+    // Different UUID from Phone, matched by provider fallback even without email/providerId
+    val resolvedByProvider = SyncConflictResolver.resolveLocalCloudAccountId(
+      remoteAccountId = "phone-uuid-111",
+      remoteProvider = CloudProviderType.GOOGLE_DRIVE.dbValue,
+      remoteProviderAccountId = null,
+      remoteAccountEmail = null,
+      localActiveAccounts = listOf(tvAccount)
+    )
+    assertEquals("tv-local-uuid-999", resolvedByProvider)
+
+    // Matched by email (case-insensitive)
+    val resolvedByEmail = SyncConflictResolver.resolveLocalCloudAccountId(
+      remoteAccountId = "phone-uuid-111",
+      remoteProvider = CloudProviderType.GOOGLE_DRIVE.dbValue,
+      remoteProviderAccountId = null,
+      remoteAccountEmail = "CUONG@EXAMPLE.COM",
+      localActiveAccounts = listOf(tvAccount)
+    )
+    assertEquals("tv-local-uuid-999", resolvedByEmail)
+
+    // No local account -> returns null (never inserts dangling foreign key UUID)
+    val resolvedEmpty = SyncConflictResolver.resolveLocalCloudAccountId(
+      remoteAccountId = "phone-uuid-111",
+      remoteProvider = CloudProviderType.GOOGLE_DRIVE.dbValue,
+      remoteProviderAccountId = "perm-123",
+      remoteAccountEmail = "cuong@example.com",
+      localActiveAccounts = emptyList()
+    )
+    assertNull(resolvedEmpty)
+  }
+
+  @Test
+  fun resolveLocalLastScannedAtOnPull_resetsForNewOrEmptySourcesAndPreservesScanned() {
+    // New source on TV -> must be null so auto-scan runs
+    assertNull(
+      SyncConflictResolver.resolveLocalLastScannedAtOnPull(
+        local = null,
+        remoteDeletedAtMs = null,
+        remoteId = "folder123",
+        remoteStreamUrl = null,
+        activeLocalTrackCount = 0
+      )
+    )
+
+    val existingScanned = SavedSourceEntity(
+      id = "s1",
+      sourceType = SourceType.FOLDER.dbValue,
+      displayName = "Nhạc Vàng",
+      remoteId = "folder123",
+      lastScannedAtEpochMs = 55_000L
+    )
+
+    // Existing source with active tracks -> preserves local lastScannedAt
+    assertEquals(
+      55_000L,
+      SyncConflictResolver.resolveLocalLastScannedAtOnPull(
+        local = existingScanned,
+        remoteDeletedAtMs = null,
+        remoteId = "folder123",
+        remoteStreamUrl = null,
+        activeLocalTrackCount = 12
+      )
+    )
+
+    // Existing source with 0 local tracks -> resets to null so auto-scan repairs it
+    assertNull(
+      SyncConflictResolver.resolveLocalLastScannedAtOnPull(
+        local = existingScanned,
+        remoteDeletedAtMs = null,
+        remoteId = "folder123",
+        remoteStreamUrl = null,
+        activeLocalTrackCount = 0
+      )
+    )
+
+    // Remote soft-deleted -> null
+    assertNull(
+      SyncConflictResolver.resolveLocalLastScannedAtOnPull(
+        local = existingScanned,
+        remoteDeletedAtMs = 99_000L,
+        remoteId = "folder123",
+        remoteStreamUrl = null,
+        activeLocalTrackCount = 12
+      )
+    )
+  }
+
+  @Test
+  fun reconcileHelpers_detectOrphanedCloudTracksAndStaleSyncedSourcesOnly() {
+    val activeSourceIds = setOf("src-active")
+    val tracks = listOf(
+      TrackEntity(id = "t-ok", savedSourceId = "src-active", provider = CloudProviderType.GOOGLE_DRIVE.dbValue, remoteFileId = "f1", title = "OK"),
+      TrackEntity(id = "t-orphan-null", savedSourceId = null, provider = CloudProviderType.GOOGLE_DRIVE.dbValue, remoteFileId = "f2", title = "Orphan 1"),
+      TrackEntity(id = "t-orphan-deleted", savedSourceId = "src-deleted", provider = CloudProviderType.DIRECT_URL.dbValue, remoteFileId = "https://x/a.mp3", title = "Orphan 2"),
+      TrackEntity(id = "t-local", savedSourceId = null, provider = CloudProviderType.LOCAL.dbValue, remoteFileId = "content://media/1", title = "Local Song")
+    )
+    val orphans = SyncConflictResolver.findOrphanedCloudTracks(tracks, activeSourceIds)
+    assertEquals(setOf("t-orphan-null", "t-orphan-deleted"), orphans.map { it.id }.toSet())
+
+    val sources = listOf(
+      SavedSourceEntity(id = "src-active", sourceType = SourceType.FOLDER.dbValue, displayName = "Active", syncState = SyncState.SYNCED.name),
+      SavedSourceEntity(id = "src-stale", sourceType = SourceType.FOLDER.dbValue, displayName = "Stale", syncState = SyncState.SYNCED.name),
+      SavedSourceEntity(id = "src-dirty-offline", sourceType = SourceType.FOLDER.dbValue, displayName = "Offline New", syncState = SyncState.DIRTY.name),
+      SavedSourceEntity(id = "src-local", sourceType = SourceType.LOCAL_FOLDER.dbValue, displayName = "Local", syncState = SyncState.SYNCED.name)
+    )
+    val stale = SyncConflictResolver.findStaleSyncedSources(sources, activeSourceIds)
+    assertEquals(listOf("src-stale"), stale.map { it.id })
+  }
+
+  @Test
+  fun canonicalIdsAndPersonalDriveDetection_areDeterministicAcrossDevices() {
+    val s1 = SyncConflictResolver.canonicalCloudSourceId("google_drive", "folder_abc")
+    val s2 = SyncConflictResolver.canonicalCloudSourceId("GOOGLE_DRIVE", " folder_abc ")
+    assertEquals(s1, s2)
+    assertEquals(s1, UUID.fromString(s1).toString())
+
+    val t1 = SyncConflictResolver.canonicalCloudTrackId("google_drive", "file_xyz")
+    val t2 = SyncConflictResolver.canonicalCloudTrackId("google_drive", "file_xyz")
+    assertEquals(t1, t2)
+
+    assertTrue(
+      SyncConflictResolver.isPersonalGoogleDriveSource(
+        cloudAccountId = null,
+        sourceType = SourceType.FOLDER.dbValue,
+        remoteId = "1AbCdEfGhI",
+        remotePath = "Google Drive / Nhạc Trữ Tình",
+        streamUrl = null
+      )
+    )
+    assertFalse(
+      SyncConflictResolver.isPersonalGoogleDriveSource(
+        cloudAccountId = null,
+        sourceType = SourceType.FOLDER.dbValue,
+        remoteId = "1AbCdEfGhI",
+        remotePath = "Google Drive (Chia sẻ) / Album",
+        streamUrl = "https://drive.google.com/drive/folders/1AbCdEfGhI"
+      )
+    )
   }
 }

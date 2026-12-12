@@ -44,7 +44,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 /**
- * Full 10-foot TV Pairing dialog showing a large 8-char code (`XXXX-YYYY`) + scannable QR Code.
+ * Full 10-foot TV Pairing dialog showing a large 12-char v2 code (`XXXX-YYYY-ZZZZ`) + scannable QR Code.
  * Automatically polls Supabase every 2.5 seconds; upon phone/PC approval, decrypts the E2E
  * payload locally, imports the Supabase session, saves optional E2E passphrase, and notifies [onPairedSuccess].
  */
@@ -77,7 +77,7 @@ fun TvPairingDialog(
 
     val active = created.getOrThrow()
     session = active
-    statusText = "Đang chờ xác nhận từ Điện thoại hoặc Web Companion..."
+    statusText = "Đang chờ xác nhận từ Điện thoại hoặc Web Studio..."
 
     // Poll every 2.5s until approved, expired, or dialog closed
     while (isActive) {
@@ -203,14 +203,14 @@ fun TvPairingDialog(
                 size = 210.dp
               )
               Text(
-                text = "Quét QR (Web Companion — chỉ tài khoản Music-C)",
+                text = "Quét QR (Web Studio — chỉ tài khoản Music-C)",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
               )
             }
 
-            // Right: Big 8-char code + 3-step instructions
+            // Right: Big 12-char code + 3-step instructions
             Column(
               modifier = Modifier.weight(1f),
               verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -231,15 +231,19 @@ fun TvPairingDialog(
                   modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
-                    .padding(vertical = 16.dp),
+                    .padding(vertical = 16.dp, horizontal = 12.dp),
                   contentAlignment = Alignment.Center
                 ) {
+                  val isV2Code = active.displayCode.length > 9
                   Text(
                     text = active.displayCode,
-                    fontSize = 36.sp,
+                    fontSize = if (isV2Code) 28.sp else 36.sp,
                     fontWeight = FontWeight.ExtraBold,
                     fontFamily = FontFamily.Monospace,
-                    letterSpacing = 4.sp,
+                    letterSpacing = if (isV2Code) 2.sp else 4.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.primary
                   )
                 }

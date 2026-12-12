@@ -322,6 +322,9 @@ fun MusicCTvApp(
     scope.launch {
       cloudSyncManager.syncNow()
         .onSuccess { summary ->
+          if (summary.removedTrackIds.isNotEmpty()) {
+            playbackController.removeTracksFromQueue(summary.removedTrackIds)
+          }
           var scanText = ""
           if (summary.unscannedSourcesCount > 0) {
             val pending = cloudSyncManager.findUnscannedSyncedSources()
@@ -334,15 +337,51 @@ fun MusicCTvApp(
               )
               if (scannedCount > 0) {
                 scanText = " • Quét $scannedCount nguồn ($addedTracks bài)"
+                cloudSyncManager.pushLightweightTracksIndexIfSignedIn()
               }
             }
           }
           val lyricsPart = if (summary.syncedLyricsCount > 0) " • ${summary.syncedLyricsCount} lời" else ""
-          val msg = "Đồng bộ xong: đẩy ${summary.pushedCount} • kéo ${summary.pulledCount}$lyricsPart$scanText"
+          val cleanedPart = if (summary.removedTrackIds.isNotEmpty()) " • Dọn ${summary.removedTrackIds.size} bài đã xóa" else ""
+          val msg = "Đồng bộ xong: đẩy ${summary.pushedCount} • kéo ${summary.pulledCount}$lyricsPart$cleanedPart$scanText"
           snackbarHostState.showSnackbar(if (!prefix.isNullOrBlank()) "$prefix — $msg" else msg)
         }
         .onFailure { err ->
           snackbarHostState.showSnackbar(err.localizedMessage ?: "Đồng bộ thất bại")
+        }
+    }
+  }
+
+  fun triggerReconcileLibrary() {
+    scope.launch {
+      cloudSyncManager.reconcileLibraryWithCloud()
+        .onSuccess { summary ->
+          if (summary.removedTrackIds.isNotEmpty()) {
+            playbackController.removeTracksFromQueue(summary.removedTrackIds)
+          }
+          var scanText = ""
+          if (summary.unscannedSourcesCount > 0) {
+            val pending = cloudSyncManager.findUnscannedSyncedSources()
+            if (pending.isNotEmpty()) {
+              val (scannedCount, addedTracks) = libraryRepo.materializeUnscannedSyncedSources(
+                sources = pending,
+                googleDriveProvider = googleDriveProvider,
+                multiHostCloudProvider = multiHostCloudProvider,
+                megaPublicProvider = megaPublicProvider
+              )
+              if (scannedCount > 0) {
+                scanText = " • Quét $scannedCount nguồn mới ($addedTracks bài)"
+                cloudSyncManager.pushLightweightTracksIndexIfSignedIn()
+              }
+            }
+          }
+          snackbarHostState.showSnackbar(
+            "Dọn sạch xong: ${summary.activeSourcesCount} nguồn • " +
+              "Xóa ${summary.removedStaleSourcesCount} nguồn cũ, ${summary.removedOrphanTracksCount} bài mồ côi$scanText"
+          )
+        }
+        .onFailure { err ->
+          snackbarHostState.showSnackbar(err.localizedMessage ?: "Đối chiếu & dọn sạch thư viện thất bại")
         }
     }
   }
@@ -874,6 +913,7 @@ fun MusicCTvApp(
               positionMsFlow = playbackController.positionMsFlow,
               isFavorite = currentTrackEntity?.isFavorite == true,
               parsedLyrics = parsedLyrics,
+              lyricsSource = currentLyricsEntity?.source,
               isLoadingLyrics = isLoadingLyrics,
               lyricsLoadingMessage = lyricsLoadingMsg,
               lyricsStatusMessage = lyricsStatusMsg,
@@ -934,6 +974,7 @@ fun MusicCTvApp(
               onOpenEmailLoginDialog = { showEmailAuthDialog = true },
               onConnectGoogleDrive = { launchGoogleDriveConnectOnTv() },
               onSyncNow = { triggerSyncAndAutoScan() },
+              onReconcileLibrary = { triggerReconcileLibrary() },
               onToggleSyncLyrics = { enabled ->
                 scope.launch { cloudSyncManager.setSyncLyricsEnabled(enabled) }
               },
