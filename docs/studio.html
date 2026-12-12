@@ -8,7 +8,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" href="./ic_cloudpulse_512.png" />
   <link rel="apple-touch-icon" href="./ic_cloudpulse_512.png" />
-  <link rel="stylesheet" href="./studio.css?v=2.2.2-r10" />
+  <link rel="stylesheet" href="./studio.css?v=2.2.2-r11" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -370,6 +370,9 @@
             <!-- Left: Track Selector -->
             <div class="lyrics-track-pane">
               <input id="lyricsSearchInput" type="search" placeholder="Tìm tên bài, ca sĩ, album..." />
+              <select id="lyricsAlbumFilter" title="Lọc theo Album">
+                <option value="all">Tất cả Album</option>
+              </select>
               <div class="chip-bar" id="lyricsFilterChips">
                 <button class="chip active" data-lfilter="all">Tất cả</button>
                 <button class="chip" data-lfilter="none">Chưa có</button>
@@ -408,11 +411,14 @@
                   </div>
                 </div>
 
-                <!-- LRCLIB Advanced Search -->
+                <!-- LRCLIB + AI Advanced Search -->
                 <div class="card" style="padding: 14px;">
-                  <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
-                    <h3 style="margin: 0;">Tìm kiếm nâng cao LRCLIB</h3>
-                    <button id="btnSearchLrclib" class="secondary sm">Tìm LRCLIB</button>
+                  <div class="row" style="justify-content: space-between; margin-bottom: 10px; gap: 8px; flex-wrap: wrap;">
+                    <h3 style="margin: 0;">Tìm kiếm Lyric (LRCLIB &amp; AI)</h3>
+                    <div class="row" style="gap: 6px;">
+                      <button id="btnSearchLrclib" class="secondary sm">Tìm LRCLIB</button>
+                      <button id="btnSearchAiLyrics" class="sm">Tìm bằng AI</button>
+                    </div>
                   </div>
                   <div class="row" style="gap: 8px; flex-wrap: wrap;">
                     <div class="col" style="min-width: 150px;"><input id="lrclibTitle" type="text" placeholder="Tên bài hát" /></div>
@@ -929,6 +935,6 @@
   <div id="toast" class="toast"></div>
   <audio id="audioEngine" preload="metadata" playsinline></audio>
 
-  <script src="./studio.js?v=2.2.2-r10"></script>
+  <script src="./studio.js?v=2.2.2-r11"></script>
 </body>
 </html>

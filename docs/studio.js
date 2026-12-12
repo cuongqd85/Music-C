@@ -628,6 +628,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   // Lyrics Studio state
   let lyricsFilter = 'all';
+  let lyricsAlbumFilter = 'all';
+  let lyricsCollapsedAlbums = new Set();
   let selectedLyricsTrackId = null;
   let tapSyncActive = false;
   let tapSyncLines = [];
@@ -3407,9 +3409,66 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
 
   // ===================== VIEW 4: LYRICS STUDIO =====================
+  function getLyricsAlbumKey(track) {
+    return track.saved_source_id || ('__album__:' + (track.album || 'Album khác'));
+  }
+
+  function getLyricsAlbumLabel(track) {
+    const alb = albums.find((a) => a.id === track.saved_source_id);
+    return (alb && alb.name) || track.album || 'Album khác';
+  }
+
+  function populateLyricsAlbumDropdown() {
+    const sel = $('lyricsAlbumFilter');
+    if (!sel) return;
+    const statsByAlbum = new Map();
+    for (const t of allTracks) {
+      const key = getLyricsAlbumKey(t);
+      if (!statsByAlbum.has(key)) {
+        statsByAlbum.set(key, { key, name: getLyricsAlbumLabel(t), total: 0, hasLyrics: 0, locked: 0 });
+      }
+      const st = statsByAlbum.get(key);
+      st.total++;
+      const ly = getTrackLyricsStatus(t);
+      if (ly.status !== 'none') st.hasLyrics++;
+      if (ly.status === 'locked') st.locked++;
+    }
+    const sorted = Array.from(statsByAlbum.values()).sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+    const opts = [`<option value="all">Tất cả Album (${sorted.length} album · ${allTracks.length} bài)</option>`];
+    for (const alb of sorted) {
+      const progressTag = alb.hasLyrics > 0 ? ` · ${alb.hasLyrics}/${alb.total} có lời` : ` · 0/${alb.total}`;
+      opts.push(`<option value="${escapeHtml(alb.key)}">${escapeHtml(alb.name)} (${alb.total} bài${progressTag})</option>`);
+    }
+    sel.innerHTML = opts.join('');
+    if (lyricsAlbumFilter !== 'all' && statsByAlbum.has(lyricsAlbumFilter)) {
+      sel.value = lyricsAlbumFilter;
+    } else {
+      lyricsAlbumFilter = 'all';
+      sel.value = 'all';
+    }
+  }
+
+  function renderLyricsTrackRowHtml(t) {
+    const st = getTrackLyricsStatus(t);
+    const activeCls = t.id === selectedLyricsTrackId ? 'active' : '';
+    return `
+      <div class="lyrics-track-item ${activeCls}" data-ly-track-id="${escapeHtml(t.id)}">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <div style="font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(t.title)}</div>
+          <span class="pill ${st.pillClass}" style="font-size:10px;padding:1px 6px;">${st.label}</span>
+        </div>
+        <div class="sub" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+          ${escapeHtml(t.artist || 'Nghệ sĩ chưa rõ')}${lyricsAlbumFilter === 'all' ? '' : ' · ' + escapeHtml(t.album || '')}
+        </div>
+      </div>
+    `;
+  }
+
   function renderLyricsTrackList() {
+    populateLyricsAlbumDropdown();
     const q = ($('lyricsSearchInput').value || '').trim().toLowerCase();
     const list = allTracks.filter((t) => {
+      if (lyricsAlbumFilter !== 'all' && getLyricsAlbumKey(t) !== lyricsAlbumFilter) return false;
       const st = getTrackLyricsStatus(t);
       if (lyricsFilter !== 'all' && st.status !== lyricsFilter) return false;
       if (!q) return true;
@@ -3418,28 +3477,60 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         String(t.album || '').toLowerCase().includes(q);
     });
 
-    $('lyricsTrackCountLabel').textContent = `${list.length} / ${allTracks.length} bài hát`;
     const box = $('lyricsTrackList');
     if (list.length === 0) {
+      $('lyricsTrackCountLabel').textContent = `0 / ${allTracks.length} bài hát`;
       box.innerHTML = `<div class="sub" style="padding: 8px;">Không có bài hát phù hợp bộ lọc.</div>`;
       return;
     }
 
-    box.innerHTML = list.slice(0, 250).map((t) => {
-      const st = getTrackLyricsStatus(t);
-      const activeCls = t.id === selectedLyricsTrackId ? 'active' : '';
-      return `
-        <div class="lyrics-track-item ${activeCls}" data-ly-track-id="${escapeHtml(t.id)}">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <div style="font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(t.title)}</div>
-            <span class="pill ${st.pillClass}" style="font-size:10px;padding:1px 6px;">${st.label}</span>
-          </div>
-          <div class="sub" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-            ${escapeHtml(t.artist || 'Nghệ sĩ chưa rõ')} · ${escapeHtml(t.album || '')}
-          </div>
+    // Focused single-album view: show ALL tracks in the album cleanly without cap
+    if (lyricsAlbumFilter !== 'all') {
+      const doneInAlbum = list.filter((t) => getTrackLyricsStatus(t).status !== 'none').length;
+      $('lyricsTrackCountLabel').textContent = `${list.length} bài trong Album (${doneInAlbum}/${list.length} có lời)`;
+      box.innerHTML = list.map(renderLyricsTrackRowHtml).join('');
+      return;
+    }
+
+    // Grouped-by-Album view when viewing "Tất cả Album"
+    const groups = new Map();
+    for (const t of list) {
+      const key = getLyricsAlbumKey(t);
+      if (!groups.has(key)) groups.set(key, { key, name: getLyricsAlbumLabel(t), tracks: [], withLyrics: 0 });
+      const g = groups.get(key);
+      g.tracks.push(t);
+      if (getTrackLyricsStatus(t).status !== 'none') g.withLyrics++;
+    }
+    const sortedGroups = Array.from(groups.values()).sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+    $('lyricsTrackCountLabel').textContent = `${list.length} bài · ${sortedGroups.length} Album (bấm tên Album để thu gọn/mở rộng)`;
+
+    const htmlParts = [];
+    let renderedTracks = 0;
+    const MAX_EXPANDED_TRACKS = 300;
+    for (const g of sortedGroups) {
+      const isCollapsed = !q && lyricsCollapsedAlbums.has(g.key);
+      const chevron = isCollapsed ? '▸' : '▾';
+      htmlParts.push(`
+        <div class="lyrics-album-header" data-ly-album-toggle="${escapeHtml(g.key)}">
+          <div class="lyrics-album-title">${chevron} ${escapeHtml(g.name)}</div>
+          <span class="pill muted" style="font-size:10px;padding:1px 6px;flex-shrink:0;">${g.withLyrics}/${g.tracks.length}</span>
+          <button class="ghost sm" data-ly-album-focus="${escapeHtml(g.key)}" title="Chỉ xem Album này" style="padding:2px 6px;font-size:10.5px;">Lọc</button>
         </div>
-      `;
-    }).join('');
+      `);
+      if (!isCollapsed) {
+        if (renderedTracks < MAX_EXPANDED_TRACKS) {
+          const slice = g.tracks.slice(0, MAX_EXPANDED_TRACKS - renderedTracks);
+          for (const t of slice) htmlParts.push(renderLyricsTrackRowHtml(t));
+          renderedTracks += slice.length;
+          if (slice.length < g.tracks.length) {
+            htmlParts.push(`<div class="sub" style="padding:4px 8px;font-size:11px;">… còn ${g.tracks.length - slice.length} bài — chọn Album ở menu trên để xem đủ</div>`);
+          }
+        } else {
+          htmlParts.push(`<div class="sub" style="padding:4px 8px;font-size:11px;">Chọn Album ở menu phía trên hoặc bấm "Lọc" để xem ${g.tracks.length} bài</div>`);
+        }
+      }
+    }
+    box.innerHTML = htmlParts.join('');
   }
 
   function selectTrackForLyrics(trackId) {
@@ -3541,6 +3632,187 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     } finally {
       btn.disabled = false;
       btn.textContent = 'Tìm LRCLIB';
+    }
+  }
+
+  async function callAiProviderForLyrics(entry, promptText) {
+    const provider = String(entry.provider || 'GEMINI').toUpperCase();
+    const defaults = PROVIDER_DEFAULTS[provider] || PROVIDER_DEFAULTS.GEMINI;
+    const baseUrl = String(entry.baseUrl || defaults.baseUrl || '').trim().replace(/\/+$/, '');
+    const apiKey = String(entry.apiKey || '').trim();
+    if (!apiKey) throw new Error('Thiếu API Key');
+
+    if (provider === 'GEMINI') {
+      const requestedModel = String(entry.model || 'auto').trim();
+      const candidateModels = (!requestedModel || requestedModel.toLowerCase() === 'auto')
+        ? ['gemini-2.5-flash', 'gemini-2.0-flash']
+        : [requestedModel];
+      let lastErr = null;
+      for (const model of candidateModels) {
+        const url = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: promptText }] }],
+            generationConfig: { temperature: 0.2, maxOutputTokens: 4096 }
+          })
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          lastErr = new Error((data && data.error && data.error.message) || `Gemini HTTP ${res.status}`);
+          continue;
+        }
+        const text = (data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts)
+          ? data.candidates[0].content.parts.map((p) => p.text || '').join('\n').trim()
+          : '';
+        if (text) return { text, modelUsed: model, providerLabel: `Gemini (${model})` };
+      }
+      throw lastErr || new Error('Gemini không trả về nội dung.');
+    }
+
+    // OpenAI-compatible (GROQ, OPENROUTER, OPENAI, OPENAI_COMPATIBLE)
+    const requestedModel = String(entry.model || 'auto').trim();
+    const model = (!requestedModel || requestedModel.toLowerCase() === 'auto')
+      ? (provider === 'GROQ' ? 'llama-3.3-70b-versatile' : (defaults.model === 'auto' ? 'gpt-4o-mini' : defaults.model))
+      : requestedModel;
+    const headers = {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + apiKey
+    };
+    if (provider === 'OPENROUTER') {
+      headers['HTTP-Referer'] = window.location.origin;
+      headers['X-Title'] = 'Music-C Studio';
+    }
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model,
+        temperature: 0.2,
+        messages: [
+          { role: 'system', content: 'Bạn là chuyên gia tra cứu lời bài hát và siêu dữ liệu âm nhạc chính xác.' },
+          { role: 'user', content: promptText }
+        ]
+      })
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error((data && data.error && data.error.message) || `${provider} HTTP ${res.status}`);
+    }
+    const text = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content)
+      ? String(data.choices[0].message.content).trim()
+      : '';
+    if (!text) throw new Error(`${provider} không trả về nội dung.`);
+    return { text, modelUsed: model, providerLabel: `${defaults.label} (${model})` };
+  }
+
+  function parseAiLyricsResponse(rawText) {
+    const cleaned = String(rawText || '').trim();
+    const jsonMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    const jsonCandidate = jsonMatch ? jsonMatch[1].trim() : cleaned;
+    try {
+      const obj = JSON.parse(jsonCandidate);
+      if (obj && typeof obj === 'object') {
+        return {
+          cleanTitle: String(obj.cleanTitle || obj.title || '').trim(),
+          cleanArtist: String(obj.cleanArtist || obj.artist || '').trim(),
+          lyrics: String(obj.lyrics || '').trim(),
+          note: String(obj.note || '').trim()
+        };
+      }
+    } catch (_) {}
+    return { cleanTitle: '', cleanArtist: '', lyrics: cleaned, note: '' };
+  }
+
+  async function searchLyricsWithAi() {
+    const title = $('lrclibTitle').value.trim();
+    const artist = $('lrclibArtist').value.trim();
+    const album = $('lrclibAlbum').value.trim();
+    if (!title && !artist) return showToast('Nhập ít nhất Tên bài hát hoặc Ca sĩ để tìm bằng AI.', true);
+
+    const box = $('lrclibResultsBox');
+    const activeKeys = (unlockedVault && Array.isArray(unlockedVault.aiKeys))
+      ? unlockedVault.aiKeys.filter((k) => k && k.enabled !== false && String(k.apiKey || '').trim())
+      : [];
+
+    if (activeKeys.length === 0) {
+      box.innerHTML = `
+        <div class="lrclib-item" style="border-color: var(--primary);">
+          <div class="row" style="justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+            <div style="flex: 1; min-width: 200px;">
+              <b style="font-size: 13px;">Chưa mở khóa Kho AI API Keys (E2E)</b>
+              <div class="sub" style="font-size: 12px;">Mở tab <b>Cài đặt → Kho API Keys (E2E)</b> và nhập mật khẩu E2E (hoặc thêm key Gemini / Groq / OpenRouter / OpenAI) để tìm lời bài hát bằng AI.</div>
+            </div>
+            <button class="sm" data-open-ai-keys="1">Mở Kho API Keys</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    const btn = $('btnSearchAiLyrics');
+    btn.disabled = true;
+    btn.textContent = 'AI đang tìm...';
+    box.innerHTML = `<div class="sub">Đang hỏi AI (${escapeHtml(activeKeys[0].label || activeKeys[0].provider)}) để nhận diện bài hát &amp; tìm lời...</div>`;
+
+    const promptText =
+      `Hãy xác định chính xác bài hát sau và cung cấp đầy đủ lời bài hát:\n` +
+      `- Tên file/bài hát: ${title || '(không rõ)'}\n` +
+      `- Ca sĩ: ${artist || '(không rõ)'}\n` +
+      `- Album: ${album || '(không rõ)'}\n\n` +
+      `Yêu cầu trả về đúng 1 JSON object hợp lệ (không thêm giải thích bên ngoài) theo mẫu:\n` +
+      `{\n` +
+      `  "cleanTitle": "Tên bài hát chuẩn (đã bỏ ký tự rác/codec)",\n` +
+      `  "cleanArtist": "Tên ca sĩ chuẩn",\n` +
+      `  "lyrics": "Toàn bộ lời bài hát đầy đủ từng dòng cách nhau bằng \\n (không bịa lời; nếu không chắc chắn hãy để rỗng)",\n` +
+      `  "note": "Ghi chú ngắn nếu cần"\n` +
+      `}`;
+
+    try {
+      let aiRes = null;
+      const errors = [];
+      for (const keyEntry of activeKeys) {
+        try {
+          aiRes = await callAiProviderForLyrics(keyEntry, promptText);
+          break;
+        } catch (err) {
+          errors.push(`${keyEntry.label || keyEntry.provider}: ${err.message}`);
+        }
+      }
+      if (!aiRes) {
+        throw new Error(errors.join(' | ') || 'Tất cả AI Key đều thất bại.');
+      }
+
+      const parsed = parseAiLyricsResponse(aiRes.text);
+      window.__aiLastLyricsResult = parsed;
+      const preview = parsed.lyrics ? parsed.lyrics.split(/\r?\n/).slice(0, 4).join(' / ') : '(AI không có lời chắc chắn — bạn có thể bấm "Tìm LRCLIB bằng tên chuẩn" bên cạnh)';
+      const hasCleanMeta = Boolean(parsed.cleanTitle || parsed.cleanArtist);
+
+      box.innerHTML = `
+        <div class="lrclib-item" style="border-color: var(--primary);">
+          <div class="row" style="justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+            <div style="min-width: 0; flex: 1;">
+              <div class="row" style="gap: 6px; margin-bottom: 3px; flex-wrap: wrap;">
+                <span class="pill">AI · ${escapeHtml(aiRes.providerLabel)}</span>
+                <b style="font-size: 13px;">${escapeHtml(parsed.cleanTitle || title)}</b>
+                ${parsed.cleanArtist ? `<span class="sub">— ${escapeHtml(parsed.cleanArtist)}</span>` : ''}
+              </div>
+              ${parsed.note ? `<div class="sub" style="font-size: 11.5px;">${escapeHtml(parsed.note)}</div>` : ''}
+            </div>
+            <div class="row" style="gap: 6px;">
+              ${hasCleanMeta ? '<button class="secondary sm" data-ai-search-lrclib="1">Tìm LRCLIB theo tên chuẩn</button>' : ''}
+              ${parsed.lyrics ? '<button class="sm" data-load-ai-lyrics="1">Nạp lời vào khung</button>' : ''}
+            </div>
+          </div>
+          <div class="sub" style="font-size: 11.5px; opacity: 0.85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(preview)}</div>
+        </div>
+      `;
+    } catch (e) {
+      box.innerHTML = `<div class="sub" style="color: var(--danger);">Lỗi tìm bằng AI: ${escapeHtml(e.message)}</div>`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Tìm bằng AI';
     }
   }
 
@@ -4619,6 +4891,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     // Lyrics Studio controls
     $('lyricsSearchInput').addEventListener('input', debouncedLyricsRender);
+    $('lyricsAlbumFilter').addEventListener('change', (e) => {
+      lyricsAlbumFilter = e.target.value || 'all';
+      renderLyricsTrackList();
+    });
     $('lyricsFilterChips').addEventListener('click', (e) => {
       const chip = e.target.closest('.chip[data-lfilter]');
       if (!chip) return;
@@ -4627,6 +4903,22 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       renderLyricsTrackList();
     });
     $('lyricsTrackList').addEventListener('click', (e) => {
+      const focusBtn = e.target.closest('[data-ly-album-focus]');
+      if (focusBtn) {
+        e.stopPropagation();
+        lyricsAlbumFilter = focusBtn.dataset.lyAlbumFocus;
+        $('lyricsAlbumFilter').value = lyricsAlbumFilter;
+        renderLyricsTrackList();
+        return;
+      }
+      const toggleHdr = e.target.closest('[data-ly-album-toggle]');
+      if (toggleHdr) {
+        const key = toggleHdr.dataset.lyAlbumToggle;
+        if (lyricsCollapsedAlbums.has(key)) lyricsCollapsedAlbums.delete(key);
+        else lyricsCollapsedAlbums.add(key);
+        renderLyricsTrackList();
+        return;
+      }
       const item = e.target.closest('[data-ly-track-id]');
       if (item) selectTrackForLyrics(item.dataset.lyTrackId);
     });
@@ -4635,7 +4927,31 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (track) playTrackList([track], 0);
     });
     $('btnSearchLrclib').addEventListener('click', searchLrclib);
+    $('btnSearchAiLyrics').addEventListener('click', searchLyricsWithAi);
     $('lrclibResultsBox').addEventListener('click', (e) => {
+      if (e.target.closest('[data-open-ai-keys]')) {
+        switchView('settings');
+        switchSettingsSubtab('keys');
+        return;
+      }
+      if (e.target.closest('[data-load-ai-lyrics]')) {
+        const parsed = window.__aiLastLyricsResult;
+        if (!parsed || !parsed.lyrics) return;
+        $('lyEditorTextarea').value = parsed.lyrics;
+        stopTapSync();
+        renderKaraokePreview();
+        showToast('Đã nạp lời bài hát từ AI — bạn có thể bấm Bật Tap-Sync (Space) hoặc Lưu & Khóa Studio!');
+        return;
+      }
+      if (e.target.closest('[data-ai-search-lrclib]')) {
+        const parsed = window.__aiLastLyricsResult;
+        if (!parsed) return;
+        if (parsed.cleanTitle) $('lrclibTitle').value = parsed.cleanTitle;
+        if (parsed.cleanArtist) $('lrclibArtist').value = parsed.cleanArtist;
+        $('lrclibAlbum').value = '';
+        searchLrclib();
+        return;
+      }
       const btn = e.target.closest('[data-load-lrclib]');
       if (!btn) return;
       const item = (window.__lrclibLastResults || [])[Number(btn.dataset.loadLrclib)];
