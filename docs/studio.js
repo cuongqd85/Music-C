@@ -1382,6 +1382,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           data = errText ? JSON.parse(errText) : null;
         } catch (_) {}
         const msg = (data && data.error && data.error.message) || ('Google Drive HTTP ' + res.status);
+        const reasons = ((data && data.error && data.error.errors) || []).map((e) => String(e && e.reason || '').toLowerCase());
+        const isRateLimit403 = res.status === 403 && (
+          reasons.some((r) => r.includes('ratelimit') || r.includes('userratelimit')) ||
+          msg.toLowerCase().includes('rate limit')
+        );
+        if (isRateLimit403 && attempt < maxRetries) {
+          const retryAfter = parseRetryAfterHeaderMs(res);
+          const backoff = retryAfter || (Math.min(20000, 1500 * Math.pow(2, attempt)) + Math.random() * 500);
+          await sleepMs(backoff, options.signal);
+          continue;
+        }
         const err = new Error(msg);
         err.status = res.status;
         err.isNetworkError = false;
@@ -1396,8 +1407,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     throw err;
   }
 
-  async function gdriveFetchJson(url, options = {}) {
-    const res = await gdriveFetchWithRetry(url, options);
+  async function gdriveFetchJson(url, options = {}, retryOpts = {}) {
+    const res = await gdriveFetchWithRetry(url, options, retryOpts);
     const text = await res.text();
     try { return text ? JSON.parse(text) : null; } catch (_) { return null; }
   }
@@ -2623,15 +2634,42 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         throw new Error('Thư mục chia sẻ không có file nhạc hoặc không có quyền đọc.');
       }
 
-      reportProgress(`Đang tạo thư mục "${alb.name}" trên Google Drive cá nhân...`);
-      const createdFolder = await gdriveFetchJson(
-        'https://www.googleapis.com/drive/v3/files?fields=id,name&supportsAllDrives=true',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: alb.name, mimeType: 'application/vnd.google-apps.folder' })
+      // Smart resume: reuse existing My Drive folder with exact same name if a previous attempt was interrupted
+      let createdFolder = null;
+      const existingByNameLower = new Map();
+      try {
+        const safeFolderName = String(alb.name || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        const findParams = new URLSearchParams({
+          q: `'root' in parents and trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = '${safeFolderName}'`,
+          fields: 'files(id,name)',
+          pageSize: '5',
+          supportsAllDrives: 'true',
+          includeItemsFromAllDrives: 'true'
+        });
+        const existingFolders = await gdriveFetchJson('https://www.googleapis.com/drive/v3/files?' + findParams.toString());
+        const matchFolder = existingFolders && existingFolders.files && existingFolders.files.find((x) => x.id !== srcFolderId);
+        if (matchFolder) {
+          createdFolder = matchFolder;
+          reportProgress(`Tìm thấy thư mục "${alb.name}" trên Drive cá nhân — đang kiểm tra các bài đã chép sẵn...`);
+          const alreadyCopied = await listDriveFolderFiles(createdFolder.id, true);
+          for (const ef of alreadyCopied) {
+            existingByNameLower.set(String(ef.name || '').toLowerCase(), ef);
+          }
         }
-      );
+      } catch (_) {}
+
+      if (!createdFolder) {
+        reportProgress(`Đang tạo thư mục "${alb.name}" trên Google Drive cá nhân...`);
+        createdFolder = await gdriveFetchJson(
+          'https://www.googleapis.com/drive/v3/files?fields=id,name&supportsAllDrives=true',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: alb.name, mimeType: 'application/vnd.google-apps.folder' })
+          },
+          { maxRetries: 5 }
+        );
+      }
 
       const oldTrackByRemoteId = new Map();
       for (const t of (alb.tracks || [])) {
@@ -2643,18 +2681,33 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const oldToNewFileId = new Map();
       const nowIso = new Date().toISOString();
       const newSourceId = makeUuid();
+      let resumedCount = 0;
 
       for (let i = 0; i < files.length; i++) {
         const f = files[i];
-        reportProgress(`Đang chép server-side (${i + 1}/${files.length}): ${f.name}...`);
-        const copied = await gdriveFetchJson(
-          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}/copy?supportsAllDrives=true&fields=id,name,mimeType,size,thumbnailLink`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name: f.name, parents: [createdFolder.id] })
+        const existingHit = existingByNameLower.get(String(f.name || '').toLowerCase());
+        let copied;
+        if (existingHit) {
+          copied = existingHit;
+          resumedCount++;
+          reportProgress(`Đã có sẵn (${i + 1}/${files.length}): ${f.name}`);
+        } else {
+          const resumeTag = resumedCount > 0 ? ` · bỏ qua ${resumedCount} bài đã có` : '';
+          reportProgress(`Đang chép server-side (${i + 1}/${files.length}${resumeTag}): ${f.name}...`);
+          copied = await gdriveFetchJson(
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}/copy?supportsAllDrives=true&fields=id,name,mimeType,size,thumbnailLink`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: f.name, parents: [createdFolder.id] })
+            },
+            { maxRetries: 5 }
+          );
+          // Gentle pacing to avoid Google Drive per-user write burst limit on large albums
+          if (files.length > 5 && i < files.length - 1) {
+            await sleepMs(350);
           }
-        );
+        }
         oldToNewFileId.set(f.id, copied.id);
         const oldT = oldTrackByRemoteId.get(f.id);
         copiedTracks.push({

@@ -4,7 +4,7 @@
 //    keeping the OAuth Bearer token strictly in SW RAM, forwarding Range headers,
 //    supporting 401 silent refresh via page MessageChannel and 429/503 exponential backoff.
 
-const CACHE_NAME = 'music-c-studio-v2.2.2-r5';
+const CACHE_NAME = 'music-c-studio-v2.2.2-r6';
 const APP_SHELL = [
   './studio.html',
   './studio.css',
