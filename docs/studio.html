@@ -8,7 +8,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" href="./ic_cloudpulse_512.png" />
   <link rel="apple-touch-icon" href="./ic_cloudpulse_512.png" />
-  <link rel="stylesheet" href="./studio.css?v=2.2.5" />
+  <link rel="stylesheet" href="./studio.css?v=2.2.6" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -581,8 +581,10 @@
           <input id="mergeNewFolderName" type="text" placeholder="Ví dụ: Tuyển Tập Nhạc Vàng Chọn Lọc" />
         </div>
         <div>
-          <label for="mergeNewParentId">Folder ID thư mục cha (để trống = My Drive)</label>
-          <input id="mergeNewParentId" type="text" placeholder="Tùy chọn" />
+          <label for="mergeNewParentSelect">Chọn thư mục cha trên Google Drive</label>
+          <select id="mergeNewParentSelect">
+            <option value="">📁 Thư mục gốc (My Drive)</option>
+          </select>
         </div>
       </div>
 
@@ -605,6 +607,6 @@
   <div id="toast" class="toast"></div>
   <audio id="audioEngine" preload="auto"></audio>
 
-  <script src="./studio.js?v=2.2.5"></script>
+  <script src="./studio.js?v=2.2.6"></script>
 </body>
 </html>
