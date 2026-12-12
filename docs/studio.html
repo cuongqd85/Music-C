@@ -882,6 +882,11 @@
         </div>
       </div>
 
+      <label class="row" style="margin-bottom: 12px; align-items: flex-start; gap: 8px; cursor: pointer; font-size: 13px; color: var(--muted);">
+        <input id="mergeAutoRemoveSources" type="checkbox" checked style="width: auto; margin-top: 2px;" />
+        <span>Tự động gỡ các Album nguồn khỏi danh sách Music-C sau khi chuyển xong (không hỏi lại từng album; vẫn giữ nguyên thư mục trên Drive nếu còn ảnh bìa/file khác).</span>
+      </label>
+
       <div id="mergeProgressWrap" class="hidden" style="margin-bottom: 14px;">
         <div class="row" style="justify-content: space-between; margin-bottom: 6px;">
           <span id="mergeProgressLabel" class="sub">Đang chuẩn bị...</span>
@@ -901,6 +906,6 @@
   <div id="toast" class="toast"></div>
   <audio id="audioEngine" preload="metadata" playsinline></audio>
 
-  <script src="./studio.js?v=2.2.2-r1"></script>
+  <script src="./studio.js?v=2.2.2-r2"></script>
 </body>
 </html>

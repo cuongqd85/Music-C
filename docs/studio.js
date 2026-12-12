@@ -2826,6 +2826,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const existingNamesLower = new Set(existingDestFiles.map((f) => String(f.name || '').toLowerCase()));
 
       let movedGlobal = 0;
+      let keptOnDriveCount = 0;
+      const autoRemoveNonEmptySources = !$('mergeAutoRemoveSources') || Boolean($('mergeAutoRemoveSources').checked);
       const movedSourceIds = [];
       const softDeleteCandidateIds = [];
       const copiedIdUpdates = []; // { oldFileId, newFileId, srcSourceId }
@@ -2902,13 +2904,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               appendMergeLog(`✓ Đưa thư mục rỗng "${srcAlb.name}" vào Thùng rác Drive`);
               softDeleteCandidateIds.push(srcAlb.id);
             } else {
+              keptOnDriveCount++;
               const { subfolders, sidecars } = partitionDriveFolderItems(remaining);
-              appendMergeLog(`! Thư mục "${srcAlb.name}" còn ${subfolders.length} subfolder / ${sidecars.length} file sidecar — giữ nguyên trên Drive`);
-              const confirmRemoveSource = confirm(
-                `Thư mục nguồn "${srcAlb.name}" trên Google Drive vẫn còn ${remaining.length} mục (${subfolders.length} thư mục con, ${sidecars.length} file khác) nên KHÔNG bị xóa trên Drive.\n\nBạn có muốn gỡ nguồn "${srcAlb.name}" khỏi danh sách Album Music-C (các bài hát đã chuyển sang "${destFolderName}")?`
-              );
-              if (confirmRemoveSource) {
+              if (autoRemoveNonEmptySources) {
                 softDeleteCandidateIds.push(srcAlb.id);
+                appendMergeLog(`! "${srcAlb.name}" còn ${remaining.length} mục (${subfolders.length} subfolder, ${sidecars.length} file khác) → giữ nguyên trên Drive, tự gỡ nguồn khỏi Music-C`);
+              } else {
+                appendMergeLog(`! "${srcAlb.name}" còn ${remaining.length} mục (${subfolders.length} subfolder, ${sidecars.length} file khác) → giữ nguyên trên Drive & Music-C`);
               }
             }
           } catch (err) {
@@ -2990,7 +2992,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
 
       setMergeProgress(100, 'Hoàn tất gom Album!');
-      appendMergeLog(`✓ XONG! Đã gom ${movedGlobal} bài từ ${movedSourceIds.length} Album vào "${destFolderName}".`);
+      const keptNote = keptOnDriveCount > 0
+        ? ` (${keptOnDriveCount} thư mục nguồn còn file khác được giữ an toàn trên Drive)`
+        : '';
+      appendMergeLog(`✓ XONG! Đã gom ${movedGlobal} bài từ ${movedSourceIds.length} Album vào "${destFolderName}"${keptNote}.`);
       mergeSelectedIds.clear();
       await refreshAll();
       showToast(`Gom xong ${movedGlobal} bài vào "${destFolderName}"!`);
