@@ -4,7 +4,7 @@
 //    keeping the OAuth Bearer token strictly in SW RAM, forwarding Range headers,
 //    supporting 401 silent refresh via page MessageChannel and 429/503 exponential backoff.
 
-const CACHE_NAME = 'music-c-studio-v2.2.2-r3';
+const CACHE_NAME = 'music-c-studio-v2.2.2-r4';
 const APP_SHELL = [
   './studio.html',
   './studio.css',
@@ -188,6 +188,11 @@ async function proxyDriveStream(request, fileId, clientId) {
     for (const h of passThrough) {
       const val = upstreamRes.headers.get(h);
       if (val) responseHeaders.set(h, val);
+    }
+    const requestedMime = new URL(request.url).searchParams.get('mime') || '';
+    const upstreamCt = (responseHeaders.get('Content-Type') || '').toLowerCase();
+    if ((!upstreamCt || upstreamCt.startsWith('application/octet-stream')) && /^audio\/[a-z0-9.+-]+$/i.test(requestedMime)) {
+      responseHeaders.set('Content-Type', requestedMime);
     }
     if (!responseHeaders.has('Accept-Ranges')) {
       responseHeaders.set('Accept-Ranges', 'bytes');

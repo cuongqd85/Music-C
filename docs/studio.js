@@ -3736,25 +3736,62 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         await ensureValidDriveToken({ forceRefresh: false, interactive: false });
         if (requestId !== activePlaybackRequestId || controller.signal.aborted) return;
 
-        // Primary path: Ultra-lightweight Service Worker Range-streaming proxy (zero RAM bloat, instant seek, iOS Safari friendly!)
-        const swReady = Boolean('serviceWorker' in navigator && navigator.serviceWorker.controller);
-        if (swReady) {
-          await syncDriveTokenToSw();
-          if (requestId !== activePlaybackRequestId || controller.signal.aborted) return;
-          audioEl.src = `./gdrive-stream/${encodeURIComponent(fileId)}`;
-        } else {
-          // Graceful fallback when running without Service Worker (e.g. file://)
+        const inferredMime = (() => {
+          const rawMime = String(track.mime_type || '').trim().toLowerCase();
+          if (rawMime && rawMime.startsWith('audio/') && rawMime !== 'audio/x-unknown') return rawMime;
+          const lowerName = String(track.title || track.remote_file_id || '').toLowerCase();
+          if (lowerName.endsWith('.flac')) return 'audio/flac';
+          if (lowerName.endsWith('.mp3')) return 'audio/mpeg';
+          if (lowerName.endsWith('.m4a') || lowerName.endsWith('.alac')) return 'audio/mp4';
+          if (lowerName.endsWith('.wav')) return 'audio/wav';
+          if (lowerName.endsWith('.ogg')) return 'audio/ogg';
+          if (lowerName.endsWith('.opus')) return 'audio/opus';
+          if (lowerName.endsWith('.aac')) return 'audio/aac';
+          return '';
+        })();
+
+        const loadDriveViaDirectBlob = async () => {
           const streamUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
           const res = await gdriveFetchWithRetry(streamUrl, { signal: controller.signal });
-          const blob = await res.blob();
-          if (requestId !== activePlaybackRequestId || controller.signal.aborted) return;
-          const nextObjUrl = URL.createObjectURL(blob);
+          const rawBlob = await res.blob();
+          if (requestId !== activePlaybackRequestId || controller.signal.aborted) return false;
+          const typedBlob = (!rawBlob.type || rawBlob.type === 'application/octet-stream') && inferredMime
+            ? new Blob([rawBlob], { type: inferredMime })
+            : rawBlob;
+          const nextObjUrl = URL.createObjectURL(typedBlob);
           if (requestId !== activePlaybackRequestId || controller.signal.aborted) {
             URL.revokeObjectURL(nextObjUrl);
-            return;
+            return false;
           }
+          if (activeObjectUrl) URL.revokeObjectURL(activeObjectUrl);
           activeObjectUrl = nextObjUrl;
           audioEl.src = activeObjectUrl;
+          return true;
+        };
+
+        // Primary path: Service Worker Range-streaming proxy (ONLY if active SW actually confirms SET_DRIVE_TOKEN!)
+        const swReady = Boolean('serviceWorker' in navigator && navigator.serviceWorker.controller);
+        const swSynced = swReady ? await syncDriveTokenToSw() : false;
+        if (requestId !== activePlaybackRequestId || controller.signal.aborted) return;
+
+        if (swSynced) {
+          const mimeQuery = inferredMime ? `?mime=${encodeURIComponent(inferredMime)}` : '';
+          audioEl.src = `./gdrive-stream/${encodeURIComponent(fileId)}${mimeQuery}`;
+          try {
+            await audioEl.play();
+            if (requestId !== activePlaybackRequestId) return;
+            updatePlayPauseIcons(true);
+            return;
+          } catch (swPlayErr) {
+            if (requestId !== activePlaybackRequestId || (swPlayErr && swPlayErr.name === 'AbortError')) return;
+            if (swPlayErr && swPlayErr.name === 'NotAllowedError') throw swPlayErr;
+            // Automatic resilient fallback to direct Drive Blob fetch if SW proxy fails / unsupported source
+            const loaded = await loadDriveViaDirectBlob();
+            if (!loaded) return;
+          }
+        } else {
+          const loaded = await loadDriveViaDirectBlob();
+          if (!loaded) return;
         }
       } else if (/^https?:\/\//i.test(rawRemote)) {
         audioEl.src = rawRemote;
@@ -3774,12 +3811,21 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
 
   function togglePlayPause() {
-    if (!audioEl.src) {
+    if (!audioEl.src || audioEl.error || audioEl.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
       if (queue.length > 0 && queueIndex >= 0) return loadAndPlayCurrentTrack();
       return;
     }
-    if (audioEl.paused) audioEl.play().catch((e) => showToast('Lỗi phát: ' + e.message, true));
-    else audioEl.pause();
+    if (audioEl.paused) {
+      audioEl.play().catch((e) => {
+        if (e && e.name === 'NotSupportedError' && queue.length > 0 && queueIndex >= 0) {
+          loadAndPlayCurrentTrack();
+          return;
+        }
+        showToast('Lỗi phát: ' + e.message, true);
+      });
+    } else {
+      audioEl.pause();
+    }
   }
 
   function playNextTrack() {
