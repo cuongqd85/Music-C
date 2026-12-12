@@ -79,15 +79,16 @@
 ---
 
 ## Batch 4 — Đồng bộ cứng Lyric (`studio_locked`) trên Phone & Android TV (`v2.2.1`, `versionCode = 44`)
-- **Trạng thái**: `[ ] Chưa làm`
+- **Trạng thái**: `[x] Hoàn thành (v2.2.1, versionCode = 44)`
 - **Model khuyến nghị**: `Medium`
 - **File trọng tâm**:
-  - `LyricsRepository.kt`, `CloudSyncManager.kt`
-  - Màn hình Lyrics trên Phone & Android TV (`TvPlayerScreen.kt` và Player Lyrics Phone)
+  - `LyricsSourceMeta.kt`, `LyricsSyncCodec.kt`, `LyricsRepository.kt`, `CloudSyncManager.kt`
+  - `LyricsPanel.kt` (Phone) & `TvPlayerScreen.kt` + `MusicCTvApp.kt` (Android TV)
+  - `LyricsSyncCodecTest.kt`
 - **Nhiệm vụ chi tiết**:
-  - [ ] **Ưu tiên tuyệt đối `studio_locked`**: Khi pull `public.track_lyrics`, mọi bản có `source = 'studio_locked'` tự động ghi đè bản lyric local cũ (nếu local không phải `studio_locked` mới hơn) và khóa không cho auto-fetch/LRCLIB ghi đè lại.
-  - [ ] **Khớp linh hoạt**: Ưu tiên khớp theo `track_fingerprint`, fallback theo `provider + remote_file_id`.
-  - [ ] **UI nhận diện**: Hiển thị huy hiệu nhỏ `🔒 Studio` trên màn hình Lyrics của Điện thoại & Android TV; vẫn cho phép người dùng chủ động mở khóa/tìm lại nếu muốn.
+  - [x] **Ưu tiên tuyệt đối `studio_locked`**: Khi pull `public.track_lyrics`, mọi bản có `source = 'studio_locked'` (`RANK_STUDIO_LOCKED = 1000`) tự động ghi đè bản lyric local cũ (trừ khi local cũng là `studio_locked` mới hơn) và khóa cứng không cho auto-fetch/LRCLIB ghi đè lại.
+  - [x] **Khớp linh hoạt**: Ưu tiên khớp theo `track_fingerprint`, fallback theo `provider + remote_file_id` (và `track_id`).
+  - [x] **UI nhận diện**: Hiển thị huy hiệu `🔒 Studio` trên màn hình Lyrics của Điện thoại & Android TV; vẫn cho phép người dùng chủ động đổi/tìm lại hoặc sửa tay nếu muốn.
 - **Tiêu chí hoàn thành (DoD)**:
   - Unit tests pass (bao gồm test ưu tiên `studio_locked`), build `assembleRelease` thành công (`v2.2.1`, `versionCode = 44`).
   - Publish GitHub Release `v2.2.1` (cài được qua OTA trên Điện thoại & TV).
