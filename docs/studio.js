@@ -904,6 +904,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         file_size_bytes: Number(f.size || 0),
         mime_type: f.mimeType || null,
         artwork_url: f.thumbnailLink || null,
+        is_favorite: false,
+        play_count: 0,
+        last_position_ms: 0,
         updated_at: nowIso,
         deleted_at: null
       }));
@@ -914,7 +917,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             method: 'POST',
             headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
             body: JSON.stringify(mapped.slice(i, i + 80))
-          }).catch(() => {});
+          });
         }
       }
       alb.tracks = mapped;
@@ -1055,6 +1058,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     let done = 0;
     let totalFound = 0;
+    let failedFolders = 0;
+    let firstDriveError = '';
     const allNewTracks = [];
     const existingByRemoteId = new Map();
     for (const t of allTracks) {
@@ -1063,6 +1068,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const nowIso = new Date().toISOString();
     const concurrency = 5;
     let cursor = 0;
+    statusEl.textContent = `Bắt đầu quét ${scanList.length} thư mục trên Google Drive...`;
 
     async function worker() {
       while (cursor < scanList.length) {
@@ -1084,6 +1090,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               file_size_bytes: Number(f.size || 0),
               mime_type: f.mimeType || (prev && prev.mime_type) || null,
               artwork_url: (prev && prev.artwork_url) || f.thumbnailLink || null,
+              is_favorite: Boolean(prev && prev.is_favorite),
+              play_count: Number((prev && prev.play_count) || 0),
+              last_position_ms: Number((prev && prev.last_position_ms) || 0),
               updated_at: nowIso,
               deleted_at: null
             };
@@ -1092,11 +1101,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           alb.trackCount = mapped.length;
           totalFound += mapped.length;
           allNewTracks.push(...mapped);
-        } catch (_) {
-          // Skip inaccessible folder
+        } catch (err) {
+          failedFolders++;
+          if (!firstDriveError) firstDriveError = (err && err.message) || String(err);
         } finally {
           done++;
-          statusEl.textContent = `Đang quét Google Drive: ${done}/${scanList.length} thư mục (tìm thấy ${totalFound} bài hát)...`;
+          statusEl.textContent = `Đang quét Google Drive: ${done}/${scanList.length} thư mục (tìm thấy ${totalFound} bài${failedFolders ? `, lỗi ${failedFolders}` : ''})...`;
         }
       }
     }
@@ -1104,19 +1114,49 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     try {
       await Promise.all(Array.from({ length: Math.min(concurrency, scanList.length) }, () => worker()));
 
-      if (allNewTracks.length > 0) {
-        statusEl.textContent = `Đang lưu chỉ mục ${allNewTracks.length} bài hát lên Supabase...`;
-        for (let i = 0; i < allNewTracks.length; i += 100) {
-          await supaFetch('/rest/v1/tracks', {
-            method: 'POST',
-            headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
-            body: JSON.stringify(allNewTracks.slice(i, i + 100))
-          }).catch(() => {});
+      // Deduplicate by id before upserting to Supabase
+      const uniqueMap = new Map();
+      for (const t of allNewTracks) {
+        uniqueMap.set(t.id, t);
+      }
+      const uniqueTracks = Array.from(uniqueMap.values());
+
+      // Immediately reflect scanned counts in UI even before Supabase round-trip
+      const mergedTrackMap = new Map();
+      for (const t of allTracks) mergedTrackMap.set(t.id, t);
+      for (const t of uniqueTracks) mergedTrackMap.set(t.id, t);
+      allTracks = Array.from(mergedTrackMap.values());
+      renderAllViews();
+
+      let supaSaved = 0;
+      let supaErr = '';
+      if (uniqueTracks.length > 0) {
+        statusEl.textContent = `Đã tìm thấy ${uniqueTracks.length} bài! Đang lưu chỉ mục lên Supabase...`;
+        for (let i = 0; i < uniqueTracks.length; i += 80) {
+          const chunk = uniqueTracks.slice(i, i + 80);
+          try {
+            await supaFetch('/rest/v1/tracks', {
+              method: 'POST',
+              headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
+              body: JSON.stringify(chunk)
+            });
+            supaSaved += chunk.length;
+          } catch (e) {
+            if (!supaErr) supaErr = (e && e.message) || String(e);
+          }
         }
       }
-      await refreshAll();
-      statusEl.textContent = `✓ Quét xong ${scanList.length} thư mục Drive: tìm thấy ${totalFound} bài hát và đã lưu chỉ mục lên Supabase!`;
-      showToast(`Đã quét xong ${totalFound} bài hát từ ${scanList.length} Album Drive!`);
+
+      if (supaErr) {
+        statusEl.textContent = `Đã quét ${totalFound} bài từ ${scanList.length} thư mục (lưu Supabase ${supaSaved}/${uniqueTracks.length} — lỗi: ${supaErr}).`;
+        showToast('Quét Drive xong nhưng lưu Supabase có lỗi: ' + supaErr, true);
+      } else if (failedFolders > 0 && totalFound === 0) {
+        statusEl.textContent = `Lỗi quét Google Drive (${failedFolders}/${scanList.length} thư mục): ${firstDriveError}`;
+        showToast('Lỗi quét Drive: ' + firstDriveError, true);
+      } else {
+        statusEl.textContent = `✓ Quét xong ${scanList.length} thư mục Drive: tìm thấy ${totalFound} bài hát và đã lưu ${supaSaved} chỉ mục lên Supabase!`;
+        showToast(`Đã quét xong ${totalFound} bài hát từ ${scanList.length} Album Drive!`);
+      }
     } catch (e) {
       statusEl.textContent = 'Lỗi quét Drive: ' + e.message;
       showToast('Quét Drive thất bại: ' + e.message, true);
