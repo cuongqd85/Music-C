@@ -2,9 +2,9 @@
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#0b1110" />
-  <title>Music-C Studio • Web & Desktop Music Hub</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090e0d" />
+  <title>Music-C Studio • Desktop & Mobile Music Hub</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" href="./ic_cloudpulse_512.png" />
   <link rel="apple-touch-icon" href="./ic_cloudpulse_512.png" />
@@ -15,11 +15,11 @@
   <!-- ================= AUTH SCREEN ================= -->
   <div id="authScreen" class="auth-screen">
     <div class="auth-card">
-      <div class="brand-row">
+      <div class="brand-row" style="margin-bottom: 16px;">
         <img class="brand-icon" src="./ic_cloudpulse_512.png" alt="Music-C" />
         <div>
           <div class="brand-title">Music-C Studio</div>
-          <div class="brand-sub">Web/Desktop Music Hub • Nghe nhạc &amp; Gom Album Google Drive</div>
+          <div class="brand-sub">Hi-Fi Music Hub • Gom Album • Lyrics Studio</div>
         </div>
       </div>
 
@@ -36,168 +36,339 @@
         <input id="loginPassword" type="password" placeholder="Tối thiểu 6 ký tự" autocomplete="current-password" />
       </div>
 
-      <div class="row" style="justify-content: space-between;">
+      <div class="row">
         <button id="btnSignIn" style="flex: 1;">Đăng nhập Studio</button>
-        <a class="btn-link secondary" href="./companion.html">Mở Companion</a>
+        <a class="btn-link secondary" href="./companion.html">Companion</a>
       </div>
     </div>
   </div>
 
-  <!-- ================= MAIN STUDIO SHELL ================= -->
+  <!-- ================= MAIN APP SHELL ================= -->
   <div id="studioShell" class="app-shell hidden">
+    <!-- DESKTOP SIDEBAR (Hidden on Mobile < 900px) -->
     <aside class="sidebar">
-      <div class="brand-row" style="margin-bottom: 4px;">
+      <div class="brand-row" style="padding: 2px 4px;">
         <img class="brand-icon" src="./ic_cloudpulse_512.png" alt="Music-C" />
-        <div class="brand-text">
-          <div class="brand-title" style="font-size: 16px;">Music-C Studio</div>
-          <div class="brand-sub">v2.2 Desktop Hub</div>
+        <div>
+          <div class="brand-title" style="font-size: 15.5px;">Music-C Studio</div>
+          <div class="brand-sub">v2.2 Web Hub</div>
         </div>
       </div>
 
       <nav class="nav-list">
         <button class="nav-btn active" data-view="library">
-          <span>💿</span>
-          <span class="nav-label">Thư viện Album</span>
+          <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>
+          <span>Thư viện</span>
           <span id="badgeAlbumCount" class="nav-badge">0</span>
         </button>
         <button class="nav-btn" data-view="merge">
-          <span>🗂️</span>
-          <span class="nav-label">Quản lý &amp; Gom Album</span>
+          <svg class="ico" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M12 11v6"/><path d="M9 14h6"/></svg>
+          <span>Gom Album</span>
           <span id="badgeSmallCount" class="nav-badge">0</span>
         </button>
         <button class="nav-btn" data-view="lyrics">
-          <span>🎤</span>
-          <span class="nav-label">Lyrics Studio</span>
-          <span class="nav-badge">Batch 3</span>
+          <svg class="ico" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M19 10v1a7 7 0 0 1-14 0v-1"/><path d="M12 18v3"/><path d="M8 21h8"/></svg>
+          <span>Lyrics Studio</span>
+          <span id="badgeLockedLyrics" class="nav-badge">0</span>
         </button>
         <button class="nav-btn" data-view="settings">
-          <span>⚙️</span>
-          <span class="nav-label">Cài đặt &amp; Đồng bộ</span>
+          <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+          <span>Cài đặt</span>
         </button>
       </nav>
 
       <div class="sidebar-footer">
-        <div id="driveStatusChip" class="status-chip">
-          <div><span class="dot"></span><b id="driveStatusLabel">Google Drive: Chưa kết nối</b></div>
-          <div id="driveStatusSub" style="font-size: 11px;">Cần kết nối để phát &amp; gom Album</div>
+        <div class="drive-card-mini">
+          <div class="row" style="gap: 7px; flex-wrap: nowrap;">
+            <span id="sidebarDriveDot" class="status-dot"></span>
+            <b id="sidebarDriveTitle" style="font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Drive chưa kết nối</b>
+          </div>
+          <div id="sidebarDriveSub" class="sub" style="font-size: 11px;">Kết nối để phát &amp; gom Album</div>
+          <button id="btnConnectDriveSidebar" class="secondary sm" style="width: 100%; margin-top: 4px;">Kết nối Google Drive</button>
         </div>
-        <button id="btnConnectDriveSidebar" class="secondary" style="width: 100%;">☁️ Kết nối Google Drive</button>
-        <button id="btnInstallPwa" class="hidden" style="width: 100%;">🖥️ Cài App lên PC</button>
-        <a class="btn-link secondary" href="./companion.html" style="width: 100%;">🔗 Web Companion</a>
+
+        <button id="btnInstallPwa" class="hidden sm" style="width: 100%;">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+          <span>Cài App lên máy</span>
+        </button>
       </div>
     </aside>
 
+    <!-- MAIN CONTENT COLUMN -->
     <main class="main-area">
+      <!-- COMPACT 1-ROW TOPBAR -->
       <header class="topbar">
-        <div>
-          <h1 id="topbarTitle" class="topbar-title">Thư viện Album</h1>
+        <div class="topbar-left">
+          <button id="btnTopbarBack" class="icon-btn hidden" title="Quay lại">
+            <svg class="ico" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <h1 id="topbarTitle" class="topbar-title">Thư viện</h1>
         </div>
-        <div class="topbar-actions">
-          <span id="userEmailPill" class="pill"></span>
-          <button id="btnRefreshAll" class="secondary">↻ Đồng bộ lại</button>
-          <button id="btnSignOut" class="danger">Đăng xuất</button>
+
+        <div class="topbar-search">
+          <svg class="ico ico-sm search-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="globalSearchInput" type="search" placeholder="Tìm nhanh Album, bài hát, ca sĩ..." />
+        </div>
+
+        <div class="topbar-right">
+          <button id="btnTopbarDrive" class="secondary sm" title="Kết nối Google Drive">
+            <span id="topbarDriveDot" class="status-dot"></span>
+            <span id="topbarDriveLabel">Drive</span>
+          </button>
+          <button id="btnRefreshAll" class="icon-btn bordered" title="Đồng bộ lại từ Supabase">
+            <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          </button>
+          <button id="btnAccountMenu" class="avatar-btn" title="Tài khoản">U</button>
+
+          <div id="accountPopover" class="account-popover hidden">
+            <div style="padding-bottom: 8px; border-bottom: 1px solid var(--border);">
+              <div style="font-size: 13px; font-weight: 700;">Tài khoản Music-C</div>
+              <div id="accountEmailText" class="sub" style="word-break: break-all;"></div>
+            </div>
+            <button id="btnPopoverInstallPwa" class="secondary sm hidden" style="width: 100%; justify-content: flex-start;">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+              <span>Cài App PWA lên máy</span>
+            </button>
+            <a class="btn-link secondary sm" href="./companion.html" style="width: 100%; justify-content: flex-start;">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg>
+              <span>Mở Web Companion (Keys &amp; TV)</span>
+            </a>
+            <button id="btnSignOut" class="danger sm" style="width: 100%; justify-content: flex-start;">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+              <span>Đăng xuất</span>
+            </button>
+          </div>
         </div>
       </header>
 
       <div class="content-scroll">
-        <!-- ========== VIEW 1: ALBUM LIBRARY ========== -->
+        <!-- ========== VIEW 1: LIBRARY ========== -->
         <section id="viewLibrary">
           <div id="libraryDriveHint" class="notice info hidden">
-            💡 Kết nối <b>Google Drive cá nhân</b> để phát trực tiếp MP3/FLAC/WAV/M4A/OGG ngay trên trình duyệt PC và quét tự động những Album chưa có chỉ mục bài hát.
+            <span>Kết nối <b>Google Drive cá nhân</b> để phát trực tiếp MP3/FLAC/WAV/M4A/OGG và quét bài mới.</span>
+            <button id="btnHintConnectDrive" class="sm">Kết nối ngay</button>
           </div>
 
-          <div class="card" style="padding: 14px;">
-            <div class="row">
-              <div class="col">
-                <input id="librarySearchInput" type="text" placeholder="🔍 Tìm nhanh Album, bài hát hoặc ca sĩ..." />
+          <!-- Album List / All Tracks / Favorites Header -->
+          <div id="libraryBrowserWrap">
+            <div class="subtabs">
+              <div class="segmented" id="librarySubtabGroup">
+                <button class="active" data-subtab="albums">Album</button>
+                <button data-subtab="tracks">Bài hát</button>
+                <button data-subtab="favorites">Yêu thích</button>
               </div>
-              <div style="min-width: 190px;">
-                <select id="libraryFilterSelect">
-                  <option value="all">Tất cả Album</option>
-                  <option value="personal_drive">☁️ Google Drive cá nhân</option>
-                  <option value="shared">🔗 Link chia sẻ / Nguồn khác</option>
-                  <option value="has_tracks">🎵 Đã có chỉ mục bài hát</option>
+              <div class="row" style="gap: 8px;">
+                <input id="mobileSearchInput" type="search" placeholder="Tìm Album / bài hát..." style="width: 165px; height: 34px; font-size: 12.5px;" />
+                <select id="librarySortSelect" style="width: auto; height: 34px; padding: 4px 10px; font-size: 12.5px;">
+                  <option value="az">Tên A–Z</option>
+                  <option value="most">Nhiều bài nhất</option>
+                  <option value="least">Ít bài nhất</option>
+                  <option value="recent">Mới cập nhật</option>
                 </select>
               </div>
-              <span id="librarySummaryLabel" class="sub"></span>
             </div>
+
+            <div class="chip-bar" id="libraryFilterChips" style="margin-bottom: 12px;">
+              <button class="chip active" data-filter="all">Tất cả</button>
+              <button class="chip" data-filter="personal_drive">Drive cá nhân</button>
+              <button class="chip" data-filter="shared">Link chia sẻ</button>
+              <button class="chip" data-filter="has_tracks">Đã có bài</button>
+              <button class="chip" data-filter="empty">Chưa có bài</button>
+            </div>
+
+            <div id="albumGrid" class="album-grid"></div>
+            <div id="allTracksList" class="track-list hidden"></div>
           </div>
 
-          <!-- Album Detail Panel (shown when an album is clicked) -->
-          <div id="albumDetailCard" class="card hidden">
-            <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
-              <div class="row">
-                <button id="btnCloseAlbumDetail" class="secondary">← Quay lại lưới Album</button>
-                <div>
-                  <h3 id="detailAlbumTitle" style="margin: 0;">Album</h3>
-                  <div id="detailAlbumSub" class="sub"></div>
+          <!-- Album Detail View -->
+          <div id="albumDetailWrap" class="hidden">
+            <div class="album-hero">
+              <div id="detailHeroCover" class="album-hero-cover"></div>
+              <div class="album-hero-info">
+                <div class="row" style="gap: 6px;">
+                  <span id="detailSourcePill" class="pill">Drive cá nhân</span>
+                  <span id="detailTrackCountPill" class="pill muted">0 bài</span>
+                </div>
+                <h2 id="detailAlbumTitle" class="album-hero-title">Album</h2>
+                <div id="detailAlbumPath" class="sub"></div>
+                <div class="row" style="margin-top: 4px;">
+                  <button id="btnPlayDetailAlbum">
+                    <svg class="ico ico-sm" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg>
+                    <span>Phát tất cả</span>
+                  </button>
+                  <button id="btnShuffleDetailAlbum" class="secondary">
+                    <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
+                    <span>Trộn bài</span>
+                  </button>
+                  <button id="btnScanDetailDrive" class="secondary hidden">
+                    <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+                    <span>Quét Drive</span>
+                  </button>
+                  <button id="btnRenameDetailAlbum" class="secondary sm">Đổi tên</button>
+                  <button id="btnDeleteDetailAlbum" class="danger sm">Xóa</button>
                 </div>
               </div>
-              <div class="row">
-                <button id="btnPlayDetailAlbum">▶ Phát Album</button>
-                <button id="btnScanDetailDrive" class="secondary hidden">↻ Quét lại từ Drive</button>
-              </div>
+            </div>
+
+            <div style="margin-bottom: 10px;">
+              <input id="detailTrackSearch" type="search" placeholder="Lọc nhanh bài hát trong Album này..." />
             </div>
             <div id="detailTracksList" class="track-list"></div>
           </div>
-
-          <!-- Album Grid -->
-          <div id="albumGrid" class="album-grid"></div>
         </section>
 
         <!-- ========== VIEW 2: MERGE SMALL ALBUMS ========== -->
         <section id="viewMerge" class="hidden">
           <div class="card">
-            <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
-              <div>
-                <h3 style="margin: 0;">🗂️ Gom nhiều Album nhỏ thành 1 Album lớn (Google Drive cá nhân)</h3>
-                <div class="sub">
-                  Di chuyển tức thì file nhạc bằng Google Drive API (<code>addParents</code> / <code>removeParents</code>) — không tải lên/xuống lại, tự xử lý trùng tên file, đưa thư mục con rỗng vào Thùng rác và đồng bộ sạch xuống Điện thoại &amp; Android TV.
-                </div>
-              </div>
-              <button id="btnOpenMergeModal" disabled>✨ Gom vào 1 Album lớn (<span id="mergeSelectedCount">0</span>)</button>
+            <h3>Quản lý &amp; Gom Album nhỏ trên Google Drive cá nhân</h3>
+            <p class="sub" style="margin-bottom: 12px;">
+              Chọn nhiều Album ít bài rồi gom vào 1 Album lớn duy nhất — di chuyển file tức thì trên Google Drive (<code>addParents</code>/<code>removeParents</code>), đưa thư mục rỗng vào Thùng rác và tự đồng bộ sạch xuống Điện thoại &amp; Android TV.
+            </p>
+            <div class="chip-bar" id="mergeThresholdChips" style="margin-bottom: 10px;">
+              <button class="chip" data-threshold="0">0 bài (rỗng)</button>
+              <button class="chip" data-threshold="1">≤ 1 bài</button>
+              <button class="chip active" data-threshold="2">≤ 2 bài</button>
+              <button class="chip" data-threshold="3">≤ 3 bài</button>
+              <button class="chip" data-threshold="5">≤ 5 bài</button>
+              <button class="chip" data-threshold="9999">Tất cả</button>
             </div>
-
-            <div class="row" style="margin-top: 12px;">
-              <div style="min-width: 210px;">
-                <label for="smallThresholdSelect">Bộ lọc Album ít bài</label>
-                <select id="smallThresholdSelect">
-                  <option value="1">≤ 1 bài</option>
-                  <option value="2" selected>≤ 2 bài (Khuyên dùng)</option>
-                  <option value="3">≤ 3 bài</option>
-                  <option value="4">≤ 4 bài</option>
-                  <option value="5">≤ 5 bài</option>
-                  <option value="9999">Hiển thị tất cả Album</option>
-                </select>
-              </div>
+            <div class="row">
               <div class="col">
-                <label for="mergeSearchInput">Tìm Album cần gom</label>
-                <input id="mergeSearchInput" type="text" placeholder="🔍 Lọc theo tên Album hoặc đường dẫn thư mục..." />
+                <input id="mergeSearchInput" type="search" placeholder="Tìm Album cần gom..." />
               </div>
-              <div style="align-self: flex-end;" class="row">
-                <button id="btnMergeSelectAll" class="secondary">☑️ Chọn tất cả hợp lệ</button>
-                <button id="btnMergeClearAll" class="secondary">Bỏ chọn</button>
-              </div>
+              <button id="btnMergeSelectAll" class="secondary sm">Chọn tất cả hợp lệ</button>
+              <button id="btnMergeClearAll" class="secondary sm">Bỏ chọn</button>
             </div>
           </div>
 
           <div id="mergeReadOnlyWarning" class="notice hidden">
-            ⚠️ Một số nguồn là <b>link chia sẻ chỉ đọc</b> (không nằm trên Google Drive cá nhân có quyền ghi) nên không thể gom trực tiếp. Hãy dùng tính năng <b>"Chép về Google Drive cá nhân"</b> trên app điện thoại trước khi gom.
+            <span>Nguồn <b>link chia sẻ chỉ đọc</b> bị khóa chọn. Hãy chép về Google Drive cá nhân trên app trước khi gom.</span>
           </div>
 
           <div id="mergeAlbumList"></div>
+
+          <div id="mergeFloatingBar" class="floating-batch-bar hidden">
+            <div style="font-size: 13px;">
+              Đã chọn <b id="mergeSelectedCount">0</b> Album (<span id="mergeSelectedTracks">0</span> bài)
+            </div>
+            <div class="row">
+              <button id="btnDeleteSelectedMerge" class="danger sm">Xóa đã chọn</button>
+              <button id="btnOpenMergeModal" class="sm">Gom vào 1 Album lớn</button>
+            </div>
+          </div>
         </section>
 
-        <!-- ========== VIEW 3: LYRICS STUDIO (BATCH 3 PLACEHOLDER) ========== -->
+        <!-- ========== VIEW 3: LYRICS STUDIO (BATCH 3) ========== -->
         <section id="viewLyrics" class="hidden">
-          <div class="card">
-            <h3>🎤 Lyrics Studio (Sẵn sàng nối Batch 3)</h3>
-            <p class="sub" style="margin-bottom: 12px;">
-              Khu vực biên tập &amp; Tap-Sync lời bài hát `.lrc` trực tiếp theo Web Player đang phát và khóa cứng (<code>studio_locked</code>) lên bảng <code>public.track_lyrics</code> sẽ được kích hoạt ở <b>Batch 3</b>.
-            </p>
-            <div class="row">
-              <span class="pill">Đã sẵn sàng chỉ mục <span id="lyricsReadyTrackCount">0</span> bài hát</span>
-              <span class="pill muted">Web Player &amp; Audio Stream đã hoạt động</span>
+          <div class="lyrics-workspace">
+            <!-- Left: Track Selector -->
+            <div class="lyrics-track-pane">
+              <input id="lyricsSearchInput" type="search" placeholder="Tìm tên bài, ca sĩ, album..." />
+              <div class="chip-bar" id="lyricsFilterChips">
+                <button class="chip active" data-lfilter="all">Tất cả</button>
+                <button class="chip" data-lfilter="none">Chưa có</button>
+                <button class="chip" data-lfilter="plain">Lời thường</button>
+                <button class="chip" data-lfilter="lrc">Có LRC</button>
+                <button class="chip" data-lfilter="locked">Đã khóa Studio</button>
+              </div>
+              <div id="lyricsTrackCountLabel" class="sub" style="font-size: 11.5px;">0 bài hát</div>
+              <div id="lyricsTrackList" class="lyrics-track-scroll"></div>
+            </div>
+
+            <!-- Right: Editor + LRCLIB + Karaoke + Tap-Sync -->
+            <div class="lyrics-editor-pane">
+              <div id="lyricsEmptyState" class="card">
+                <h3>Lyrics Studio — Biên tập &amp; Khóa cứng Lyric lên Điện thoại &amp; TV</h3>
+                <p class="sub">
+                  Chọn 1 bài hát ở danh sách bên cạnh (hoặc bấm biểu tượng <b>Lyrics</b> trên bài đang phát) để tìm LRCLIB nâng cao, chạy Karaoke preview trực tiếp theo Web Player, chấm mốc <b>Tap-Sync bằng phím Space</b> và lưu khóa cứng <code>studio_locked</code> lên Supabase.
+                </p>
+              </div>
+
+              <div id="lyricsActiveEditor" class="hidden">
+                <!-- Selected Track Header -->
+                <div class="card" style="padding: 14px;">
+                  <div class="row" style="justify-content: space-between;">
+                    <div style="min-width: 0; flex: 1;">
+                      <div class="row" style="gap: 6px; margin-bottom: 4px;">
+                        <b id="lyTrackTitle" style="font-size: 15.5px;">Tên bài</b>
+                        <span id="lyStatusPill" class="pill muted">Chưa có lời</span>
+                      </div>
+                      <div id="lyTrackMeta" class="sub">Ca sĩ • Album • Fingerprint</div>
+                    </div>
+                    <div class="row">
+                      <button id="btnLyPlayTrack" class="secondary sm">Phát bài này</button>
+                      <button id="btnLySaveLocked" class="sm">Lưu &amp; Khóa Studio</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- LRCLIB Advanced Search -->
+                <div class="card" style="padding: 14px;">
+                  <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+                    <h3 style="margin: 0;">Tìm kiếm nâng cao LRCLIB</h3>
+                    <button id="btnSearchLrclib" class="secondary sm">Tìm LRCLIB</button>
+                  </div>
+                  <div class="row" style="gap: 8px;">
+                    <div class="col"><input id="lrclibTitle" type="text" placeholder="Tên bài hát" /></div>
+                    <div class="col"><input id="lrclibArtist" type="text" placeholder="Ca sĩ" /></div>
+                    <div style="width: 140px;"><input id="lrclibAlbum" type="text" placeholder="Album (tùy chọn)" /></div>
+                    <div style="width: 96px;"><input id="lrclibDuration" type="number" placeholder="Giây" title="Thời lượng (giây)" /></div>
+                  </div>
+                  <div id="lrclibResultsBox" style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px;"></div>
+                </div>
+
+                <!-- Karaoke Preview + Tap-Sync -->
+                <div class="card" style="padding: 14px;">
+                  <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+                    <h3 style="margin: 0;">Karaoke Preview &amp; Tap-Sync</h3>
+                    <div class="row" style="gap: 6px;">
+                      <button id="btnToggleTapSync" class="secondary sm">Bật Tap-Sync (Space)</button>
+                      <button id="btnSeekBack3" class="secondary sm" title="Phím mũi tên trái">-3s</button>
+                      <button id="btnSeekFwd3" class="secondary sm" title="Phím mũi tên phải">+3s</button>
+                    </div>
+                  </div>
+
+                  <div id="tapSyncPanel" class="tapsync-banner hidden" style="margin-bottom: 10px;">
+                    <div class="row" style="justify-content: space-between;">
+                      <div>
+                        <b>Chế độ Tap-Sync đang bật</b> — Nhấn <kbd style="padding:2px 6px;border-radius:5px;background:var(--surface);border:1px solid var(--border-strong);">Space</kbd> để chấm mốc dòng hiện tại (<span id="tapSyncCursorInfo">0/0</span>), <kbd>←</kbd>/<kbd>→</kbd> tua ±3s.
+                      </div>
+                      <div class="row" style="gap: 6px;">
+                        <button id="btnTapUndo" class="secondary sm">Lùi 1 dòng</button>
+                        <button id="btnTapStampNow" class="sm">Chấm mốc ngay</button>
+                      </div>
+                    </div>
+                    <div id="tapSyncNextLine" style="font-size: 14.5px; font-weight: 700; color: var(--primary);"></div>
+                  </div>
+
+                  <div id="karaokePreviewBox" class="karaoke-box"></div>
+
+                  <!-- Offset Shift Toolbar -->
+                  <div class="row" style="margin-top: 10px; justify-content: space-between;">
+                    <span class="sub">Dịch toàn bộ mốc LRC:</span>
+                    <div class="row" style="gap: 5px;">
+                      <button class="secondary sm" data-offset="-1000">-1s</button>
+                      <button class="secondary sm" data-offset="-500">-500ms</button>
+                      <button class="secondary sm" data-offset="-100">-100ms</button>
+                      <button class="secondary sm" data-offset="100">+100ms</button>
+                      <button class="secondary sm" data-offset="500">+500ms</button>
+                      <button class="secondary sm" data-offset="1000">+1s</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Raw LRC / Plain Editor -->
+                <div class="card" style="padding: 14px;">
+                  <div class="row" style="justify-content: space-between; margin-bottom: 8px;">
+                    <label for="lyEditorTextarea" style="margin: 0;">Nội dung LRC / Lời thường (chỉnh sửa trực tiếp hoặc dán lời thường để Tap-Sync)</label>
+                    <button id="btnStripTimestamps" class="ghost sm">Xóa mốc [mm:ss]</button>
+                  </div>
+                  <textarea id="lyEditorTextarea" rows="10" style="font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; line-height: 1.55;" placeholder="[00:12.40] Dòng lời thứ nhất..."></textarea>
+                  <div class="row" style="justify-content: flex-end; margin-top: 10px;">
+                    <button id="btnLySaveLockedBottom">Lưu &amp; Khóa cứng (studio_locked)</button>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -205,38 +376,36 @@
         <!-- ========== VIEW 4: SETTINGS & SYNC ========== -->
         <section id="viewSettings" class="hidden">
           <div class="card">
-            <h3>☁️ Kết nối Google Drive OAuth trên Web (Phát nhạc &amp; Gom Album)</h3>
+            <h3>Kết nối Google Drive OAuth (Web)</h3>
             <p class="sub" style="margin-bottom: 12px;">
-              Để phát nhạc trực tiếp và gom thư mục trên Google Drive cá nhân, nhập <b>Google Web OAuth Client ID</b> (trong Google Cloud Console → Credentials → Web application → thêm Authorized JavaScript origins: <code>https://cuongqd85.github.io</code> và <code>http://localhost:8765</code>).
+              Nhập <b>Google Web OAuth Client ID</b> (Google Cloud Console → Credentials → Web application → Authorized JavaScript origins: <code>https://cuongqd85.github.io</code> và <code>http://localhost:8765</code>) để phát nhạc trực tiếp và gom Album trên Drive cá nhân.
             </p>
-            <div class="row" style="margin-bottom: 12px;">
+            <div class="row" style="margin-bottom: 10px;">
               <div class="col">
                 <label for="googleWebClientIdInput">Google Web OAuth Client ID</label>
                 <input id="googleWebClientIdInput" type="text" placeholder="xxxxxxxxxxxx-xxxxxxxxxxxxxxxx.apps.googleusercontent.com" />
               </div>
               <div style="align-self: flex-end;" class="row">
-                <button id="btnSaveGoogleClientId" class="secondary">💾 Lưu Client ID</button>
-                <button id="btnConnectDriveSettings">☁️ Đăng nhập Google Drive</button>
+                <button id="btnSaveGoogleClientId" class="secondary">Lưu Client ID</button>
+                <button id="btnConnectDriveSettings">Đăng nhập Drive</button>
                 <button id="btnDisconnectDrive" class="danger hidden">Ngắt Drive</button>
               </div>
             </div>
 
-            <details style="margin-top: 8px;">
-              <summary class="sub" style="cursor: pointer;">🔧 Tùy chọn nhanh: Dán Google Drive Access Token trực tiếp (không cần tạo Web Client ID)</summary>
-              <div class="row" style="margin-top: 10px;">
-                <div class="col">
-                  <input id="manualDriveTokenInput" type="password" placeholder="ya29.a0..." />
-                </div>
+            <details>
+              <summary class="sub" style="cursor: pointer;">Tùy chọn nhanh: Dán Google Drive Access Token trực tiếp</summary>
+              <div class="row" style="margin-top: 8px;">
+                <div class="col"><input id="manualDriveTokenInput" type="password" placeholder="ya29.a0..." /></div>
                 <button id="btnApplyManualDriveToken" class="secondary">Áp dụng Token</button>
               </div>
             </details>
           </div>
 
           <div class="card">
-            <h3>🔄 Trạng thái Đồng bộ Supabase</h3>
+            <h3>Trạng thái Đồng bộ Supabase</h3>
             <div id="syncStatsBox" class="sub" style="margin-bottom: 12px;"></div>
             <div class="row">
-              <button id="btnSettingsRefresh" class="secondary">↻ Tải lại dữ liệu từ Supabase</button>
+              <button id="btnSettingsRefresh" class="secondary">Đồng bộ lại ngay</button>
               <a class="btn-link secondary" href="./companion.html">Mở Web Companion (API Keys E2E &amp; TV Pairing)</a>
             </div>
           </div>
@@ -245,24 +414,34 @@
     </main>
   </div>
 
-  <!-- ================= FIXED BOTTOM PLAYER BAR ================= -->
-  <footer id="playerBar" class="player-bar hidden">
+  <!-- ================= DESKTOP PLAYER BAR (>= 900px) ================= -->
+  <footer id="desktopPlayerBar" class="player-bar hidden">
     <div class="player-now">
-      <div id="playerThumb" class="player-thumb">🎵</div>
+      <div id="playerThumb" class="player-thumb"></div>
       <div class="player-meta">
         <div id="playerTitle" class="player-title">Chưa phát bài hát</div>
         <div id="playerSub" class="player-sub">Chọn 1 Album để bắt đầu nghe nhạc</div>
       </div>
-      <span id="playerFormatPill" class="pill muted hidden">MP3</span>
+      <span id="playerFormatPill" class="pill muted hidden">FLAC</span>
     </div>
 
     <div class="player-center">
       <div class="player-controls">
-        <button id="btnShuffle" class="icon-btn" title="Phát ngẫu nhiên">🔀</button>
-        <button id="btnPrev" class="icon-btn" title="Bài trước">⏮</button>
-        <button id="btnPlayPause" class="icon-btn primary" title="Phát / Tạm dừng">▶</button>
-        <button id="btnNext" class="icon-btn" title="Bài tiếp theo">⏭</button>
-        <button id="btnRepeat" class="icon-btn" title="Lặp lại">🔁</button>
+        <button id="btnShuffle" class="icon-btn" title="Trộn bài">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
+        </button>
+        <button id="btnPrev" class="icon-btn" title="Bài trước">
+          <svg class="ico" viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20" fill="currentColor" stroke="none"/><line x1="5" y1="5" x2="5" y2="19"/></svg>
+        </button>
+        <button id="btnPlayPause" class="icon-btn primary" title="Phát / Tạm dừng">
+          <svg id="icoPlayPause" class="ico" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg>
+        </button>
+        <button id="btnNext" class="icon-btn" title="Bài tiếp theo">
+          <svg class="ico" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4" fill="currentColor" stroke="none"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+        </button>
+        <button id="btnRepeat" class="icon-btn" title="Lặp lại">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
+        </button>
       </div>
       <div class="seek-row">
         <span id="timeCurrent">0:00</span>
@@ -272,23 +451,114 @@
     </div>
 
     <div class="player-right">
-      <button id="btnMute" class="icon-btn" title="Tắt / Bật tiếng">🔊</button>
-      <input id="volumeSlider" type="range" min="0" max="1" step="0.02" value="0.9" style="width: 110px;" />
+      <button id="btnOpenLyricsFromPlayer" class="icon-btn" title="Mở trong Lyrics Studio">
+        <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M19 10v1a7 7 0 0 1-14 0v-1"/><path d="M12 18v3"/></svg>
+      </button>
+      <button id="btnOpenQueue" class="icon-btn" title="Danh sách phát">
+        <svg class="ico ico-sm" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+      </button>
+      <button id="btnMute" class="icon-btn" title="Tắt / Bật tiếng">
+        <svg class="ico ico-sm" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+      </button>
+      <input id="volumeSlider" type="range" min="0" max="1" step="0.02" value="0.9" style="width: 96px;" />
     </div>
   </footer>
+
+  <!-- ================= MOBILE MINI-PLAYER & BOTTOM NAV (< 900px) ================= -->
+  <div id="mobileMiniPlayer" class="mobile-mini-player hidden">
+    <div id="miniProgressLine" class="mini-progress-line"></div>
+    <div id="miniThumb" class="player-thumb" style="width: 42px; height: 42px; border-radius: 9px;"></div>
+    <div id="miniOpenSheetArea" class="player-meta" style="cursor: pointer;">
+      <div id="miniTitle" class="player-title" style="font-size: 13px;">Chưa phát bài hát</div>
+      <div id="miniSub" class="player-sub" style="font-size: 11.5px;">Chạm vào 1 bài hát để phát</div>
+    </div>
+    <button id="btnMiniPlayPause" class="icon-btn primary" style="width: 36px; height: 36px;">
+      <svg id="icoMiniPlayPause" class="ico ico-sm" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg>
+    </button>
+    <button id="btnMiniNext" class="icon-btn" style="width: 34px; height: 34px;">
+      <svg class="ico ico-sm" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4" fill="currentColor" stroke="none"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+    </button>
+  </div>
+
+  <nav id="mobileBottomNav" class="mobile-bottom-nav hidden">
+    <button class="mobile-nav-item active" data-view="library">
+      <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>
+      <span>Thư viện</span>
+    </button>
+    <button class="mobile-nav-item" data-view="merge">
+      <svg class="ico" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M12 11v6"/><path d="M9 14h6"/></svg>
+      <span>Gom Album</span>
+    </button>
+    <button class="mobile-nav-item" data-view="lyrics">
+      <svg class="ico" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M19 10v1a7 7 0 0 1-14 0v-1"/><path d="M12 18v3"/></svg>
+      <span>Lyrics</span>
+    </button>
+    <button class="mobile-nav-item" data-view="settings">
+      <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+      <span>Cài đặt</span>
+    </button>
+  </nav>
+
+  <!-- ================= FULL-SCREEN NOW PLAYING SHEET (MOBILE) ================= -->
+  <div id="nowPlayingSheet" class="sheet-backdrop hidden">
+    <div class="sheet-inner">
+      <div class="row" style="justify-content: space-between;">
+        <button id="btnCloseSheet" class="icon-btn bordered">
+          <svg class="ico" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <span style="font-size: 13px; font-weight: 600; color: var(--muted);">Đang phát</span>
+        <button id="btnSheetOpenQueue" class="icon-btn bordered" title="Danh sách phát">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div id="sheetCover" class="sheet-cover"></div>
+
+      <div>
+        <div id="sheetTitle" style="font-size: 19px; font-weight: 800; line-height: 1.25;">Chưa phát bài hát</div>
+        <div id="sheetSub" class="sub" style="margin-top: 3px;"></div>
+      </div>
+
+      <div class="seek-row">
+        <span id="sheetTimeCurrent">0:00</span>
+        <input id="sheetSeekSlider" type="range" min="0" max="1000" value="0" />
+        <span id="sheetTimeTotal">0:00</span>
+      </div>
+
+      <div class="row" style="justify-content: center; gap: 16px;">
+        <button id="btnSheetShuffle" class="icon-btn bordered"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg></button>
+        <button id="btnSheetPrev" class="icon-btn bordered"><svg class="ico" viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20" fill="currentColor" stroke="none"/><line x1="5" y1="5" x2="5" y2="19"/></svg></button>
+        <button id="btnSheetPlayPause" class="icon-btn primary" style="width: 54px; height: 54px;"><svg id="icoSheetPlayPause" class="ico ico-lg" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg></button>
+        <button id="btnSheetNext" class="icon-btn bordered"><svg class="ico" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4" fill="currentColor" stroke="none"/><line x1="19" y1="5" x2="19" y2="19"/></svg></button>
+        <button id="btnSheetRepeat" class="icon-btn bordered"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg></button>
+      </div>
+
+      <button id="btnSheetOpenLyrics" class="secondary" style="width: 100%;">Biên tập &amp; Xem Karaoke trong Lyrics Studio</button>
+    </div>
+  </div>
+
+  <!-- ================= QUEUE DRAWER ================= -->
+  <div id="queueDrawer" class="drawer-backdrop hidden">
+    <div class="drawer-panel">
+      <div class="row" style="justify-content: space-between;">
+        <h3 style="margin: 0;">Danh sách phát (<span id="queueCountLabel">0</span>)</h3>
+        <button id="btnCloseQueue" class="ghost">✕</button>
+      </div>
+      <div id="queueListBox" class="track-list" style="overflow-y: auto; flex: 1;"></div>
+    </div>
+  </div>
 
   <!-- ================= MERGE ALBUMS MODAL ================= -->
   <div id="mergeModal" class="modal-backdrop hidden">
     <div class="modal-box">
       <div class="modal-header">
-        <h3>✨ Gom vào 1 Album lớn</h3>
+        <h3>Gom vào 1 Album lớn</h3>
         <button id="btnCloseMergeModal" class="ghost">✕</button>
       </div>
-
-      <p id="mergeModalSummary" class="sub" style="margin-bottom: 14px;"></p>
+      <p id="mergeModalSummary" class="sub" style="margin-bottom: 12px;"></p>
 
       <div style="margin-bottom: 12px;">
-        <label for="mergeTargetMode">Chọn đích đến trên Google Drive cá nhân</label>
+        <label for="mergeTargetMode">Đích đến trên Google Drive cá nhân</label>
         <select id="mergeTargetMode">
           <option value="existing">Gom vào 1 Album / Thư mục đã có</option>
           <option value="new">Tạo thư mục Album lớn mới trên Google Drive</option>
@@ -306,8 +576,8 @@
           <input id="mergeNewFolderName" type="text" placeholder="Ví dụ: Tuyển Tập Nhạc Vàng Chọn Lọc" />
         </div>
         <div>
-          <label for="mergeNewParentId">Thư mục cha trên Google Drive (để trống = thư mục gốc My Drive)</label>
-          <input id="mergeNewParentId" type="text" placeholder="Tùy chọn: Folder ID thư mục cha" />
+          <label for="mergeNewParentId">Folder ID thư mục cha (để trống = My Drive)</label>
+          <input id="mergeNewParentId" type="text" placeholder="Tùy chọn" />
         </div>
       </div>
 
@@ -316,15 +586,13 @@
           <span id="mergeProgressLabel" class="sub">Đang chuẩn bị...</span>
           <b id="mergeProgressPct" style="font-size: 13px; color: var(--primary);">0%</b>
         </div>
-        <div class="progress-track">
-          <div id="mergeProgressFill" class="progress-fill"></div>
-        </div>
+        <div class="progress-track"><div id="mergeProgressFill" class="progress-fill"></div></div>
         <div id="mergeLogBox" class="merge-log"></div>
       </div>
 
-      <div class="row" style="justify-content: flex-end; margin-top: 12px;">
+      <div class="row" style="justify-content: flex-end;">
         <button id="btnCancelMerge" class="secondary">Đóng</button>
-        <button id="btnExecuteMerge">🚀 Bắt đầu gom Album</button>
+        <button id="btnExecuteMerge">Bắt đầu gom Album</button>
       </div>
     </div>
   </div>
