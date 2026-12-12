@@ -3635,6 +3635,149 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
+  const aiDiscoveredModelsCache = new Map(); // cacheKey -> { fetchedAt, models: string[] }
+  const GEMINI_VERSION_RE = /gemini-(\d+)(?:\.(\d+))?/i;
+  const GEMINI_EXCLUDED_KW = [
+    'embedding', 'imagen', 'veo', 'tts', 'audio', 'image', 'robotics',
+    'computer-use', 'deep-research', 'aqa', 'bison', 'gecko', 'live',
+    'learnlm', 'vision', 'nano'
+  ];
+
+  function normalizeGeminiModelId(raw) {
+    return String(raw || '').trim().replace(/^models\//i, '').trim();
+  }
+
+  function scoreGeminiModelId(modelId) {
+    const id = modelId.toLowerCase();
+    let score = 0;
+    if (id.includes('flash-lite')) score += 480;
+    else if (id.includes('flash')) score += 380;
+    else if (id.includes('pro')) score += 180;
+    else score += 100;
+
+    const m = GEMINI_VERSION_RE.exec(id);
+    if (m) {
+      const major = Number(m[1]) || 0;
+      const minor = Number(m[2]) || 0;
+      score += major * 40 + minor * 4;
+    } else if (id.endsWith('-latest')) {
+      score += 110;
+    }
+    if (id.includes('-exp')) score -= 90;
+    if (id.includes('preview')) score -= 60;
+    if (id.includes('thinking')) score -= 60;
+    if (/-\d{2}-\d{2}$/.test(id)) score -= 10;
+    return score;
+  }
+
+  function buildGeminiGenerationConfig(modelId, { temperature = 0.2, maxOutputTokens = 4096 } = {}) {
+    const cfg = { temperature, maxOutputTokens };
+    const id = normalizeGeminiModelId(modelId).toLowerCase();
+    const m = GEMINI_VERSION_RE.exec(id);
+    const major = m ? (Number(m[1]) || 0) : 0;
+    const minor = m ? (Number(m[2]) || 0) : 0;
+    if (major >= 3) {
+      cfg.thinkingConfig = { thinkingLevel: (id.includes('flash-lite') || minor < 8) ? 'minimal' : 'low' };
+    } else if (major === 2 && minor >= 5) {
+      cfg.thinkingConfig = { thinkingBudget: 0 };
+    }
+    return cfg;
+  }
+
+  function isAiModelUnsupportedError(status, msg) {
+    if (status === 404) return true;
+    const low = String(msg || '').toLowerCase();
+    return (status === 400 || status === 403) && (
+      low.includes('not found') ||
+      low.includes('does not exist') ||
+      low.includes('do not have access') ||
+      low.includes('decommissioned') ||
+      low.includes('not supported') ||
+      low.includes('no longer available') ||
+      low.includes('deprecated') ||
+      low.includes('retired') ||
+      low.includes('is not enabled') ||
+      low.includes('invalid model')
+    );
+  }
+
+  async function resolveGeminiCandidateModels(baseUrl, apiKey, entry) {
+    const cacheKey = `GEMINI:${baseUrl}:${apiKey.slice(-10)}`;
+    let discovered = [];
+    const cached = aiDiscoveredModelsCache.get(cacheKey);
+    if (cached && (Date.now() - cached.fetchedAt) < 15 * 60 * 1000) {
+      discovered = cached.models;
+    } else {
+      try {
+        const res = await fetch(`${baseUrl}/models?key=${encodeURIComponent(apiKey)}&pageSize=100`);
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          const rawList = Array.isArray(data && data.models) ? data.models : [];
+          const eligible = rawList
+            .filter((d) => {
+              const id = normalizeGeminiModelId(d && d.name).toLowerCase();
+              const methods = Array.isArray(d && d.supportedGenerationMethods) ? d.supportedGenerationMethods : [];
+              const supportsGen = methods.some((m) => String(m).toLowerCase() === 'generatecontent');
+              return supportsGen && id.startsWith('gemini-') && !GEMINI_EXCLUDED_KW.some((kw) => id.includes(kw));
+            })
+            .map((d) => normalizeGeminiModelId(d.name));
+          const unique = Array.from(new Set(eligible));
+          unique.sort((a, b) => (scoreGeminiModelId(b) - scoreGeminiModelId(a)) || (a.length - b.length) || a.localeCompare(b));
+          discovered = unique;
+          aiDiscoveredModelsCache.set(cacheKey, { fetchedAt: Date.now(), models: discovered });
+        }
+      } catch (_) {}
+    }
+
+    const candidates = [];
+    const addUnique = (m) => {
+      const clean = normalizeGeminiModelId(m);
+      if (!clean || clean.toLowerCase() === 'auto') return;
+      if (!candidates.some((x) => x.toLowerCase() === clean.toLowerCase())) candidates.push(clean);
+    };
+
+    const explicitModel = normalizeGeminiModelId(entry && entry.model);
+    const resolvedModel = normalizeGeminiModelId(entry && entry.resolvedModel);
+    if (explicitModel && explicitModel.toLowerCase() !== 'auto') {
+      if (discovered.length === 0 || discovered.some((m) => m.toLowerCase() === explicitModel.toLowerCase())) {
+        addUnique(explicitModel);
+      }
+    }
+    if (resolvedModel && (discovered.length === 0 || discovered.some((m) => m.toLowerCase() === resolvedModel.toLowerCase()))) {
+      addUnique(resolvedModel);
+    }
+    for (const m of discovered.slice(0, 6)) addUnique(m);
+    for (const fb of ['gemini-flash-lite-latest', 'gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-2.5-flash']) {
+      addUnique(fb);
+    }
+    return candidates;
+  }
+
+  async function resolveOpenAiCompatChatModels(baseUrl, apiKey, provider, entry) {
+    const defaults = PROVIDER_DEFAULTS[provider] || PROVIDER_DEFAULTS.OPENAI;
+    const explicit = String((entry && entry.model) || '').trim();
+    const resolved = String((entry && entry.resolvedModel) || '').trim();
+    const candidates = [];
+    const addUnique = (m) => {
+      const clean = String(m || '').trim();
+      if (!clean || clean.toLowerCase() === 'auto') return;
+      if (!candidates.includes(clean)) candidates.push(clean);
+    };
+    addUnique(explicit);
+    addUnique(resolved);
+    if (provider === 'GROQ') {
+      addUnique('llama-3.3-70b-versatile');
+      addUnique('llama-3.1-8b-instant');
+    } else if (provider === 'OPENROUTER') {
+      addUnique('google/gemini-2.5-flash');
+      addUnique('openai/gpt-4o-mini');
+    } else {
+      addUnique(defaults.model);
+      addUnique('gpt-4o-mini');
+    }
+    return candidates;
+  }
+
   async function callAiProviderForLyrics(entry, promptText) {
     const provider = String(entry.provider || 'GEMINI').toUpperCase();
     const defaults = PROVIDER_DEFAULTS[provider] || PROVIDER_DEFAULTS.GEMINI;
@@ -3643,10 +3786,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     if (!apiKey) throw new Error('Thiếu API Key');
 
     if (provider === 'GEMINI') {
-      const requestedModel = String(entry.model || 'auto').trim();
-      const candidateModels = (!requestedModel || requestedModel.toLowerCase() === 'auto')
-        ? ['gemini-2.5-flash', 'gemini-2.0-flash']
-        : [requestedModel];
+      const candidateModels = await resolveGeminiCandidateModels(baseUrl, apiKey, entry);
       let lastErr = null;
       for (const model of candidateModels) {
         const url = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -3655,27 +3795,30 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             contents: [{ role: 'user', parts: [{ text: promptText }] }],
-            generationConfig: { temperature: 0.2, maxOutputTokens: 4096 }
+            generationConfig: buildGeminiGenerationConfig(model, { temperature: 0.2, maxOutputTokens: 4096 })
           })
         });
         const data = await res.json().catch(() => null);
         if (!res.ok) {
-          lastErr = new Error((data && data.error && data.error.message) || `Gemini HTTP ${res.status}`);
-          continue;
+          const msg = (data && data.error && data.error.message) || `Gemini HTTP ${res.status}`;
+          lastErr = new Error(msg);
+          if (isAiModelUnsupportedError(res.status, msg)) continue;
+          if (res.status === 429 || res.status === 503) continue;
+          throw lastErr;
         }
         const text = (data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts)
           ? data.candidates[0].content.parts.map((p) => p.text || '').join('\n').trim()
           : '';
-        if (text) return { text, modelUsed: model, providerLabel: `Gemini (${model})` };
+        if (text) {
+          entry.resolvedModel = model;
+          return { text, modelUsed: model, providerLabel: `Gemini (${model})` };
+        }
       }
       throw lastErr || new Error('Gemini không trả về nội dung.');
     }
 
     // OpenAI-compatible (GROQ, OPENROUTER, OPENAI, OPENAI_COMPATIBLE)
-    const requestedModel = String(entry.model || 'auto').trim();
-    const model = (!requestedModel || requestedModel.toLowerCase() === 'auto')
-      ? (provider === 'GROQ' ? 'llama-3.3-70b-versatile' : (defaults.model === 'auto' ? 'gpt-4o-mini' : defaults.model))
-      : requestedModel;
+    const candidateModels = await resolveOpenAiCompatChatModels(baseUrl, apiKey, provider, entry);
     const headers = {
       'Content-Type': 'application/json',
       'Authorization': 'Bearer ' + apiKey
@@ -3684,27 +3827,36 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       headers['HTTP-Referer'] = window.location.origin;
       headers['X-Title'] = 'Music-C Studio';
     }
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model,
-        temperature: 0.2,
-        messages: [
-          { role: 'system', content: 'Bạn là chuyên gia tra cứu lời bài hát và siêu dữ liệu âm nhạc chính xác.' },
-          { role: 'user', content: promptText }
-        ]
-      })
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) {
-      throw new Error((data && data.error && data.error.message) || `${provider} HTTP ${res.status}`);
+    let lastErr = null;
+    for (const model of candidateModels) {
+      const res = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model,
+          temperature: 0.2,
+          messages: [
+            { role: 'system', content: 'Bạn là chuyên gia tra cứu lời bài hát và siêu dữ liệu âm nhạc chính xác.' },
+            { role: 'user', content: promptText }
+          ]
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const msg = (data && data.error && data.error.message) || `${provider} HTTP ${res.status}`;
+        lastErr = new Error(msg);
+        if (isAiModelUnsupportedError(res.status, msg)) continue;
+        throw lastErr;
+      }
+      const text = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content)
+        ? String(data.choices[0].message.content).trim()
+        : '';
+      if (text) {
+        entry.resolvedModel = model;
+        return { text, modelUsed: model, providerLabel: `${defaults.label} (${model})` };
+      }
     }
-    const text = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content)
-      ? String(data.choices[0].message.content).trim()
-      : '';
-    if (!text) throw new Error(`${provider} không trả về nội dung.`);
-    return { text, modelUsed: model, providerLabel: `${defaults.label} (${model})` };
+    throw lastErr || new Error(`${provider} không trả về nội dung.`);
   }
 
   function parseAiLyricsResponse(rawText) {
@@ -3885,53 +4037,60 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const defaults = PROVIDER_DEFAULTS[provider] || PROVIDER_DEFAULTS.GROQ;
     const baseUrl = String(entry.baseUrl || defaults.baseUrl || '').trim().replace(/\/+$/, '');
     const apiKey = String(entry.apiKey || '').trim();
-    const model = provider === 'GROQ' ? 'whisper-large-v3-turbo' : 'whisper-1';
+    const candidateModels = provider === 'GROQ'
+      ? ['whisper-large-v3-turbo', 'whisper-large-v3']
+      : ['whisper-1'];
 
-    const form = new FormData();
-    form.append('file', new Blob([wavBytes], { type: 'audio/wav' }), 'track.wav');
-    form.append('model', model);
-    form.append('response_format', 'verbose_json');
-    if (lang && lang !== 'auto') form.append('language', lang);
-    if (trackTitle) form.append('prompt', `Lời bài hát: ${trackTitle}`);
+    let lastErr = null;
+    for (const model of candidateModels) {
+      const form = new FormData();
+      form.append('file', new Blob([wavBytes], { type: 'audio/wav' }), 'track.wav');
+      form.append('model', model);
+      form.append('response_format', 'verbose_json');
+      if (lang && lang !== 'auto') form.append('language', lang);
+      if (trackTitle) form.append('prompt', `Lời bài hát: ${trackTitle}`);
 
-    const res = await fetch(`${baseUrl}/audio/transcriptions`, {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + apiKey },
-      body: form
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) {
-      throw new Error((data && data.error && data.error.message) || `${provider} Whisper HTTP ${res.status}`);
+      const res = await fetch(`${baseUrl}/audio/transcriptions`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + apiKey },
+        body: form
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const msg = (data && data.error && data.error.message) || `${provider} Whisper HTTP ${res.status}`;
+        lastErr = new Error(msg);
+        if (isAiModelUnsupportedError(res.status, msg)) continue;
+        throw lastErr;
+      }
+
+      const segments = Array.isArray(data && data.segments) ? data.segments : [];
+      let outputText = '';
+      if (format === 'lrc' && segments.length > 0) {
+        outputText = segments
+          .map((seg) => {
+            const line = String(seg.text || '').trim();
+            if (!line) return '';
+            return `${formatLrcTimestamp(Number(seg.start || 0))} ${line}`;
+          })
+          .filter(Boolean)
+          .join('\n');
+      } else if (segments.length > 0) {
+        outputText = segments.map((seg) => String(seg.text || '').trim()).filter(Boolean).join('\n');
+      } else {
+        outputText = String((data && data.text) || '').trim();
+      }
+      if (outputText) {
+        return { lyrics: outputText, providerLabel: `${defaults.label} (${model})`, hasTimestamps: format === 'lrc' && segments.length > 0 };
+      }
     }
-
-    const segments = Array.isArray(data && data.segments) ? data.segments : [];
-    let outputText = '';
-    if (format === 'lrc' && segments.length > 0) {
-      outputText = segments
-        .map((seg) => {
-          const line = String(seg.text || '').trim();
-          if (!line) return '';
-          return `${formatLrcTimestamp(Number(seg.start || 0))} ${line}`;
-        })
-        .filter(Boolean)
-        .join('\n');
-    } else if (segments.length > 0) {
-      outputText = segments.map((seg) => String(seg.text || '').trim()).filter(Boolean).join('\n');
-    } else {
-      outputText = String((data && data.text) || '').trim();
-    }
-    if (!outputText) throw new Error(`${provider} Whisper không nghe thấy lời hát trong file.`);
-    return { lyrics: outputText, providerLabel: `${defaults.label} (${model})`, hasTimestamps: format === 'lrc' && segments.length > 0 };
+    throw lastErr || new Error(`${provider} Whisper không nghe thấy lời hát trong file.`);
   }
 
   async function transcribeAudioWithGemini(entry, wavBytes, { format, lang, trackTitle, trackArtist }) {
     const defaults = PROVIDER_DEFAULTS.GEMINI;
     const baseUrl = String(entry.baseUrl || defaults.baseUrl).trim().replace(/\/+$/, '');
     const apiKey = String(entry.apiKey || '').trim();
-    const requestedModel = String(entry.model || 'auto').trim();
-    const candidateModels = (!requestedModel || requestedModel.toLowerCase() === 'auto')
-      ? ['gemini-2.5-flash', 'gemini-2.0-flash']
-      : [requestedModel];
+    const candidateModels = await resolveGeminiCandidateModels(baseUrl, apiKey, entry);
 
     const langHint = lang && lang !== 'auto' ? `Ngôn ngữ bài hát: ${lang}. ` : '';
     const prompt = format === 'lrc'
@@ -3953,19 +4112,22 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               { inlineData: { mimeType: 'audio/wav', data: b64Audio } }
             ]
           }],
-          generationConfig: { temperature: 0.1, maxOutputTokens: 8192 }
+          generationConfig: buildGeminiGenerationConfig(model, { temperature: 0.1, maxOutputTokens: 8192 })
         })
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
-        lastErr = new Error((data && data.error && data.error.message) || `Gemini HTTP ${res.status}`);
-        continue;
+        const msg = (data && data.error && data.error.message) || `Gemini HTTP ${res.status}`;
+        lastErr = new Error(msg);
+        if (isAiModelUnsupportedError(res.status, msg) || res.status === 429 || res.status === 503) continue;
+        throw lastErr;
       }
       const rawText = (data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts)
         ? data.candidates[0].content.parts.map((p) => p.text || '').join('\n').trim()
         : '';
       const cleaned = rawText.replace(/^```(?:lrc|text)?\s*/i, '').replace(/\s*```$/i, '').trim();
       if (cleaned) {
+        entry.resolvedModel = model;
         return { lyrics: cleaned, providerLabel: `Gemini (${model})`, hasTimestamps: /\[\d{1,2}:\d{2}/.test(cleaned) };
       }
     }
