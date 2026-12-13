@@ -30,12 +30,17 @@ object LyricsSyncCodec {
     provider: String,
     remoteFileId: String,
     title: String = "",
-    artist: String = ""
+    artist: String = "",
+    cueTrackNumber: Int = 0
   ): String {
     val cleanProvider = provider.trim().lowercase(Locale.US)
     val cleanRemoteId = remoteFileId.trim()
     if (cleanProvider.isNotBlank() && cleanProvider != "local" && cleanRemoteId.isNotBlank()) {
-      return "$cleanProvider:$cleanRemoteId"
+      return if (cueTrackNumber > 0) {
+        "$cleanProvider:$cleanRemoteId#cue:$cueTrackNumber"
+      } else {
+        "$cleanProvider:$cleanRemoteId"
+      }
     }
     val normTitle = normalizeKeyPart(title)
     val normArtist = normalizeKeyPart(artist)

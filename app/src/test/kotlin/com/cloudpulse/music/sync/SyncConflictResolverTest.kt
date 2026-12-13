@@ -291,4 +291,44 @@ class SyncConflictResolverTest {
       )
     )
   }
+
+  @Test
+  fun mergeRemoteTrackPreservingLocalOffline_preservesCueBoundariesFromLocal() {
+    val localCue = TrackEntity(
+      id = "cue-track-2",
+      provider = CloudProviderType.GOOGLE_DRIVE.dbValue,
+      remoteFileId = "disc-file-id",
+      title = "Hạ Trắng",
+      artist = "Khánh Ly",
+      album = "Sơn Ca 7",
+      localFilePath = "/offline/cue_abc.flac",
+      downloadState = DownloadState.DOWNLOADED.name,
+      cueStartMs = 252_000L,
+      cueEndMs = 510_000L,
+      cueTrackNumber = 2,
+      updatedAtEpochMs = 1_000L
+    )
+    // Remote row from Supabase has no cue_* columns (defaults to null / 0)
+    val remoteWithoutCue = TrackEntity(
+      id = "cue-track-2",
+      provider = CloudProviderType.GOOGLE_DRIVE.dbValue,
+      remoteFileId = "disc-file-id",
+      title = "Hạ Trắng (Remastered)",
+      artist = "Khánh Ly",
+      album = "Sơn Ca 7",
+      isFavorite = true,
+      cueStartMs = null,
+      cueEndMs = null,
+      cueTrackNumber = 0,
+      updatedAtEpochMs = 5_000L
+    )
+
+    val merged = SyncConflictResolver.mergeRemoteTrackPreservingLocalOffline(localCue, remoteWithoutCue)
+    assertEquals("Hạ Trắng (Remastered)", merged.title)
+    assertTrue(merged.isFavorite)
+    assertEquals("/offline/cue_abc.flac", merged.localFilePath)
+    assertEquals(252_000L, merged.cueStartMs)
+    assertEquals(510_000L, merged.cueEndMs)
+    assertEquals(2, merged.cueTrackNumber)
+  }
 }

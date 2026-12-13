@@ -2,7 +2,7 @@
   <img src="./icons/music_c_active.jpg" alt="Music-C Icon" width="110" />
 </p>
 
-# Hướng Dẫn Sử Dụng Music-C (v2.4.0) — Điện Thoại Android, Android TV & Web Studio
+# Hướng Dẫn Sử Dụng Music-C (v2.5.1) — Điện Thoại Android, Android TV & Web Studio
 
 > **Tổng quan:** **Music-C** là hệ sinh thái nghe nhạc Cloud & Lossless không quảng cáo gồm **1 file Universal APK** cho Điện thoại Android (`Android 8.0+`) & Android TV / Google TV, kết hợp **Music-C Web Studio (PWA)** trên máy tính (PC) để nghe nhạc, gom Album và biên tập Lyrics đồng bộ xuống mọi thiết bị.
 
@@ -12,7 +12,7 @@
 
 1. Truy cập trang tải chính thức: **https://cuongqd85.github.io/Music-C/**  
    *(Hoặc tải trực tiếp từ GitHub Releases: https://github.com/cuongqd85/Music-C/releases/latest)*
-2. Tải file **`Music-C-v2.4.0.apk`** (~29.3 MB — bản Universal APK tích hợp sẵn bộ giải mã FFmpeg Hi-Res cho FLAC / WAV / APE / ALAC).
+2. Tải file **`Music-C-v2.5.1.apk`** (~29.3 MB — bản Universal APK tích hợp sẵn bộ giải mã FFmpeg Hi-Res cho FLAC / WAV / APE / ALAC).
 3. Mở file APK trên điện thoại hoặc Android TV để cài đặt (cho phép *"Cài đặt ứng dụng không xác định"* nếu hệ thống hỏi).
 4. **Cập nhật các bản sau:** Mở app → vào **Cài đặt → Kiểm tra cập nhật** để tự động tải bản mới, xác thực **SHA-256** và cài đè giữ nguyên 100% thư viện, playlist, lời bài hát và preset EQ.
 

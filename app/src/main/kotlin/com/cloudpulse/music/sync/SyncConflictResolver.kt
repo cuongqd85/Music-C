@@ -62,6 +62,15 @@ object SyncConflictResolver {
       artworkUrl = preservedArtwork,
       localFilePath = preservedLocalPath,
       downloadState = preservedDownloadState,
+      cueStartMs = if (isRemoteDeleted) null else (remote.cueStartMs ?: local?.cueStartMs),
+      cueEndMs = if (isRemoteDeleted) null else (remote.cueEndMs ?: local?.cueEndMs),
+      cueTrackNumber = if (isRemoteDeleted) {
+        0
+      } else if (remote.cueTrackNumber > 0) {
+        remote.cueTrackNumber
+      } else {
+        local?.cueTrackNumber ?: 0
+      },
       syncState = SyncState.SYNCED.name
     )
   }

@@ -40,11 +40,12 @@ function normalizeKeyPart(raw) {
   return String(raw || '').trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-function buildTrackFingerprint(provider, remoteFileId, title = '', artist = '') {
+function buildTrackFingerprint(provider, remoteFileId, title = '', artist = '', cueTrackNumber = 0) {
   const cleanProvider = String(provider || '').trim().toLowerCase();
   const cleanRemoteId = String(remoteFileId || '').trim();
+  const cueNum = Number(cueTrackNumber) || 0;
   if (cleanProvider && cleanProvider !== 'local' && cleanRemoteId) {
-    return `${cleanProvider}:${cleanRemoteId}`;
+    return cueNum > 0 ? `${cleanProvider}:${cleanRemoteId}#cue:${cueNum}` : `${cleanProvider}:${cleanRemoteId}`;
   }
   const normTitle = normalizeKeyPart(title);
   const normArtist = normalizeKeyPart(artist);
@@ -1384,6 +1385,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   let webAudioPreamp = null;
   let webAudioFilters = [];
   let webAudioLimiter = null;
+  let activeStreamIsCorsSafe = true;
   let cueEditorAlbumId = null;
 
   function loadStudioPeqState() {
@@ -1416,6 +1418,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
 
   function ensureWebAudioPeqGraph() {
+    if (!activeStreamIsCorsSafe && !webAudioCtx) {
+      // Do not attach MediaElementAudioSourceNode on an opaque cross-origin stream (browser outputs silence per W3C spec)
+      return false;
+    }
     if (webAudioCtx && webAudioSource) {
       if (webAudioCtx.state === 'suspended') {
         webAudioCtx.resume().catch(() => {});
@@ -1695,7 +1701,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
 
   function getTrackLyricsStatus(track) {
-    const fp = buildTrackFingerprint(track.provider, track.remote_file_id, track.title, track.artist);
+    const fp = buildTrackFingerprint(track.provider, track.remote_file_id, track.title, track.artist, track.cue_track_number || 0);
     const row = lyricsByFingerprint.get(fp);
     if (!row) return { status: 'none', label: 'Chưa có', pillClass: 'muted', row: null, fp };
     const meta = parseLyricsSourceMeta(row.source);
@@ -5458,6 +5464,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       let audioArrayBuffer = null;
 
       if (isDriveTrack) {
+        activeStreamIsCorsSafe = true;
+        audioEl.removeAttribute('crossorigin');
         const fileId = extractDriveFileId(rawRemote);
         if (!fileId) throw new Error('Không tìm thấy File ID Google Drive của bài hát này.');
         box.innerHTML = '<div class="sub">Bước 1/3: Đang tải âm thanh từ Google Drive...</div>';
@@ -5665,7 +5673,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const hasSynced = parsed.some((p) => p.timeSec !== null);
     const syncedLrc = hasSynced ? raw : null;
     const plainLyrics = stripLrcTimestamps(raw) || raw;
-    const fp = buildTrackFingerprint(track.provider, track.remote_file_id, track.title, track.artist);
+    const fp = buildTrackFingerprint(track.provider, track.remote_file_id, track.title, track.artist, track.cue_track_number || 0);
     const existing = lyricsByFingerprint.get(fp);
     const rowId = (existing && existing.id) || makeUuid();
     const nowIso = new Date().toISOString();
@@ -6157,6 +6165,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
 
       if (isDriveTrack) {
+        activeStreamIsCorsSafe = true;
+        audioEl.removeAttribute('crossorigin');
         const fileId = extractDriveFileId(rawRemote);
         if (!fileId) throw new Error('Không tìm thấy File ID Google Drive.');
 
@@ -6225,6 +6235,23 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           if (!loaded) return;
         }
       } else if (/^https?:\/\//i.test(rawRemote)) {
+        const isSameOrigin = (() => {
+          try {
+            return new URL(rawRemote, window.location.href).origin === window.location.origin;
+          } catch (_) {
+            return false;
+          }
+        })();
+        activeStreamIsCorsSafe = isSameOrigin;
+        if (isSameOrigin) {
+          audioEl.removeAttribute('crossorigin');
+        } else if (webAudioCtx) {
+          // If Web Audio graph is already attached, request anonymous CORS so compatible servers work with PEQ
+          audioEl.crossOrigin = 'anonymous';
+          showToast('Lưu ý: Link HTTPS ngoài domain cần hỗ trợ CORS để chạy PEQ trên trình duyệt.');
+        } else {
+          audioEl.removeAttribute('crossorigin');
+        }
         audioEl.src = rawRemote;
         activeLoadedSourceKey = sourceKey;
       } else {
@@ -6399,7 +6426,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         if (!b.enabled) return;
         const cx = xOfFreq(b.freqHz).toFixed(1);
         const cy = yOfDb(samplePeqCurveDbJs(peqState.bands, [b.freqHz], 48000, peqState.preampDb)[0]).toFixed(1);
-        dotsHtml += `<circle cx="${cx}" cy="${cy}" r="3.5" fill="#3de0ad" stroke="#090e0d" stroke-width="1.2"><title>#${idx + 1} ${b.filterType} ${b.freqHz} Hz (${b.gainDb >= 0 ? '+' : ''}${b.gainDb} dB)</title></circle>`;
+        dotsHtml += `<circle cx="${cx}" cy="${cy}" r="3.5" fill="#3de0ad" stroke="#090e0d" stroke-width="1.2"><title>#${idx + 1} ${escapeHtml(b.filterType)} ${b.freqHz} Hz (${b.gainDb >= 0 ? '+' : ''}${b.gainDb} dB)</title></circle>`;
       });
     }
 

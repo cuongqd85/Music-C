@@ -28,7 +28,7 @@
 
 ## 📲 Tải về & Cài đặt / Download & Install
 
-1. Mở mục **[Releases](https://github.com/cuongqd85/Music-C/releases/latest)** và tải file **`Music-C-v2.4.0.apk`** (~29 MB — Universal APK cho Điện thoại & Android TV, tích hợp sẵn FFmpeg Hi-Res, yêu cầu **Android 8.0 / API 26+**).
+1. Mở mục **[Releases](https://github.com/cuongqd85/Music-C/releases/latest)** và tải file **`Music-C-v2.5.1.apk`** (~29 MB — Universal APK cho Điện thoại & Android TV, tích hợp sẵn FFmpeg Hi-Res, yêu cầu **Android 8.0 / API 26+**).
 2. Cài đặt file APK trên điện thoại/TV (bật *"Cài đặt ứng dụng không xác định"* cho trình duyệt/trình quản lý tệp nếu Android hỏi).
 3. Mở **Music-C** → vào tab **Nguồn Cloud** → bấm **Thêm Link** để dán trực tiếp link thư mục chia sẻ Google Drive / OneDrive / MEGA / MediaFire / Fshare mà **không cần đăng nhập**.
 4. Từ các phiên bản sau, vào **Cài đặt → Kiểm tra cập nhật** để tự cập nhật OTA (tự xác thực SHA-256) ngay trong ứng dụng.
@@ -72,7 +72,7 @@ Sau đó khai báo 4 dòng `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELE
 .\scripts\build_github_release.ps1 -Changelog "- Mô tả thay đổi của phiên bản mới"
 ```
 
-Tạo một **GitHub Release** mới (ví dụ tag `v2.4.0`), kéo thả file `dist/Music-C-v2.4.0.apk` lên và dán nội dung từ `dist/release-notes-v2.4.0.md` — ứng dụng trên điện thoại/TV của tất cả người dùng sẽ tự nhận thông báo cập nhật và xác thực SHA-256!
+Tạo một **GitHub Release** mới (ví dụ tag `v2.5.1`), kéo thả file `dist/Music-C-v2.5.1.apk` lên và dán nội dung từ `dist/release-notes-v2.5.1.md` — ứng dụng trên điện thoại/TV của tất cả người dùng sẽ tự nhận thông báo cập nhật và xác thực SHA-256!
 
 ### 4. Cấu hình GitHub Pages & Supabase Auth Redirect
 1. Trong **GitHub Repo → Settings → Pages**: chọn **Deploy from a branch** → branch `main`, thư mục **`/docs`**.

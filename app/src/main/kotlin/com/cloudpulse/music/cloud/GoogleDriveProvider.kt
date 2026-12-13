@@ -743,16 +743,22 @@ class GoogleDriveProvider(
         ).getOrNull()
       } ?: return@runCatching null
 
-      val reqBuilder = Request.Builder()
-        .url(streamReq.url)
-        .header("User-Agent", PUBLIC_STREAM_USER_AGENT)
-        .header("Range", "bytes=0-${(maxBytes - 1).coerceAtLeast(0)}")
-        .get()
-      streamReq.headers.forEach { (k, v) -> reqBuilder.header(k, v) }
-      okHttpClient.newCall(reqBuilder.build()).execute().use { res ->
-        if (!res.isSuccessful) return@use null
-        if (GoogleDriveStreamHelper.isHtmlContentType(res.header("Content-Type"))) return@use null
-        val stream = res.body?.byteStream() ?: return@use null
+      fun buildRequest(withRange: Boolean): Request {
+        val b = Request.Builder()
+          .url(streamReq.url)
+          .header("User-Agent", PUBLIC_STREAM_USER_AGENT)
+          .get()
+        if (withRange) {
+          b.header("Range", "bytes=0-${(maxBytes - 1).coerceAtLeast(0)}")
+        }
+        streamReq.headers.forEach { (k, v) -> b.header(k, v) }
+        return b.build()
+      }
+
+      fun readBoundedBytes(res: okhttp3.Response): ByteArray? {
+        if (!res.isSuccessful) return null
+        if (GoogleDriveStreamHelper.isHtmlContentType(res.header("Content-Type"))) return null
+        val stream = res.body?.byteStream() ?: return null
         val out = java.io.ByteArrayOutputStream()
         val buf = ByteArray(8192)
         var total = 0
@@ -762,8 +768,21 @@ class GoogleDriveProvider(
           out.write(buf, 0, read)
           total += read
         }
-        out.toByteArray().takeIf { it.isNotEmpty() }
+        return out.toByteArray().takeIf { it.isNotEmpty() }
       }
+
+      val firstCode: Int
+      val firstBytes = okHttpClient.newCall(buildRequest(withRange = true)).execute().use { res ->
+        firstCode = res.code
+        readBoundedBytes(res)
+      }
+      if (firstBytes != null) return@runCatching firstBytes
+      if (firstCode == 416 || firstCode == 400 || firstCode == 501) {
+        okHttpClient.newCall(buildRequest(withRange = false)).execute().use { res ->
+          return@runCatching readBoundedBytes(res)
+        }
+      }
+      null
     }.getOrNull()
   }
 

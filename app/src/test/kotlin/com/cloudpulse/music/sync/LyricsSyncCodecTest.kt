@@ -122,4 +122,20 @@ class LyricsSyncCodecTest {
       )
     )
   }
+
+  @Test
+  fun buildTrackFingerprint_separatesCueTracksSharingSameDiscFile() {
+    val regularFp = LyricsSyncCodec.buildTrackFingerprint("google_drive", "disc_file_01", cueTrackNumber = 0)
+    val cue1Fp = LyricsSyncCodec.buildTrackFingerprint("google_drive", "disc_file_01", cueTrackNumber = 1)
+    val cue2Fp = LyricsSyncCodec.buildTrackFingerprint("google_drive", "disc_file_01", cueTrackNumber = 2)
+
+    assertEquals("google_drive:disc_file_01", regularFp)
+    assertEquals("google_drive:disc_file_01#cue:1", cue1Fp)
+    assertEquals("google_drive:disc_file_01#cue:2", cue2Fp)
+    assertFalse(cue1Fp == cue2Fp)
+    assertFalse(
+      LyricsSyncCodec.deterministicRowUuid("user-1", cue1Fp) ==
+        LyricsSyncCodec.deterministicRowUuid("user-1", cue2Fp)
+    )
+  }
 }

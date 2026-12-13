@@ -538,7 +538,8 @@ class CloudSyncManager(
       provider = track.provider,
       remoteFileId = track.remoteFileId,
       title = track.title,
-      artist = track.artist
+      artist = track.artist,
+      cueTrackNumber = track.cueTrackNumber
     )
 
     val remote = runCatching {
@@ -550,7 +551,7 @@ class CloudSyncManager(
         limit(1)
       }.decodeList<RemoteTrackLyricsDto>().firstOrNull()
     }.getOrNull()
-      ?: if (track.provider != CloudProviderType.LOCAL.dbValue && track.remoteFileId.isNotBlank()) {
+      ?: if (!track.isCueTrack && track.provider != CloudProviderType.LOCAL.dbValue && track.remoteFileId.isNotBlank()) {
         runCatching {
           client.from("track_lyrics").select {
             filter {
@@ -660,6 +661,7 @@ class CloudSyncManager(
           pulled += pullPlaylists(client, sinceIso)
           pulled += pullPlaylistTracks(client, sinceIso)
         }
+        prefetchRemotePeqPresetsMap(client, userId)
         pulled += pullEqPresets(client, sinceIso)
 
         // 2b. Cross-device Lyrics (.lrc + timing offset) Sync — runs even in Lightweight Mode!
@@ -1482,10 +1484,14 @@ class CloudSyncManager(
   ): Set<String> {
     val linkedTracks = database.trackDao().getBySourceId(sourceId)
     if (linkedTracks.isEmpty()) return emptySet()
-    linkedTracks.forEach { track ->
-      track.localFilePath?.let { path -> runCatching { File(path).delete() } }
-    }
+    val candidatePaths = linkedTracks.mapNotNull { it.localFilePath?.takeIf(String::isNotBlank) }.distinct()
     database.trackDao().cascadeRemoteDeleteBySourceId(sourceId, deletedAtMs)
+    // Only delete cached offline files when no other active track (e.g. shared CUE disc) still references them
+    candidatePaths.forEach { path ->
+      if (database.trackDao().countOtherActiveTracksUsingLocalFile(path, "") == 0) {
+        runCatching { File(path).delete() }
+      }
+    }
     return linkedTracks.map { it.id }.toSet()
   }
 
@@ -1595,11 +1601,29 @@ class CloudSyncManager(
     val rows = client.from("tracks").select {
       if (sinceIso != null) filter { gt("updated_at", sinceIso) }
     }.decodeList<RemoteTrackDto>()
+    // Detect multi-track CUE discs sharing one (provider, remote_file_id) on Supabase (which has no cue_* columns)
+    val remoteCountByFileKey = rows
+      .filter { it.deletedAt == null && it.remoteFileId.isNotBlank() }
+      .groupingBy { "${it.provider.trim().lowercase()}:${it.remoteFileId.trim()}" }
+      .eachCount()
+
     var applied = 0
     for (dto in rows) {
       val remoteUpdated = SyncConflictResolver.isoToEpochMs(dto.updatedAt) ?: continue
       val remoteDeleted = SyncConflictResolver.isoToEpochMs(dto.deletedAt)
       val local = database.trackDao().getById(dto.id)
+
+      // Guard against Room UNIQUE(provider, remote_file_id, cue_track_number) collision when pulling
+      // boundary-less CUE virtual tracks onto a device that hasn't scanned the .cue folder yet.
+      val fileKey = "${dto.provider.trim().lowercase()}:${dto.remoteFileId.trim()}"
+      if (local == null && remoteDeleted == null) {
+        val isRemoteCueGroup = (remoteCountByFileKey[fileKey] ?: 0) > 1
+        val localSameFileTracks = database.trackDao().getActiveByProviderAndRemoteFileId(dto.provider, dto.remoteFileId)
+        if (isRemoteCueGroup || localSameFileTracks.any { it.isCueTrack }) {
+          continue
+        }
+      }
+
       val decision = if (local == null) {
         MergeDecision.APPLY_REMOTE
       } else {
@@ -1639,12 +1663,16 @@ class CloudSyncManager(
           deletedAtEpochMs = remoteDeleted,
           syncState = SyncState.SYNCED.name
         )
-        if (remoteDeleted != null) {
-          local?.localFilePath?.let { path -> runCatching { File(path).delete() } }
-          removedTrackIds += dto.id
-        }
         val merged = SyncConflictResolver.mergeRemoteTrackPreservingLocalOffline(local, remoteEntity)
         database.trackDao().upsert(merged)
+        if (remoteDeleted != null) {
+          local?.localFilePath?.takeIf(String::isNotBlank)?.let { path ->
+            if (database.trackDao().countOtherActiveTracksUsingLocalFile(path, dto.id) == 0) {
+              runCatching { File(path).delete() }
+            }
+          }
+          removedTrackIds += dto.id
+        }
         applied++
       }
     }
@@ -1722,6 +1750,18 @@ class CloudSyncManager(
     return applied
   }
 
+  private suspend fun prefetchRemotePeqPresetsMap(client: SupabaseClient, userId: String) {
+    runCatching {
+      val remote = client.from("user_settings").select {
+        filter { eq("user_id", userId) }
+      }.decodeList<RemoteUserSettingsDto>().firstOrNull()
+      val peqMap = remote?.eqSettings?.let(::parsePeqPresetsMap).orEmpty()
+      if (peqMap.isNotEmpty()) {
+        syncedPeqPresetsMap = peqMap
+      }
+    }
+  }
+
   private suspend fun pullEqPresets(client: SupabaseClient, sinceIso: String?): Int {
     val rows = client.from("eq_presets").select {
       if (sinceIso != null) filter { gt("updated_at", sinceIso) }
@@ -1778,7 +1818,8 @@ class CloudSyncManager(
         provider = track.provider,
         remoteFileId = track.remoteFileId,
         title = track.title,
-        artist = track.artist
+        artist = track.artist,
+        cueTrackNumber = track.cueTrackNumber
       )
       dtos += RemoteTrackLyricsDto(
         id = LyricsSyncCodec.deterministicRowUuid(userId, fingerprint),
@@ -1817,16 +1858,17 @@ class CloudSyncManager(
 
     val localTracks = database.trackDao().getAllActive()
     val byFingerprint = localTracks.associateBy { t ->
-      LyricsSyncCodec.buildTrackFingerprint(t.provider, t.remoteFileId, t.title, t.artist)
+      LyricsSyncCodec.buildTrackFingerprint(t.provider, t.remoteFileId, t.title, t.artist, t.cueTrackNumber)
     }
     val byProviderRemoteId = localTracks
-      .filter { it.provider != CloudProviderType.LOCAL.dbValue && it.remoteFileId.isNotBlank() }
+      .filter { !it.isCueTrack && it.provider != CloudProviderType.LOCAL.dbValue && it.remoteFileId.isNotBlank() }
       .associateBy { "${it.provider.trim().lowercase()}:${it.remoteFileId.trim()}" }
     val byId = localTracks.associateBy { it.id }
 
     var applied = 0
     for (dto in rows) {
-      val providerRemoteKey = if (dto.provider.isNotBlank() && dto.remoteFileId.isNotBlank()) {
+      val isCueFingerprint = dto.trackFingerprint.contains("#cue:")
+      val providerRemoteKey = if (!isCueFingerprint && dto.provider.isNotBlank() && dto.remoteFileId.isNotBlank()) {
         "${dto.provider.trim().lowercase()}:${dto.remoteFileId.trim()}"
       } else {
         null
