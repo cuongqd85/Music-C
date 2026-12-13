@@ -198,4 +198,81 @@ class AlbumDuplicateFinderTest {
     assertFalse(summary.hasDuplicates)
     assertEquals(0, summary.totalDuplicateTrackCount)
   }
+
+  @Test
+  fun splitFilenameArtistAndTitle_handlesVietnameseNumberedTitleDashArtist() {
+    assertEquals(
+      "Duong Hong Loan" to "02. Boi Bac",
+      AlbumDuplicateFinder.splitFilenameArtistAndTitle("02. Boi Bac - Duong Hong Loan", "Google Drive")
+    )
+    assertEquals(
+      "Duong Hong Loan" to "09. Nhung Chieu Mua Yeu Dau",
+      AlbumDuplicateFinder.splitFilenameArtistAndTitle("09. Nhung Chieu Mua Yeu Dau - Duong Hong Loan", "Google Drive")
+    )
+    assertEquals(
+      "Duong Hong Loan" to "[01] Sau Le Bong",
+      AlbumDuplicateFinder.splitFilenameArtistAndTitle("[01] Sau Le Bong - Duong Hong Loan", "Google Drive")
+    )
+    assertEquals(
+      "Duong Hong Loan" to "02 Boi Bac",
+      AlbumDuplicateFinder.splitFilenameArtistAndTitle("02 Boi Bac - Duong Hong Loan", "Google Drive")
+    )
+    // Standard "Artist - Title" and pure numeric "01 - Title" remain untouched
+    assertEquals(
+      "Khánh Ly" to "Diễm Xưa",
+      AlbumDuplicateFinder.splitFilenameArtistAndTitle("Khánh Ly - Diễm Xưa", "Google Drive")
+    )
+    assertEquals(
+      "Google Drive" to "Diễm Xưa",
+      AlbumDuplicateFinder.splitFilenameArtistAndTitle("01 - Diễm Xưa", "Google Drive")
+    )
+  }
+
+  @Test
+  fun findDuplicatesInAlbum_avoidsFalsePositivesOnInvertedNamingAndDistinctArtists() {
+    // Exact real-world case: inverted tracks already in DB (title = "Duong Hong Loan", artist = "02. Song")
+    val invertedDistinct = listOf(
+      track(id = "d1", title = "Duong Hong Loan", artist = "02. Co Ut Theo Chong", album = "Tuyển Tập DHL", mimeType = "audio/flac", fileSizeBytes = 32_000_000L),
+      track(id = "d2", title = "Duong Hong Loan", artist = "02. Boi Bac", album = "Tuyển Tập DHL", mimeType = "audio/flac", fileSizeBytes = 35_600_000L),
+      track(id = "d3", title = "Duong Hong Loan", artist = "09. Nhung Chieu Mua Yeu Dau", album = "Tuyển Tập DHL", mimeType = "audio/flac", fileSizeBytes = 31_000_000L),
+      track(id = "d4", title = "Duong Hong Loan", artist = "01. Yeu Mot Minh", album = "Tuyển Tập DHL", mimeType = "audio/flac", fileSizeBytes = 29_000_000L),
+      track(id = "d5", title = "Duong Hong Loan", artist = "02. Duyen Phan", album = "Tuyển Tập DHL", mimeType = "audio/flac", fileSizeBytes = 33_000_000L)
+    )
+    val cleanInvertedAlbum = AlbumGrouper.groupTracks(invertedDistinct).single()
+    assertNull("Distinct inverted tracks must NOT be flagged as duplicates", AlbumDuplicateFinder.findDuplicatesInAlbum(cleanInvertedAlbum))
+
+    // Adding a real MP3 duplicate of "02. Boi Bac" detects ONLY that 1 duplicate and keeps the FLAC
+    val realMp3Dup = track(
+      id = "d2_mp3",
+      title = "Duong Hong Loan",
+      artist = "02. Boi Bac",
+      album = "Tuyển Tập DHL",
+      mimeType = "audio/mpeg",
+      fileSizeBytes = 8_000_000L
+    )
+    val withRealDupAlbum = AlbumGrouper.groupTracks(invertedDistinct + realMp3Dup).single()
+    val report = AlbumDuplicateFinder.findDuplicatesInAlbum(withRealDupAlbum)
+    assertNotNull(report)
+    assertEquals(1, report!!.duplicateTrackCount)
+    assertEquals("d2", report.groups.single().recommendedKeep.id)
+    assertEquals(setOf("d2_mp3"), report.recommendedDeleteIds)
+
+    // Compilation album: same song title sung by two different artists -> NOT duplicates
+    val compilation = AlbumGrouper.groupTracks(
+      listOf(
+        track(id = "c1", title = "Duyên Phận", artist = "Như Quỳnh", album = "Bolero Tuyển Chọn"),
+        track(id = "c2", title = "Duyên Phận", artist = "Dương Hồng Loan", album = "Bolero Tuyển Chọn")
+      )
+    ).single()
+    assertNull("Same title by distinct singers must NOT be duplicates", AlbumDuplicateFinder.findDuplicatesInAlbum(compilation))
+
+    // Wildly different durations (> 45s) with same title -> NOT duplicates (e.g. single vs medley)
+    val diffDuration = AlbumGrouper.groupTracks(
+      listOf(
+        track(id = "m1", title = "Liên Khúc Buồn", artist = "Ca Sĩ A", album = "Album M", durationMs = 210_000L),
+        track(id = "m2", title = "Liên Khúc Buồn", artist = "Ca Sĩ A", album = "Album M", durationMs = 540_000L)
+      )
+    ).single()
+    assertNull("Tracks differing by >45s must NOT be duplicates", AlbumDuplicateFinder.findDuplicatesInAlbum(diffDuration))
+  }
 }

@@ -100,6 +100,14 @@ class PlaybackPreferences(private val appContext: Context) {
     prefs[KEY_DRIVE_QUOTA_BYPASS] ?: false
   }
 
+  val hideLyricsRenameSuggestionFlow: Flow<Boolean> = appContext.playbackDataStore.data.map { prefs ->
+    prefs[KEY_HIDE_LYRICS_RENAME_SUGGESTION] ?: false
+  }
+
+  val hideDuplicateBannerFlow: Flow<Boolean> = appContext.playbackDataStore.data.map { prefs ->
+    prefs[KEY_HIDE_DUPLICATE_BANNER] ?: false
+  }
+
   val settingsUpdatedAtFlow: Flow<Long> = appContext.playbackDataStore.data.map { prefs ->
     prefs[KEY_SETTINGS_UPDATED_AT] ?: 0L
   }
@@ -219,6 +227,18 @@ class PlaybackPreferences(private val appContext: Context) {
     }
   }
 
+  suspend fun saveHideLyricsRenameSuggestion(hidden: Boolean) {
+    appContext.playbackDataStore.edit { prefs ->
+      prefs[KEY_HIDE_LYRICS_RENAME_SUGGESTION] = hidden
+    }
+  }
+
+  suspend fun saveHideDuplicateBanner(hidden: Boolean) {
+    appContext.playbackDataStore.edit { prefs ->
+      prefs[KEY_HIDE_DUPLICATE_BANNER] = hidden
+    }
+  }
+
   suspend fun markSecretsUpdated(epochMs: Long = System.currentTimeMillis()) {
     appContext.playbackDataStore.edit { prefs ->
       prefs[KEY_SECRETS_UPDATED_AT] = epochMs
@@ -289,6 +309,8 @@ class PlaybackPreferences(private val appContext: Context) {
     private val KEY_AUTO_AI_LYRICS_TV = booleanPreferencesKey("auto_ai_lyrics_tv_enabled")
     private val KEY_TV_PULL_ONLY_SYNC = booleanPreferencesKey("tv_pull_only_sync_enabled")
     private val KEY_DRIVE_QUOTA_BYPASS = booleanPreferencesKey("drive_quota_bypass_enabled")
+    private val KEY_HIDE_LYRICS_RENAME_SUGGESTION = booleanPreferencesKey("ui_hide_lyrics_rename_suggestion")
+    private val KEY_HIDE_DUPLICATE_BANNER = booleanPreferencesKey("ui_hide_duplicate_banner")
     private val KEY_SETTINGS_UPDATED_AT = longPreferencesKey("settings_updated_at_ms")
     private val KEY_SECRETS_UPDATED_AT = longPreferencesKey("secrets_updated_at_ms")
     private val KEY_SKIP_SILENCE = booleanPreferencesKey("audio_pro_skip_silence")

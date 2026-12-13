@@ -32,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Key
@@ -112,6 +113,8 @@ fun LyricsPanel(
   onOpenSearchLyrics: () -> Unit,
   onOpenManualEditor: () -> Unit,
   onApplyLyricsTrackMetadata: (newTitle: String, newArtist: String) -> Unit,
+  hideRenameSuggestion: Boolean = false,
+  onHideRenameSuggestionForever: (() -> Unit)? = null,
   selectedLanguageHint: LyricsLanguageHint = LyricsLanguageHint.AUTO,
   onSelectLanguageHint: (LyricsLanguageHint) -> Unit = {},
   onRecognizeByAudio: (() -> Unit)? = null,
@@ -119,6 +122,7 @@ fun LyricsPanel(
   modifier: Modifier = Modifier
 ) {
   var showSyncAdjustBar by remember(trackId) { mutableStateOf(false) }
+  var dismissedRenameForTrack by remember(trackId) { mutableStateOf(false) }
   Surface(
     modifier = modifier
       .fillMaxSize()
@@ -445,7 +449,7 @@ fun LyricsPanel(
           val renameSourceInfo = remember(lyricsEntity) {
             LyricsSourceMeta.decode(lyricsEntity?.source, lyricsEntity?.syncedLrc)
           }
-          if (renameSourceInfo.differsFrom(currentTrackTitle, currentTrackArtist)) {
+          if (!hideRenameSuggestion && !dismissedRenameForTrack && renameSourceInfo.differsFrom(currentTrackTitle, currentTrackArtist)) {
             val matchedTitle = renameSourceInfo.matchedTitle.orEmpty()
             val matchedArtist = renameSourceInfo.matchedArtist.orEmpty()
             Card(
@@ -456,40 +460,74 @@ fun LyricsPanel(
                 containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
               )
             ) {
-              Row(
+              Column(
                 modifier = Modifier
                   .fillMaxWidth()
-                  .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                  .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
               ) {
-                Icon(
-                  imageVector = Icons.Rounded.AutoFixHigh,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.primary,
-                  modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalAlignment = Alignment.CenterVertically
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.AutoFixHigh,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                  )
+                  Spacer(Modifier.width(6.dp))
                   Text(
                     text = "Khớp lời? Đổi tên theo lời này",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                   )
+                  IconButton(
+                    onClick = { dismissedRenameForTrack = true },
+                    modifier = Modifier.size(26.dp)
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.Close,
+                      contentDescription = "Ẩn gợi ý đổi tên",
+                      modifier = Modifier.size(16.dp),
+                      tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                    )
+                  }
+                }
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalAlignment = Alignment.CenterVertically
+                ) {
                   val subtitle = if (matchedArtist.isNotBlank()) "$matchedTitle — $matchedArtist" else matchedTitle
                   Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                   )
-                }
-                Spacer(Modifier.width(6.dp))
-                FilledTonalButton(
-                  onClick = { onApplyLyricsTrackMetadata(matchedTitle, matchedArtist) },
-                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                  Text("Đổi tên", style = MaterialTheme.typography.labelSmall)
+                  if (onHideRenameSuggestionForever != null) {
+                    TextButton(
+                      onClick = {
+                        dismissedRenameForTrack = true
+                        onHideRenameSuggestionForever()
+                      },
+                      contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                      Text("Ẩn luôn", style = MaterialTheme.typography.labelSmall)
+                    }
+                  }
+                  Spacer(Modifier.width(2.dp))
+                  FilledTonalButton(
+                    onClick = { onApplyLyricsTrackMetadata(matchedTitle, matchedArtist) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                  ) {
+                    Text("Đổi tên", style = MaterialTheme.typography.labelSmall)
+                  }
                 }
               }
             }

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
@@ -97,12 +98,15 @@ fun AlbumCollectionView(
   onDeleteAlbum: (AlbumGroup) -> Unit,
   onDeleteAlbumsBatch: (List<AlbumGroup>) -> Unit = {},
   onCleanupAlbumDuplicates: (AlbumGroup) -> Unit = {},
-  onCleanupAllAlbumDuplicates: () -> Unit = {}
+  onCleanupAllAlbumDuplicates: () -> Unit = {},
+  hideDuplicateBanner: Boolean = false,
+  onDismissDuplicateBanner: (() -> Unit)? = null
 ) {
   val listState = rememberLazyListState()
   val scope = rememberCoroutineScope()
   var isSelectionMode by remember { mutableStateOf(false) }
   var selectedAlbumKeys by remember { mutableStateOf(emptySet<String>()) }
+  var dismissedDuplicateBannerSession by remember { mutableStateOf(false) }
   val libraryDuplicates = remember(albums) {
     AlbumDuplicateFinder.findDuplicatesAcrossAlbums(albums)
   }
@@ -185,7 +189,7 @@ fun AlbumCollectionView(
       }
     }
 
-    if (libraryDuplicates.hasDuplicates && !isSelectionMode) {
+    if (!hideDuplicateBanner && !dismissedDuplicateBannerSession && libraryDuplicates.hasDuplicates && !isSelectionMode) {
       Surface(
         modifier = Modifier
           .fillMaxWidth()
@@ -197,9 +201,9 @@ fun AlbumCollectionView(
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp)
+          horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
           Icon(
             imageVector = Icons.Rounded.HighQuality,
@@ -229,6 +233,20 @@ fun AlbumCollectionView(
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
           ) {
             Text("Lọc trùng", style = MaterialTheme.typography.labelMedium)
+          }
+          IconButton(
+            onClick = {
+              dismissedDuplicateBannerSession = true
+              onDismissDuplicateBanner?.invoke()
+            },
+            modifier = Modifier.size(28.dp)
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Close,
+              contentDescription = "Ẩn thanh gợi ý lọc trùng",
+              modifier = Modifier.size(16.dp),
+              tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+            )
           }
         }
       }

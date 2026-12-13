@@ -113,6 +113,8 @@ fun FullPlayerScreen(
   onAddToPlaylist: (trackId: String, trackTitle: String) -> Unit,
   onOpenAiConfig: () -> Unit,
   onApplyTrackMetadata: (trackId: String, title: String, artist: String) -> Unit,
+  hideLyricsRenameSuggestion: Boolean = false,
+  onHideLyricsRenameSuggestionForever: (() -> Unit)? = null,
   onShowMessage: (String) -> Unit,
   onCastToTv: (() -> Unit)? = null,
   onEditTrackInfo: ((trackId: String) -> Unit)? = null,
@@ -393,6 +395,8 @@ fun FullPlayerScreen(
                 onApplyTrackMetadata(track.trackId, newTitle, newArtist)
                 onShowMessage("Đã đổi tên bài thành \"$newTitle\"")
               },
+              hideRenameSuggestion = hideLyricsRenameSuggestion,
+              onHideRenameSuggestionForever = onHideLyricsRenameSuggestionForever,
               selectedLanguageHint = selectedLanguageHint,
               onSelectLanguageHint = { selectedLanguageHint = it },
               onRecognizeByAudio = if (onRecognizeTrackByAudio != null) {

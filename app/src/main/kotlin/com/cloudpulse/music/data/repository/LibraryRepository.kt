@@ -1629,22 +1629,8 @@ class LibraryRepository(
     return if (lastDot > 0) name.substring(0, lastDot).trim() else name.trim()
   }
 
-  private fun splitArtistAndTitle(baseName: String, fallbackArtist: String): Pair<String, String> {
-    val parts = baseName.split(" - ", limit = 2)
-    return if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
-      val left = parts[0].trim()
-      val right = parts[1].trim()
-      val isNumericTrackPrefix = left.matches(Regex("""^(?:track\s*|cd\s*\d+\s*[-_.]?\s*)?\d{1,3}$""", RegexOption.IGNORE_CASE))
-      val isCompilationPrefix = left.lowercase() in setOf("various", "various artists", "va", "v.a")
-      if (isNumericTrackPrefix || isCompilationPrefix) {
-        fallbackArtist to right
-      } else {
-        left to right
-      }
-    } else {
-      fallbackArtist to baseName.ifBlank { "Audio Track" }
-    }
-  }
+  private fun splitArtistAndTitle(baseName: String, fallbackArtist: String): Pair<String, String> =
+    com.cloudpulse.music.domain.model.AlbumDuplicateFinder.splitFilenameArtistAndTitle(baseName, fallbackArtist)
 
   /**
    * Inserts 3 public HTTPS MP3 streams so background playback, seek, repeat & shuffle

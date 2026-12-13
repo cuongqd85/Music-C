@@ -98,7 +98,78 @@ object AlbumDuplicateFinder {
     )
 
   private val SEPARATOR_CLEAN_REGEX = Regex("""[\s_–—]+""")
-  private val PLACEHOLDER_ARTISTS = setOf("unknown artist", "nghệ sĩ chưa rõ", "<unknown>")
+  private val PLACEHOLDER_ARTISTS = setOf(
+    "unknown artist",
+    "nghệ sĩ chưa rõ",
+    "<unknown>",
+    "google drive",
+    "google drive (chia sẻ)",
+    "onedrive",
+    "mega",
+    "mega.nz",
+    "mediafire",
+    "fshare",
+    "dropbox",
+    "direct url",
+    "cloud"
+  )
+  private const val MAX_DUPLICATE_DURATION_DIFF_MS = 45_000L
+
+  /**
+   * Smart filename splitter handling both `"Artist - Title"` and Vietnamese numbered
+   * `"02. Boi Bac - Duong Hong Loan"` / `"[02] Song - Artist"` conventions.
+   * Returns `(artist, title)`.
+   */
+  fun splitFilenameArtistAndTitle(baseName: String, fallbackArtist: String): Pair<String, String> {
+    val clean = baseName.trim()
+    if (clean.isEmpty()) return fallbackArtist to "Audio Track"
+
+    val parts = clean.split(" - ", limit = 2)
+    if (parts.size != 2 || parts[0].isBlank() || parts[1].isBlank()) {
+      return fallbackArtist to clean
+    }
+
+    val left = parts[0].trim()
+    val right = parts[1].trim()
+
+    val isNumericTrackPrefix = left.matches(
+      Regex("""^(?:track\s*|cd\s*\d+\s*[-_.]?\s*|disc\s*\d+\s*[-_.]?\s*)?\d{1,3}$""", RegexOption.IGNORE_CASE)
+    )
+    val isCompilationPrefix = left.lowercase(Locale.ROOT) in setOf("various", "various artists", "va", "v.a")
+    if (isNumericTrackPrefix || isCompilationPrefix) {
+      return fallbackArtist to right
+    }
+
+    // Vietnamese/CD-rip pattern: "02. Boi Bac - Duong Hong Loan", "[02] Song - Artist", "02) Song - Artist", "02 Song - Artist"
+    // When the LEFT segment carries a leading track number + title text while RIGHT does not,
+    // LEFT is the song title (keeping track number for album sort order) and RIGHT is the artist.
+    val leftHasLeadingTrackNumber = startsWithTrackNumberAndTitle(left)
+    val rightHasLeadingTrackNumber = startsWithTrackNumberAndTitle(right)
+    if (leftHasLeadingTrackNumber && !rightHasLeadingTrackNumber) {
+      return right to left
+    }
+
+    return left to right
+  }
+
+  private fun startsWithTrackNumberAndTitle(segment: String): Boolean {
+    val strippedSep = LEADING_TRACK_NUM_SEP_REGEX.replace(segment, "").trim()
+    if (strippedSep != segment.trim() && strippedSep.isNotEmpty()) return true
+    val strippedTwoDigit = LEADING_TWO_DIGIT_TRACK_REGEX.replace(segment, "").trim()
+    return strippedTwoDigit != segment.trim() && strippedTwoDigit.isNotEmpty()
+  }
+
+  /**
+   * Normalizes an artist field for duplicate disambiguation. Returns `""` for generic/placeholder
+   * cloud labels so a tagged track still deduplicates against an untagged copy, while keeping real
+   * artist names (and inverted numbered song titles like `"02. Boi Bac"`) distinct.
+   */
+  fun normalizeArtistKey(rawArtist: String?): String {
+    val raw = rawArtist?.trim().orEmpty()
+    if (raw.isEmpty()) return ""
+    val key = normalizeTitleKey(raw, rawArtist = null)
+    return if (key in PLACEHOLDER_ARTISTS) "" else key
+  }
 
   /**
    * Produces a canonical duplicate-matching key for a track's title within an Album.
@@ -155,37 +226,104 @@ object AlbumDuplicateFinder {
 
   /**
    * Scans a single [AlbumGroup] for duplicate tracks and orders each group from highest quality to lowest.
+   *
+   * Safeguards against false positives:
+   * - If tracks with the same normalized title carry distinct real artists (e.g. compilation covers OR
+   *   inverted `"02. Song - Artist"` naming where `title` holds the artist and `artist` holds `"02. Song"`),
+   *   sub-groups by `(titleKey, artistKey)` so distinct songs are NEVER marked as duplicates.
+   * - When both tracks have known durations (`>= 15s`) differing by more than 45 seconds, keeps them separate.
    */
   fun findDuplicatesInAlbum(album: AlbumGroup): AlbumDuplicateReport? {
     if (album.tracks.size < 2) return null
 
-    val grouped = LinkedHashMap<String, MutableList<TrackEntity>>()
+    val groupedByTitle = LinkedHashMap<String, MutableList<TrackEntity>>()
     for (track in album.tracks) {
       val key = normalizeTitleKey(track.title, track.artist)
       if (key.isBlank()) continue
-      grouped.getOrPut(key) { mutableListOf() }.add(track)
+      groupedByTitle.getOrPut(key) { mutableListOf() }.add(track)
     }
 
-    val duplicateGroups = grouped.entries
-      .filter { it.value.size >= 2 }
-      .map { (key, tracks) ->
-        val ranked = rankByQualityDesc(tracks)
-        DuplicateTrackGroup(
-          albumKey = album.key,
-          albumName = album.name,
-          normalizedTitleKey = key,
-          displayTitle = ranked.first().title,
-          tracks = ranked
-        )
+    val duplicateGroups = mutableListOf<DuplicateTrackGroup>()
+
+    for ((titleKey, bucket) in groupedByTitle) {
+      if (bucket.size < 2) continue
+
+      val artistKeysById = bucket.associate { it.id to normalizeArtistKey(it.artist) }
+      val distinctRealArtists = artistKeysById.values.filter { it.isNotEmpty() }.toSet()
+      val splitByArtist = distinctRealArtists.size >= 2
+
+      val candidateSubBuckets: List<Pair<String, List<TrackEntity>>> = if (splitByArtist) {
+        val byArtist = LinkedHashMap<String, MutableList<TrackEntity>>()
+        for (t in bucket) {
+          val aKey = artistKeysById[t.id].orEmpty()
+          byArtist.getOrPut(aKey) { mutableListOf() }.add(t)
+        }
+        byArtist.entries
+          .filter { it.value.size >= 2 }
+          .map { (aKey, list) ->
+            val compositeKey = if (aKey.isNotEmpty()) "$titleKey||$aKey" else titleKey
+            compositeKey to list
+          }
+      } else {
+        listOf(titleKey to bucket)
       }
-      .sortedBy { AlphabetSectionHelper.sortKey(it.displayTitle) }
+
+      for ((groupKey, subBucket) in candidateSubBuckets) {
+        val durationClusters = clusterByCompatibleDuration(subBucket)
+        for (cluster in durationClusters) {
+          if (cluster.size < 2) continue
+          val ranked = rankByQualityDesc(cluster)
+          val keep = ranked.first()
+          val display = if (splitByArtist && keep.artist.isNotBlank()) {
+            "${keep.title} — ${keep.artist}"
+          } else {
+            keep.title
+          }
+          duplicateGroups += DuplicateTrackGroup(
+            albumKey = album.key,
+            albumName = album.name,
+            normalizedTitleKey = groupKey,
+            displayTitle = display,
+            tracks = ranked
+          )
+        }
+      }
+    }
 
     if (duplicateGroups.isEmpty()) return null
     return AlbumDuplicateReport(
       albumKey = album.key,
       albumName = album.name,
-      groups = duplicateGroups
+      groups = duplicateGroups.sortedBy { AlphabetSectionHelper.sortKey(it.displayTitle) }
     )
+  }
+
+  private fun clusterByCompatibleDuration(tracks: List<TrackEntity>): List<List<TrackEntity>> {
+    val withDuration = tracks.filter { it.durationMs >= 15_000L }
+    if (withDuration.size < 2) return listOf(tracks)
+
+    // Fast path: all known durations are within tolerance of each other
+    val minDur = withDuration.minOf { it.durationMs }
+    val maxDur = withDuration.maxOf { it.durationMs }
+    if (maxDur - minDur <= MAX_DUPLICATE_DURATION_DIFF_MS) return listOf(tracks)
+
+    // Partition known-duration tracks into compatible clusters; attach unknown-duration tracks to largest cluster
+    val clusters = mutableListOf<MutableList<TrackEntity>>()
+    for (t in withDuration.sortedBy { it.durationMs }) {
+      val match = clusters.firstOrNull { cluster ->
+        kotlin.math.abs(cluster.first().durationMs - t.durationMs) <= MAX_DUPLICATE_DURATION_DIFF_MS
+      }
+      if (match != null) {
+        match.add(t)
+      } else {
+        clusters.add(mutableListOf(t))
+      }
+    }
+    val withoutDuration = tracks.filter { it.durationMs < 15_000L }
+    if (withoutDuration.isNotEmpty() && clusters.isNotEmpty()) {
+      clusters.maxByOrNull { it.size }?.addAll(withoutDuration)
+    }
+    return clusters
   }
 
   /**

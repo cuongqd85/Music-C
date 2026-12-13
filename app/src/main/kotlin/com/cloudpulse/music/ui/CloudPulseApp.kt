@@ -405,6 +405,8 @@ fun CloudPulseApp(appContainer: AppContainer) {
   val cloudSyncState by cloudSyncManager.state.collectAsStateWithLifecycle()
   val themeMode by playbackPreferences.themeModeFlow.collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
   val driveQuotaBypassEnabled by playbackPreferences.driveQuotaBypassEnabledFlow.collectAsStateWithLifecycle(initialValue = false)
+  val hideLyricsRenameSuggestion by playbackPreferences.hideLyricsRenameSuggestionFlow.collectAsStateWithLifecycle(initialValue = false)
+  val hideDuplicateBanner by playbackPreferences.hideDuplicateBannerFlow.collectAsStateWithLifecycle(initialValue = false)
   LaunchedEffect(driveQuotaBypassEnabled) {
     googleDriveProvider.setQuotaBypassEnabled(driveQuotaBypassEnabled)
   }
@@ -864,6 +866,13 @@ fun CloudPulseApp(appContainer: AppContainer) {
               }
             }
           },
+          hideDuplicateBanner = hideDuplicateBanner,
+          onHideDuplicateBannerForever = {
+            scope.launch {
+              playbackPreferences.saveHideDuplicateBanner(true)
+              snackbarHostState.showSnackbar("Đã ẩn thanh gợi ý lọc trùng (bật lại trong Cài đặt)")
+            }
+          },
           onDownloadAlbum = { album ->
             scope.launch {
               val queued = offlineDownloadManager.enqueueAlbumDownload(album.tracks)
@@ -1068,6 +1077,14 @@ fun CloudPulseApp(appContainer: AppContainer) {
           dynamicColor = dynamicColor,
           audioProSettings = audioProSettings,
           driveQuotaBypassEnabled = driveQuotaBypassEnabled,
+          hideLyricsRenameSuggestion = hideLyricsRenameSuggestion,
+          hideDuplicateBanner = hideDuplicateBanner,
+          onToggleHideLyricsRenameSuggestion = { hidden ->
+            scope.launch { playbackPreferences.saveHideLyricsRenameSuggestion(hidden) }
+          },
+          onToggleHideDuplicateBanner = { hidden ->
+            scope.launch { playbackPreferences.saveHideDuplicateBanner(hidden) }
+          },
           onToggleDriveQuotaBypass = { enabled ->
             scope.launch {
               googleDriveProvider.setQuotaBypassEnabled(enabled)
@@ -1222,6 +1239,13 @@ fun CloudPulseApp(appContainer: AppContainer) {
                 artworkUrl = onlineArt
               )
             }
+          }
+        },
+        hideLyricsRenameSuggestion = hideLyricsRenameSuggestion,
+        onHideLyricsRenameSuggestionForever = {
+          scope.launch {
+            playbackPreferences.saveHideLyricsRenameSuggestion(true)
+            snackbarHostState.showSnackbar("Đã ẩn vĩnh viễn gợi ý đổi tên theo lời (bật lại trong Cài đặt)")
           }
         },
         onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
@@ -2803,6 +2827,8 @@ private fun LibraryTab(
   onDeleteAlbumsBatch: (List<AlbumGroup>) -> Unit = {},
   onCleanupAlbumDuplicates: (AlbumGroup) -> Unit = {},
   onCleanupAllAlbumDuplicates: () -> Unit = {},
+  hideDuplicateBanner: Boolean = false,
+  onHideDuplicateBannerForever: (() -> Unit)? = null,
   onDownloadAlbum: (AlbumGroup) -> Unit,
   onCancelDownloadAlbum: (AlbumGroup) -> Unit,
   onRemoveOfflineAlbum: (AlbumGroup) -> Unit,
@@ -2838,6 +2864,8 @@ private fun LibraryTab(
       onRescanAlbum = { onRescanAlbum(selectedAlbum) },
       onDeleteAlbum = { onDeleteAlbum(selectedAlbum) },
       onCleanupAlbumDuplicates = { onCleanupAlbumDuplicates(selectedAlbum) },
+      hideDuplicateBanner = hideDuplicateBanner,
+      onHideDuplicateBannerForever = onHideDuplicateBannerForever,
       onDownloadAlbum = { onDownloadAlbum(selectedAlbum) },
       onCancelDownloadAlbum = { onCancelDownloadAlbum(selectedAlbum) },
       onRemoveOfflineAlbum = { onRemoveOfflineAlbum(selectedAlbum) },
@@ -3057,7 +3085,9 @@ private fun LibraryTab(
             onDeleteAlbum = onDeleteAlbum,
             onDeleteAlbumsBatch = onDeleteAlbumsBatch,
             onCleanupAlbumDuplicates = onCleanupAlbumDuplicates,
-            onCleanupAllAlbumDuplicates = onCleanupAllAlbumDuplicates
+            onCleanupAllAlbumDuplicates = onCleanupAllAlbumDuplicates,
+            hideDuplicateBanner = hideDuplicateBanner,
+            onDismissDuplicateBanner = onHideDuplicateBannerForever
           )
         }
       }
@@ -3145,6 +3175,8 @@ private fun AlbumDetailContent(
   onRescanAlbum: () -> Unit,
   onDeleteAlbum: () -> Unit,
   onCleanupAlbumDuplicates: () -> Unit = {},
+  hideDuplicateBanner: Boolean = false,
+  onHideDuplicateBannerForever: (() -> Unit)? = null,
   onDownloadAlbum: () -> Unit,
   onCancelDownloadAlbum: () -> Unit,
   onRemoveOfflineAlbum: () -> Unit,
@@ -3384,18 +3416,41 @@ private fun AlbumDetailContent(
             }
           }
 
-          if (albumDuplicates != null) {
-            FilledTonalButton(
-              onClick = onCleanupAlbumDuplicates,
-              modifier = Modifier.fillMaxWidth()
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.HighQuality,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-              )
-              Spacer(Modifier.width(6.dp))
-              Text("Lọc ${albumDuplicates.duplicateTrackCount} bài trùng (giữ bản chất lượng hơn)")
+          if (albumDuplicates != null && !hideDuplicateBanner) {
+            var dismissedAlbumDup by remember(album.key) { mutableStateOf(false) }
+            if (!dismissedAlbumDup) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+              ) {
+                FilledTonalButton(
+                  onClick = onCleanupAlbumDuplicates,
+                  modifier = Modifier.weight(1f)
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.HighQuality,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                  )
+                  Spacer(Modifier.width(6.dp))
+                  Text(
+                    text = "Lọc ${albumDuplicates.duplicateTrackCount} bài trùng (giữ bản chất lượng hơn)",
+                    maxLines = 2
+                  )
+                }
+                IconButton(
+                  onClick = {
+                    dismissedAlbumDup = true
+                    onHideDuplicateBannerForever?.invoke()
+                  }
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Ẩn gợi ý lọc trùng"
+                  )
+                }
+              }
             }
           }
         }
@@ -4207,6 +4262,10 @@ private fun SettingsTab(
   dynamicColor: Boolean,
   audioProSettings: AudioProSettings,
   driveQuotaBypassEnabled: Boolean,
+  hideLyricsRenameSuggestion: Boolean = false,
+  hideDuplicateBanner: Boolean = false,
+  onToggleHideLyricsRenameSuggestion: (Boolean) -> Unit = {},
+  onToggleHideDuplicateBanner: (Boolean) -> Unit = {},
   onToggleDriveQuotaBypass: (Boolean) -> Unit,
   isBackupBusy: Boolean,
   aiKeyConfigured: Boolean,
@@ -4627,6 +4686,66 @@ private fun SettingsTab(
         onToggleDynamicColor = onToggleDynamicColor,
         onOpenTvPreview = onOpenTvPreview
       )
+    }
+
+    // Inline suggestion popups / banners visibility toggles
+    item {
+      Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+          Text(
+            text = "Gợi ý nổi trên giao diện",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+          ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+              Text(
+                text = "Ẩn gợi ý đổi tên theo lời bài hát",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+              )
+              Text(
+                text = "Tắt thanh \"Khớp lời? Đổi tên theo lời này\" trong khung lời bài hát.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
+            }
+            Switch(
+              checked = hideLyricsRenameSuggestion,
+              onCheckedChange = onToggleHideLyricsRenameSuggestion
+            )
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+          ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+              Text(
+                text = "Ẩn thanh gợi ý lọc bài trùng",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+              )
+              Text(
+                text = "Ẩn banner gợi ý lọc trùng (vẫn dùng được qua menu ⋮ của từng Album).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
+            }
+            Switch(
+              checked = hideDuplicateBanner,
+              onCheckedChange = onToggleHideDuplicateBanner
+            )
+          }
+        }
+      }
     }
 
     // Audio Pro: Skip Silence & Crossfade / Gapless card (Phase 6)
