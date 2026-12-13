@@ -1,0 +1,1011 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Music-C — Hướng dẫn Tự Triển Khai, Hình Ảnh Tính Năng &amp; Công Cụ Cấu Hình Nhanh</title>
+  <style>
+    :root {
+      --bg: #070d0c;
+      --surface: #101917;
+      --surface-2: #162320;
+      --surface-3: #1b2c28;
+      --border: #243934;
+      --text: #edf6f3;
+      --muted: #94aea7;
+      --primary: #4de0b2;
+      --primary-dim: rgba(77, 224, 178, 0.14);
+      --primary-ink: #05231a;
+      --warn: #f7c948;
+      --warn-dim: rgba(247, 201, 72, 0.12);
+      --danger: #ff7b7b;
+      --danger-dim: rgba(255, 123, 123, 0.12);
+      --info: #6ec6ff;
+      --info-dim: rgba(110, 198, 255, 0.12);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', system-ui, -apple-system, Roboto, sans-serif;
+      background: radial-gradient(circle at 15% 0%, #0f3027 0%, var(--bg) 48%);
+      color: var(--text);
+      line-height: 1.65;
+      font-size: 15.5px;
+    }
+
+    a { color: var(--primary); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .wrap {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 28px 18px 80px;
+    }
+
+    /* Hero */
+    .hero {
+      background: linear-gradient(145deg, rgba(22, 46, 40, 0.9), rgba(13, 23, 21, 0.96));
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      padding: 28px;
+      margin-bottom: 24px;
+      display: flex;
+      gap: 22px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .hero-badge {
+      width: 76px;
+      height: 76px;
+      border-radius: 20px;
+      background: linear-gradient(135deg, #1b5e4b, #0e2e25);
+      border: 1px solid rgba(77, 224, 178, 0.45);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      box-shadow: 0 12px 30px rgba(77, 224, 178, 0.18);
+    }
+    .hero-body { flex: 1; min-width: 260px; }
+    .hero h1 { margin: 0 0 8px; font-size: 26px; line-height: 1.25; }
+    .hero p { margin: 0 0 14px; color: var(--muted); font-size: 14.5px; }
+    .pill-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .pill.accent {
+      background: var(--primary-dim);
+      border-color: rgba(77, 224, 178, 0.4);
+      color: var(--primary);
+    }
+
+    /* TOC */
+    .toc {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 20px 22px;
+      margin-bottom: 26px;
+    }
+    .toc-title {
+      font-size: 13.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--primary);
+      font-weight: 700;
+      margin: 0 0 12px;
+    }
+    .toc-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 8px 16px;
+      list-style: none;
+      padding: 0;
+      margin: 0;
+    }
+    .toc-grid a {
+      display: block;
+      padding: 7px 11px;
+      border-radius: 10px;
+      color: var(--text);
+      font-size: 14px;
+      background: rgba(255,255,255,0.02);
+      border: 1px solid transparent;
+      transition: 0.15s ease;
+    }
+    .toc-grid a:hover {
+      background: var(--surface-2);
+      border-color: var(--border);
+      text-decoration: none;
+      color: var(--primary);
+    }
+
+    /* Section Cards */
+    section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 26px;
+      margin-bottom: 22px;
+    }
+    .sec-head {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .step-num {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--primary);
+      color: var(--primary-ink);
+      font-weight: 800;
+      font-size: 15px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .step-num.alt {
+      background: var(--info-dim);
+      color: var(--info);
+      border: 1px solid rgba(110, 198, 255, 0.35);
+    }
+    .step-num.gold {
+      background: var(--warn-dim);
+      color: var(--warn);
+      border: 1px solid rgba(247, 201, 72, 0.4);
+    }
+    h2 { margin: 0; font-size: 20px; line-height: 1.3; }
+    h3 { margin: 20px 0 10px; font-size: 16px; color: var(--primary); }
+    p { margin: 0 0 12px; }
+    ul, ol { margin: 0 0 14px; padding-left: 22px; }
+    li { margin-bottom: 6px; }
+
+    /* Showcase Gallery */
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 16px;
+      margin-top: 14px;
+    }
+    .feature-card {
+      background: #0b1312;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .feature-card svg {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-bottom: 1px solid var(--border);
+    }
+    .feature-meta { padding: 14px 16px; }
+    .feature-meta h4 {
+      margin: 0 0 6px;
+      font-size: 15px;
+      color: var(--primary);
+    }
+    .feature-meta p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+
+    /* Callouts */
+    .callout {
+      border-radius: 14px;
+      padding: 14px 16px;
+      margin: 14px 0;
+      border: 1px solid var(--border);
+      font-size: 14.5px;
+    }
+    .callout strong.label { display: block; margin-bottom: 4px; font-size: 14px; }
+    .callout.tip { background: var(--primary-dim); border-color: rgba(77, 224, 178, 0.35); }
+    .callout.tip .label { color: var(--primary); }
+    .callout.warn { background: var(--warn-dim); border-color: rgba(247, 201, 72, 0.4); }
+    .callout.warn .label { color: var(--warn); }
+    .callout.danger { background: var(--danger-dim); border-color: rgba(255, 123, 123, 0.4); }
+    .callout.danger .label { color: var(--danger); }
+    .callout.info { background: var(--info-dim); border-color: rgba(110, 198, 255, 0.35); }
+    .callout.info .label { color: var(--info); }
+
+    /* Code blocks */
+    .code-wrap {
+      position: relative;
+      margin: 12px 0 16px;
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #09100f;
+    }
+    .code-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 7px 14px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    .copy-btn {
+      background: var(--surface-3);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 4px 10px;
+      font-size: 12px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .copy-btn:hover { border-color: var(--primary); color: var(--primary); }
+    pre {
+      margin: 0;
+      padding: 14px 16px;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 13px;
+      line-height: 1.55;
+      color: #d7f0e8;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      background: rgba(77, 224, 178, 0.1);
+      color: #a9f5dc;
+      padding: 1px 6px;
+      border-radius: 6px;
+      font-size: 0.9em;
+    }
+    pre code { background: none; padding: 0; color: inherit; font-size: inherit; }
+
+    /* Tables */
+    .table-scroll { overflow-x: auto; margin: 14px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; min-width: 560px; }
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th { background: var(--surface-2); color: var(--primary); font-weight: 700; font-size: 13px; }
+
+    /* Wizard */
+    .wizard-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 12px;
+      margin: 14px 0;
+    }
+    .field label {
+      display: block;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    .field input {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #09100f;
+      color: var(--text);
+      font-size: 13.5px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    .field input:focus {
+      outline: none;
+      border-color: var(--primary);
+    }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 14px 0 8px;
+    }
+    .tab-btn {
+      background: var(--surface-2);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 7px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--primary-dim);
+      color: var(--primary);
+      border-color: var(--primary);
+    }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+
+    /* Visual diagrams */
+    .diagram-box {
+      background: #0a1210;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      margin: 16px 0;
+      text-align: center;
+    }
+    .diagram-box svg {
+      width: 100%;
+      height: auto;
+      max-width: 880px;
+      display: block;
+      margin: 0 auto;
+    }
+    .diagram-caption { margin-top: 10px; font-size: 13px; color: var(--muted); }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 14px;
+      margin: 14px 0;
+    }
+    .mini-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+    }
+    .mini-card h4 { margin: 0 0 8px; font-size: 15px; color: var(--text); }
+    .mini-card p { font-size: 13.5px; color: var(--muted); margin: 0; }
+    .tag {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      margin-bottom: 8px;
+      background: var(--primary-dim);
+      color: var(--primary);
+    }
+    .tag.gold { background: var(--warn-dim); color: var(--warn); }
+    .tag.blue { background: var(--info-dim); color: var(--info); }
+
+    .footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+      margin-top: 32px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+    }
+
+    @media (max-width: 640px) {
+      .hero, section { padding: 18px; }
+      .hero h1 { font-size: 21px; }
+      h2 { font-size: 18px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- HERO -->
+    <header class="hero">
+      <div class="hero-badge" aria-hidden="true">
+        <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#4de0b2" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 18V5l12-2v13"></path>
+          <circle cx="6" cy="18" r="3"></circle>
+          <circle cx="18" cy="16" r="3"></circle>
+        </svg>
+      </div>
+      <div class="hero-body">
+        <h1>Music-C — Hướng dẫn Tự Triển Khai &amp; Khám Phá Tính Năng</h1>
+        <p>Tài liệu trọn bộ giúp người dùng cá nhân hóa 100% cấu hình riêng (không phụ thuộc khóa dùng chung của tác giả): từ cách dùng ngay không cần code, tự build trên mây bằng <strong>GitHub Actions (chỉ cần tài khoản GitHub)</strong>, đến tự cấu hình OAuth / Supabase chuyên sâu.</p>
+        <div class="pill-row">
+          <span class="pill accent">v2.5.2 (Build 51)</span>
+          <span class="pill">Tích hợp Trình tạo cấu hình 1 chạm</span>
+          <span class="pill">Auto-Build GitHub Actions</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- TOC -->
+    <nav class="toc" aria-label="Mục lục">
+      <div class="toc-title">Mục lục nhanh</div>
+      <ul class="toc-grid">
+        <li><a href="#chuc-nang">1. Hình ảnh các chức năng của App</a></li>
+        <li><a href="#chon-phuong-an">2. Chọn phương án phù hợp với bạn</a></li>
+        <li><a href="#cach-nhanh">3. Cách 1: Dùng ngay (0 cài đặt)</a></li>
+        <li><a href="#github-actions">4. Cách 2: Tự build qua GitHub (Khuyên dùng)</a></li>
+        <li><a href="#wizard">5. Công cụ tạo cấu hình 1 chạm</a></li>
+        <li><a href="#oauth-supabase">6. Cách lấy khóa Google / Supabase riêng</a></li>
+        <li><a href="#build-local">7. Cách 3: Tự build trên máy tính (Nâng cao)</a></li>
+        <li><a href="#faq">8. Checklist Bảo mật &amp; Xử lý lỗi</a></li>
+      </ul>
+    </nav>
+
+    <!-- SECTION 1: APP FEATURES SHOWCASE -->
+    <section id="chuc-nang">
+      <div class="sec-head">
+        <span class="step-num">1</span>
+        <h2>Hình ảnh minh họa các chức năng nổi bật của Music-C</h2>
+      </div>
+      <p>Dưới đây là trực quan 6 tính năng cốt lõi trên điện thoại, máy tính (Web Studio) và Android TV của Music-C:</p>
+
+      <div class="gallery-grid">
+        <!-- Card 1: Library & Smart Dedup -->
+        <div class="feature-card">
+          <svg viewBox="0 0 360 220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Thư viện đa tầng và lọc trùng thông minh">
+            <rect width="360" height="220" fill="#09100f"/>
+            <!-- Phone frame -->
+            <rect x="65" y="10" width="230" height="200" rx="18" fill="#101817" stroke="#29423c" stroke-width="1.5"/>
+            <!-- Dedup banner with X -->
+            <rect x="78" y="24" width="204" height="30" rx="14" fill="#232c33"/>
+            <text x="92" y="43" fill="#d9e7e4" font-size="9.5" font-weight="600">Lọc 2 bản trùng (chọn lọc thông minh)</text>
+            <circle cx="268" cy="39" r="8" fill="#323f48"/>
+            <path d="M265 36 L271 42 M271 36 L265 42" stroke="#cbd5e1" stroke-width="1.4"/>
+            <!-- Track 1 -->
+            <rect x="78" y="64" width="204" height="38" rx="10" fill="#152220"/>
+            <rect x="86" y="70" width="26" height="26" rx="6" fill="#234f44"/>
+            <text x="120" y="81" fill="#edf6f3" font-size="10" font-weight="700">01. Cô Út Theo Chồng</text>
+            <text x="120" y="94" fill="#89a59e" font-size="8.5">Dương Hồng Loan • Google Drive</text>
+            <!-- Track 2 Playing -->
+            <rect x="78" y="108" width="204" height="38" rx="10" fill="#13312b" stroke="#4de0b2" stroke-width="1"/>
+            <rect x="86" y="114" width="26" height="26" rx="6" fill="#2f705f"/>
+            <text x="120" y="125" fill="#4de0b2" font-size="10" font-weight="700">02. Bội Bạc (FLAC 44.1kHz)</text>
+            <text x="120" y="138" fill="#9bc2b8" font-size="8.5">Dương Hồng Loan • Đang phát</text>
+            <!-- Mini Player -->
+            <rect x="78" y="156" width="204" height="38" rx="12" fill="#182a26" stroke="#28463f"/>
+            <circle cx="262" cy="175" r="11" fill="#4de0b2"/>
+            <rect x="258" y="170" width="2.5" height="10" fill="#05231a"/>
+            <rect x="263.5" y="170" width="2.5" height="10" fill="#05231a"/>
+            <text x="90" y="173" fill="#edf6f3" font-size="9.5" font-weight="700">02. Bội Bạc</text>
+            <text x="90" y="185" fill="#89a59e" font-size="8">Google Drive • Lossless</text>
+          </svg>
+          <div class="feature-meta">
+            <h4>Thư viện Đa Cloud &amp; Lọc trùng thông minh</h4>
+            <p>Hỗ trợ Google Drive, OneDrive, MEGA, Fshare, MediaFire, Dropbox. Tự tách tên bài kiểu Việt Nam và có nút <code>✕</code> ẩn banner gợi ý.</p>
+          </div>
+        </div>
+
+        <!-- Card 2: PEQ 64-bit & AutoEq -->
+        <div class="feature-card">
+          <svg viewBox="0 0 360 220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Parametric EQ 64-bit và AutoEq">
+            <rect width="360" height="220" fill="#09100f"/>
+            <rect x="20" y="16" width="320" height="188" rx="16" fill="#101a18" stroke="#29423c" stroke-width="1.5"/>
+            <text x="36" y="40" fill="#4de0b2" font-size="11" font-weight="700">PEQ 64-BIT • AUTOEQ HARMAN TARGET</text>
+            <rect x="250" y="26" width="76" height="20" rx="10" fill="#193a31" stroke="#4de0b2" stroke-width="0.9"/>
+            <text x="288" y="39" fill="#4de0b2" font-size="9" font-weight="700" text-anchor="middle">BS2B ON</text>
+            <!-- Grid lines -->
+            <line x1="36" y1="98" x2="324" y2="98" stroke="#243a35" stroke-dasharray="3 3"/>
+            <line x1="36" y1="68" x2="324" y2="68" stroke="#1b2b27"/>
+            <line x1="36" y1="128" x2="324" y2="128" stroke="#1b2b27"/>
+            <!-- EQ Curve -->
+            <path d="M36 88 Q 75 72, 110 105 T 185 98 T 250 78 T 324 92" fill="none" stroke="#4de0b2" stroke-width="2.6"/>
+            <circle cx="72" cy="79" r="4.5" fill="#4de0b2"/>
+            <circle cx="145" cy="108" r="4.5" fill="#6ec6ff"/>
+            <circle cx="235" cy="79" r="4.5" fill="#f7c948"/>
+            <circle cx="295" cy="87" r="4.5" fill="#4de0b2"/>
+            <!-- Footer pills -->
+            <rect x="36" y="152" width="88" height="28" rx="8" fill="#162723" stroke="#28423b"/>
+            <text x="80" y="170" fill="#edf6f3" font-size="9.5" text-anchor="middle">10 Band LS/PK/HS</text>
+            <rect x="132" y="152" width="92" height="28" rx="8" fill="#162723" stroke="#28423b"/>
+            <text x="178" y="170" fill="#edf6f3" font-size="9.5" text-anchor="middle">Nhập AutoEq .txt</text>
+            <rect x="232" y="152" width="92" height="28" rx="8" fill="#193a31" stroke="#4de0b2"/>
+            <text x="278" y="170" fill="#4de0b2" font-size="9.5" font-weight="700" text-anchor="middle">Auto-Preamp -4dB</text>
+          </svg>
+          <div class="feature-meta">
+            <h4>Âm thanh Hi-Res: PEQ 64-bit, AutoEq &amp; BS2B</h4>
+            <p>10 band Parametric EQ (Peak / Low-Shelf / High-Shelf), 11 hồ sơ Harman có sẵn, nhập file <code>.txt</code> AutoEq, tự chống rè và Crossfeed tai nghe.</p>
+          </div>
+        </div>
+
+        <!-- Card 3: Lyrics Karaoke & Rename Dismiss -->
+        <div class="feature-card">
+          <svg viewBox="0 0 360 220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Lời bài hát Karaoke và ẩn gợi ý">
+            <rect width="360" height="220" fill="#09100f"/>
+            <rect x="65" y="10" width="230" height="200" rx="18" fill="#101817" stroke="#29423c" stroke-width="1.5"/>
+            <!-- Suggestion card -->
+            <rect x="78" y="24" width="204" height="44" rx="12" fill="#103630" stroke="#205b51"/>
+            <text x="88" y="40" fill="#4de0b2" font-size="8.5" font-weight="700">Khớp lời? Đổi tên theo lời này</text>
+            <text x="88" y="54" fill="#edf6f3" font-size="9.5" font-weight="600">Bội Bạc — Dương Hồng Loan</text>
+            <rect x="214" y="34" width="42" height="20" rx="10" fill="#2c3a40"/>
+            <text x="235" y="47" fill="#edf6f3" font-size="8.5" text-anchor="middle">Đổi tên</text>
+            <text x="268" y="47" fill="#94aea7" font-size="11" font-weight="700">✕</text>
+            <!-- Lyrics lines -->
+            <text x="90" y="94" fill="#6f8782" font-size="11">Rồi khi hoa phai tàn</text>
+            <text x="90" y="116" fill="#89a59e" font-size="11">Ong bướm bay theo đàn...</text>
+            <rect x="78" y="128" width="204" height="32" rx="10" fill="#0f3c36"/>
+            <text x="90" y="148" fill="#4de0b2" font-size="11.5" font-weight="700">Nhưng thôi nhắc lại chỉ đau lòng</text>
+            <!-- Badges -->
+            <rect x="78" y="172" width="95" height="22" rx="8" fill="#132c27"/>
+            <text x="125" y="186" fill="#4de0b2" font-size="8.5" text-anchor="middle">FLAC 44.1kHz • Bypass</text>
+            <rect x="180" y="172" width="102" height="22" rx="8" fill="#192825"/>
+            <text x="231" y="186" fill="#f7c948" font-size="8.5" text-anchor="middle">🔒 Studio Synced</text>
+          </svg>
+          <div class="feature-meta">
+            <h4>Lyrics Karaoke (.lrc) &amp; Khóa cứng Studio</h4>
+            <p>Tự tìm lời từ LRCLIB, nhận diện bằng AI/AudD, hỗ trợ ẩn vĩnh viễn gợi ý đổi tên nếu muốn giữ tên file gốc.</p>
+          </div>
+        </div>
+
+        <!-- Card 4: CUE Sheet -->
+        <div class="feature-card">
+          <svg viewBox="0 0 360 220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Hỗ trợ CUE Sheet nguyên đĩa">
+            <rect width="360" height="220" fill="#09100f"/>
+            <rect x="24" y="18" width="312" height="184" rx="16" fill="#101a18" stroke="#29423c" stroke-width="1.5"/>
+            <rect x="40" y="34" width="116" height="44" rx="10" fill="#192f2a" stroke="#4de0b2"/>
+            <text x="98" y="53" fill="#4de0b2" font-size="10.5" font-weight="700" text-anchor="middle">Album.flac + .cue</text>
+            <text x="98" y="68" fill="#94aea7" font-size="9" text-anchor="middle">1 file đĩa (480 MB)</text>
+            <!-- Arrow -->
+            <path d="M164 56 L192 56" stroke="#4de0b2" stroke-width="2"/>
+            <path d="M188 51 L195 56 L188 61" fill="none" stroke="#4de0b2" stroke-width="2"/>
+            <!-- Split tracks -->
+            <rect x="202" y="30" width="118" height="24" rx="7" fill="#162723"/>
+            <text x="212" y="45" fill="#edf6f3" font-size="9.5">Track 01 (00:00 → 04:12)</text>
+            <rect x="202" y="59" width="118" height="24" rx="7" fill="#13342c" stroke="#4de0b2" stroke-width="0.9"/>
+            <text x="212" y="74" fill="#4de0b2" font-size="9.5" font-weight="700">Track 02 (04:12 → 08:45)</text>
+            <rect x="202" y="88" width="118" height="24" rx="7" fill="#162723"/>
+            <text x="212" y="103" fill="#edf6f3" font-size="9.5">Track 03 (08:45 → 13:10)</text>
+            <!-- Bottom info -->
+            <rect x="40" y="128" width="280" height="56" rx="12" fill="#0d1715" stroke="#233934"/>
+            <text x="54" y="149" fill="#edf6f3" font-size="10.5" font-weight="700">Tách track ảo mượt bằng ClippingConfiguration</text>
+            <text x="54" y="168" fill="#94aea7" font-size="9.5">Hỗ trợ tải Offline dùng chung 1 file đĩa gốc &amp; lời riêng từng bài</text>
+          </svg>
+          <div class="feature-meta">
+            <h4>CUE Sheet nguyên đĩa (FLAC / WAV / APE)</h4>
+            <p>Tự đọc file <code>.cue</code> hoặc CUESHEET nhúng trong FLAC trên máy, Cloud và Web Studio. Tua chính xác từng mili-giây.</p>
+          </div>
+        </div>
+
+        <!-- Card 5: Web Studio PC -->
+        <div class="feature-card">
+          <svg viewBox="0 0 360 220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Music-C Web Studio trên máy tính">
+            <rect width="360" height="220" fill="#09100f"/>
+            <rect x="18" y="16" width="324" height="188" rx="12" fill="#0e1715" stroke="#2c4740" stroke-width="1.5"/>
+            <!-- Browser top bar -->
+            <rect x="18" y="16" width="324" height="26" rx="12" fill="#172724"/>
+            <circle cx="34" cy="29" r="4" fill="#ff7b7b"/>
+            <circle cx="48" cy="29" r="4" fill="#f7c948"/>
+            <circle cx="62" cy="29" r="4" fill="#4de0b2"/>
+            <text x="185" y="33" fill="#94aea7" font-size="9" text-anchor="middle">https://&lt;ban&gt;.github.io/Music-C/studio.html</text>
+            <!-- Sidebar -->
+            <rect x="28" y="52" width="84" height="140" rx="8" fill="#13211e"/>
+            <text x="38" y="72" fill="#4de0b2" font-size="9.5" font-weight="700">Web Studio</text>
+            <text x="38" y="92" fill="#edf6f3" font-size="8.5">• Google Drive</text>
+            <text x="38" y="110" fill="#edf6f3" font-size="8.5">• Gom Album</text>
+            <text x="38" y="128" fill="#edf6f3" font-size="8.5">• Tap-Sync LRC</text>
+            <text x="38" y="146" fill="#edf6f3" font-size="8.5">• PEQ Web Audio</text>
+            <!-- Main area -->
+            <rect x="120" y="52" width="210" height="140" rx="8" fill="#13211e"/>
+            <text x="134" y="72" fill="#edf6f3" font-size="10" font-weight="700">Biên tập Karaoke &amp; Tạo CUE Sheet</text>
+            <rect x="134" y="84" width="182" height="22" rx="6" fill="#0c1513"/>
+            <text x="142" y="98" fill="#4de0b2" font-size="8.5">[00:12.45] Dòng lời đã đồng bộ nhịp...</text>
+            <rect x="134" y="114" width="86" height="24" rx="6" fill="#4de0b2"/>
+            <text x="177" y="130" fill="#05231a" font-size="9" font-weight="700" text-anchor="middle">Gõ Nhịp (Space)</text>
+            <rect x="228" y="114" width="88" height="24" rx="6" fill="#1b332d" stroke="#4de0b2"/>
+            <text x="272" y="130" fill="#4de0b2" font-size="9" text-anchor="middle">Đồng bộ TV/Phone</text>
+            <text x="134" y="168" fill="#94aea7" font-size="8.5">Chạy trực tiếp trên trình duyệt PC (cài được PWA)</text>
+          </svg>
+          <div class="feature-meta">
+            <h4>Web Studio PC (PWA) &amp; Đồng bộ E2E</h4>
+            <p>Nghe Drive/CUE trên máy tính, gõ phím Space để làm Karaoke Tap-Sync, gom nhiều thư mục nhỏ thành 1 Album lớn rồi đồng bộ về điện thoại.</p>
+          </div>
+        </div>
+
+        <!-- Card 6: Android TV & QR -->
+        <div class="feature-card">
+          <svg viewBox="0 0 360 220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Giao diện Android TV và ghép đôi QR">
+            <rect width="360" height="220" fill="#09100f"/>
+            <!-- TV Screen -->
+            <rect x="24" y="20" width="312" height="164" rx="12" fill="#0c1513" stroke="#304b44" stroke-width="2.5"/>
+            <rect x="140" y="184" width="80" height="8" rx="4" fill="#283d38"/>
+            <rect x="115" y="192" width="130" height="6" rx="3" fill="#1e2f2b"/>
+            <!-- TV Content -->
+            <rect x="42" y="38" width="96" height="96" rx="12" fill="#193c33" stroke="#4de0b2" stroke-width="1.2"/>
+            <text x="90" y="90" fill="#4de0b2" font-size="11" font-weight="700" text-anchor="middle">BÌA ĐĨA 4K</text>
+            <text x="156" y="58" fill="#edf6f3" font-size="13" font-weight="700">Phòng Khách Karaoke</text>
+            <text x="156" y="82" fill="#4de0b2" font-size="11.5" font-weight="600">♪ Nhưng thôi nhắc lại chỉ đau lòng</text>
+            <text x="156" y="102" fill="#89a59e" font-size="10">Chữ to rõ cho màn hình TV • Điều khiển D-Pad</text>
+            <!-- QR Badge -->
+            <rect x="156" y="118" width="160" height="44" rx="8" fill="#152622" stroke="#28423b"/>
+            <rect x="166" y="126" width="28" height="28" rx="4" fill="#edf6f3"/>
+            <rect x="170" y="130" width="8" height="8" fill="#09100f"/>
+            <rect x="182" y="130" width="8" height="8" fill="#09100f"/>
+            <rect x="170" y="142" width="8" height="8" fill="#09100f"/>
+            <text x="204" y="139" fill="#edf6f3" font-size="9.5" font-weight="700">Quét mã QR ghép đôi</text>
+            <text x="204" y="152" fill="#94aea7" font-size="8">Không cần gõ mật khẩu trên TV</text>
+          </svg>
+          <div class="feature-meta">
+            <h4>Android TV / Google TV (1 APK dùng chung)</h4>
+            <p>Giao diện phòng khách 10-foot điều khiển bằng remote D-Pad, hát Karaoke chữ lớn và ghép đôi đăng nhập bằng mã QR từ điện thoại.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 2: CHOOSE METHOD -->
+    <section id="chon-phuong-an">
+      <div class="sec-head">
+        <span class="step-num">2</span>
+        <h2>Chọn phương án phù hợp nhất với bạn (3 mức độ)</h2>
+      </div>
+      <div class="grid-3">
+        <div class="mini-card">
+          <span class="tag">Mức 1 • Dễ nhất (1 phút)</span>
+          <h4>Dùng ngay APK có sẵn</h4>
+          <p>Không cần GitHub, không cần code. Chỉ dùng Link chia sẻ công khai, NAS/USB, Backup JSON và tự nhập AI Key riêng.</p>
+        </div>
+        <div class="mini-card">
+          <span class="tag gold">Mức 2 • Khuyên dùng (5 phút)</span>
+          <h4>Tự build trên mây bằng GitHub</h4>
+          <p><strong>Không cài Android Studio/JDK!</strong> Chỉ cần tài khoản GitHub: bấm Fork → điền Secrets (nếu cần) → bấm <strong>Run workflow</strong> là có APK riêng + Web Studio riêng.</p>
+        </div>
+        <div class="mini-card">
+          <span class="tag blue">Mức 3 • Chuyên sâu</span>
+          <h4>Tự build trên máy tính</h4>
+          <p>Dành cho lập trình viên muốn chỉnh sửa code Kotlin/UI sâu hơn trên Android Studio và tự ký Keystore cục bộ.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: OPTION 1 -->
+    <section id="cach-nhanh">
+      <div class="sec-head">
+        <span class="step-num alt">3</span>
+        <h2>Cách 1 — Người dùng phổ thông dùng ngay (0 cài đặt)</h2>
+      </div>
+      <p>Nếu bạn tải thẳng APK phát hành chính thức và muốn dữ liệu hoàn toàn tách biệt khỏi tác giả:</p>
+      <ol>
+        <li><strong>Nghe Cloud không cần đăng nhập OAuth:</strong> Vào <strong>Nguồn Cloud → Thêm Link</strong>, dán link chia sẻ công khai Google Drive / OneDrive / MEGA / MediaFire / Fshare.</li>
+        <li><strong>Lưu trữ cấu hình riêng trên máy:</strong> Vào <strong>Cài đặt → Sao lưu &amp; Khôi phục (JSON)</strong> để xuất/nhập thư viện &amp; EQ bất kỳ lúc nào.</li>
+        <li><strong>Web Studio dùng Client ID riêng:</strong> Trên Web Studio (<code>studio.html</code>), bấm vào biểu tượng cài đặt Google Drive để dán Client ID Web của riêng bạn (lưu cục bộ trên trình duyệt).</li>
+      </ol>
+    </section>
+
+    <!-- SECTION 4: GITHUB ACTIONS ONE-CLICK CLOUD BUILD -->
+    <section id="github-actions">
+      <div class="sec-head">
+        <span class="step-num gold">4</span>
+        <h2>Cách 2 — Tự triển khai tối giản bằng GitHub Actions (Không cần cài gì trên máy!)</h2>
+      </div>
+      <p>Đây là phương án tối ưu nhất nếu bạn muốn có <strong>bản APK riêng, Web Studio riêng và link OTA riêng</strong> mà không phải cài Android Studio hay gõ lệnh phức tạp (thậm chí làm được ngay trên trình duyệt điện thoại):</p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 860 135" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Quy trình 4 bước tự build trên GitHub Actions">
+          <rect width="860" height="135" rx="14" fill="#0b1312"/>
+          <rect x="18" y="24" width="185" height="86" rx="12" fill="#13221e" stroke="#4de0b2" stroke-width="1.3"/>
+          <text x="110" y="52" fill="#4de0b2" font-size="12" font-weight="700" text-anchor="middle">1. Bấm FORK Repo</text>
+          <text x="110" y="74" fill="#edf6f3" font-size="11" text-anchor="middle">Tạo bản sao về GitHub</text>
+          <text x="110" y="92" fill="#94aea7" font-size="10.5" text-anchor="middle">của chính bạn (10 giây)</text>
+
+          <path d="M208 67 L228 67" stroke="#4de0b2" stroke-width="2"/>
+          <rect x="232" y="24" width="195" height="86" rx="12" fill="#13221e" stroke="#2c4a42"/>
+          <text x="329" y="52" fill="#f7c948" font-size="12" font-weight="700" text-anchor="middle">2. Thêm Secrets (Tùy chọn)</text>
+          <text x="329" y="74" fill="#edf6f3" font-size="11" text-anchor="middle">Dán Supabase / Google ID</text>
+          <text x="329" y="92" fill="#94aea7" font-size="10.5" text-anchor="middle">trong Settings → Secrets</text>
+
+          <path d="M432 67 L452 67" stroke="#4de0b2" stroke-width="2"/>
+          <rect x="456" y="24" width="195" height="86" rx="12" fill="#13221e" stroke="#4de0b2" stroke-width="1.3"/>
+          <text x="553" y="52" fill="#4de0b2" font-size="12" font-weight="700" text-anchor="middle">3. Bấm RUN WORKFLOW</text>
+          <text x="553" y="74" fill="#edf6f3" font-size="11" text-anchor="middle">Tab Actions → Tự build</text>
+          <text x="553" y="92" fill="#94aea7" font-size="10.5" text-anchor="middle">APK trên máy chủ GitHub</text>
+
+          <path d="M656 67 L676 67" stroke="#4de0b2" stroke-width="2"/>
+          <rect x="680" y="24" width="162" height="86" rx="12" fill="#172d27" stroke="#4de0b2" stroke-width="1.5"/>
+          <text x="761" y="52" fill="#4de0b2" font-size="12" font-weight="700" text-anchor="middle">4. Tải APK &amp; Web</text>
+          <text x="761" y="74" fill="#edf6f3" font-size="11" text-anchor="middle">Tải từ mục Releases</text>
+          <text x="761" y="92" fill="#94aea7" font-size="10.5" text-anchor="middle">+ Bật GitHub Pages</text>
+        </svg>
+      </div>
+
+      <ol>
+        <li><strong>Bước 1 — Fork Repo:</strong> Đăng nhập GitHub, mở repo Music-C và bấm <strong>Fork</strong> về tài khoản của bạn.</li>
+        <li><strong>Bước 2 — Điền Secrets (nếu dùng Cloud riêng):</strong> Vào repo vừa fork → <strong>Settings → Secrets and variables → Actions → New repository secret</strong>. Dùng <a href="#wizard">Công cụ ở Mục 5</a> bên dưới để biết chính xác tên các Secret cần thêm (nếu bỏ trống hết vẫn build ra APK hoàn chỉnh dùng được ngay!).</li>
+        <li><strong>Bước 3 — Bấm nút Build tự động:</strong> Vào tab <strong>Actions</strong> trên GitHub (bấm <em>I understand my workflows, go ahead and enable them</em> nếu GitHub hỏi) → chọn workflow <strong>Self-Host Build &amp; Release APK</strong> → bấm <strong>Run workflow</strong>.</li>
+        <li><strong>Bước 4 — Nhận thành quả sau ~5 phút:</strong> Vào mục <strong>Releases</strong> ở trang chủ repo của bạn để tải file <code>Music-C-v2.5.2.apk</code> cài lên điện thoại/TV. Đồng thời vào <strong>Settings → Pages</strong> chọn Branch <code>main</code>, thư mục <code>/docs</code> để bật Web Studio riêng!</li>
+      </ol>
+    </section>
+
+    <!-- SECTION 5: INTERACTIVE CONFIG WIZARD -->
+    <section id="wizard">
+      <div class="sec-head">
+        <span class="step-num">5</span>
+        <h2>Công cụ tạo cấu hình 1 chạm (Setup Wizard)</h2>
+      </div>
+      <p>Nhập thông tin của bạn vào các ô dưới đây (có thể bỏ trống các ô chưa dùng). Công cụ chạy 100% trên trình duyệt, không gửi dữ liệu đi đâu và tự sinh sẵn mọi cấu hình chuẩn xác để bạn copy:</p>
+
+      <div class="wizard-grid">
+        <div class="field">
+          <label for="w-user">Tên tài khoản GitHub (Username)</label>
+          <input id="w-user" type="text" placeholder="vi-du-user" value="ten-github-cua-ban" oninput="updateWizard()" />
+        </div>
+        <div class="field">
+          <label for="w-repo">Tên Repo trên GitHub</label>
+          <input id="w-repo" type="text" placeholder="Music-C" value="Music-C" oninput="updateWizard()" />
+        </div>
+        <div class="field">
+          <label for="w-supa-url">Supabase Project URL (tùy chọn)</label>
+          <input id="w-supa-url" type="text" placeholder="https://xxxx.supabase.co" oninput="updateWizard()" />
+        </div>
+        <div class="field">
+          <label for="w-supa-key">Supabase Publishable / Anon Key (tùy chọn)</label>
+          <input id="w-supa-key" type="text" placeholder="sb_publishable_..." oninput="updateWizard()" />
+        </div>
+        <div class="field">
+          <label for="w-g-android">Google Android OAuth Client ID (tùy chọn)</label>
+          <input id="w-g-android" type="text" placeholder="123456-xxx.apps.googleusercontent.com" oninput="updateWizard()" />
+        </div>
+        <div class="field">
+          <label for="w-g-web">Google Web Client ID cho Web Studio (tùy chọn)</label>
+          <input id="w-g-web" type="text" placeholder="123456-web.apps.googleusercontent.com" oninput="updateWizard()" />
+        </div>
+      </div>
+
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" onclick="switchTab(this, 'pane-secrets')">1. GitHub Actions Secrets</button>
+        <button class="tab-btn" onclick="switchTab(this, 'pane-redirects')">2. URL cần dán vào Supabase &amp; Google</button>
+        <button class="tab-btn" onclick="switchTab(this, 'pane-studio')">3. Sửa docs/studio.js</button>
+        <button class="tab-btn" onclick="switchTab(this, 'pane-local')">4. File local.properties</button>
+      </div>
+
+      <div id="pane-secrets" class="tab-pane active">
+        <div class="code-wrap">
+          <div class="code-bar"><span>Repo → Settings → Secrets and variables → Actions</span><button class="copy-btn" onclick="copyCode(this)">Sao chép</button></div>
+          <pre><code id="out-secrets"></code></pre>
+        </div>
+      </div>
+
+      <div id="pane-redirects" class="tab-pane">
+        <div class="code-wrap">
+          <div class="code-bar"><span>Redirect URLs &amp; Origins cần khai báo</span><button class="copy-btn" onclick="copyCode(this)">Sao chép</button></div>
+          <pre><code id="out-redirects"></code></pre>
+        </div>
+      </div>
+
+      <div id="pane-studio" class="tab-pane">
+        <div class="code-wrap">
+          <div class="code-bar"><span>Thay các dòng đầu trong docs/studio.js</span><button class="copy-btn" onclick="copyCode(this)">Sao chép</button></div>
+          <pre><code id="out-studio"></code></pre>
+        </div>
+      </div>
+
+      <div id="pane-local" class="tab-pane">
+        <div class="code-wrap">
+          <div class="code-bar"><span>Dán vào file local.properties (nếu tự build trên PC)</span><button class="copy-btn" onclick="copyCode(this)">Sao chép</button></div>
+          <pre><code id="out-local"></code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 6: OAUTH & SUPABASE DETAILS -->
+    <section id="oauth-supabase">
+      <div class="sec-head">
+        <span class="step-num">6</span>
+        <h2>Cách lấy khóa Google Drive &amp; Supabase riêng (Khi cần dùng Cloud cá nhân)</h2>
+      </div>
+
+      <h3>6.1. Google Cloud Console (Đăng nhập Google Drive riêng tư)</h3>
+      <ol>
+        <li>Vào <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a> → Tạo Project mới → vào <strong>APIs &amp; Services → Library</strong> bật <strong>Google Drive API</strong>.</li>
+        <li>Vào <strong>Google Auth Platform / OAuth consent screen</strong>: chọn <strong>External</strong>, thêm scope <code>https://www.googleapis.com/auth/drive.readonly</code> và <strong>BẮT BUỘC thêm email của bạn vào Test users</strong> (Audience).</li>
+        <li>Vào <strong>Clients → Create OAuth client ID</strong> → chọn <strong>Android</strong> → Package name: <code>com.cloudpulse.music</code> → dán mã SHA-1 của Keystore bạn dùng.</li>
+        <li>Mở lại Android Client vừa tạo → <strong>Advanced settings</strong> → tích chọn <strong>Enable custom URI scheme</strong> → Save.</li>
+      </ol>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 860 220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Hai điểm bắt buộc trên Google Cloud Console">
+          <rect width="860" height="220" rx="14" fill="#0b1312"/>
+          <rect x="20" y="18" width="390" height="184" rx="12" fill="#13201d" stroke="#28423b"/>
+          <text x="38" y="44" fill="#4de0b2" font-size="12.5" font-weight="700">1. Audience → Test Users</text>
+          <rect x="38" y="60" width="354" height="32" rx="8" fill="#0d1715" stroke="#233934"/>
+          <text x="50" y="80" fill="#edf6f3" font-size="11.5">Publishing status: <tspan fill="#f7c948" font-weight="700">Testing</tspan></text>
+          <rect x="38" y="102" width="354" height="84" rx="8" fill="#0d1715" stroke="#233934"/>
+          <text x="50" y="124" fill="#94aea7" font-size="11">Thêm email Google của bạn vào Test Users</text>
+          <rect x="50" y="136" width="210" height="24" rx="6" fill="#19332b" stroke="#4de0b2"/>
+          <text x="60" y="152" fill="#edf6f3" font-size="11">email_cua_ban@gmail.com</text>
+
+          <rect x="440" y="18" width="400" height="184" rx="12" fill="#13201d" stroke="#28423b"/>
+          <text x="458" y="44" fill="#6ec6ff" font-size="12.5" font-weight="700">2. Android Client → Advanced settings</text>
+          <text x="458" y="70" fill="#94aea7" font-size="11">Package: <tspan fill="#edf6f3">com.cloudpulse.music</tspan></text>
+          <text x="458" y="92" fill="#94aea7" font-size="11">SHA-1: <tspan fill="#edf6f3">Lấy từ Keystore của bạn</tspan></text>
+          <rect x="458" y="114" width="364" height="46" rx="8" fill="rgba(77, 224, 178, 0.12)" stroke="#4de0b2" stroke-width="1.4"/>
+          <rect x="470" y="128" width="16" height="16" rx="4" fill="#4de0b2"/>
+          <path d="M473 136 L477 140 L483 132" stroke="#05231a" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+          <text x="496" y="141" fill="#edf6f3" font-size="12" font-weight="700">Enable custom URI scheme (BẮT BUỘC)</text>
+          <text x="458" y="182" fill="#94aea7" font-size="10.5">Thiếu 1 trong 2 bước này → Google báo Access blocked!</text>
+        </svg>
+      </div>
+
+      <h3>6.2. Supabase (Đồng bộ thư viện, Lyrics &amp; Vault mã hóa E2E)</h3>
+      <ol>
+        <li>Tạo project miễn phí trên <a href="https://supabase.com/dashboard" target="_blank" rel="noopener">Supabase Dashboard</a> → lấy <code>Project URL</code> và <code>Publishable/Anon key</code>.</li>
+        <li>Vào <strong>Authentication → URL Configuration</strong> dán <strong>Site URL</strong> và <strong>Redirect URLs</strong> từ Tab 2 của Công cụ Mục 5.</li>
+        <li>Vào <strong>SQL Editor</strong> chạy file <code>scripts/supabase_track_lyrics.sql</code> trong repo và bật RLS (<code>auth.uid() = user_id</code>) cho các bảng đồng bộ.</li>
+      </ol>
+    </section>
+
+    <!-- SECTION 7: LOCAL BUILD -->
+    <section id="build-local">
+      <div class="sec-head">
+        <span class="step-num alt">7</span>
+        <h2>Cách 3 — Tự build trên máy tính cá nhân (Dành cho lập trình viên)</h2>
+      </div>
+      <p>Nếu bạn muốn tự biên dịch trên Windows/macOS với Android Studio &amp; JDK 17:</p>
+      <div class="code-wrap">
+        <div class="code-bar"><span>PowerShell (Windows) — Tạo Keystore &amp; Build APK Release</span><button class="copy-btn" onclick="copyCode(this)">Sao chép</button></div>
+        <pre><code># 1. Tạo Keystore ký APK cố định (chỉ làm 1 lần, tuyệt đối không commit lên Git!)
+keytool -genkeypair -v -keystore music-c-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias music-c
+
+# 2. Lấy mã SHA-1 để dán lên Google Cloud Console
+keytool -list -v -keystore music-c-release.jks -alias music-c
+
+# 3. Chạy Unit Test &amp; đóng gói APK Release vào thư mục dist/
+.\gradlew.bat :app:testDebugUnitTest --max-workers=2
+.\scripts\build_github_release.ps1 -Changelog "- Bản build cá nhân hóa"</code></pre>
+      </div>
+      <div class="callout tip">
+        <strong class="label">Mẹo cho GitHub Actions khi muốn giữ Keystore cố định để cập nhật OTA</strong>
+        Chuyển file <code>music-c-release.jks</code> thành chuỗi Base64 (PowerShell: <code>[Convert]::ToBase64String([IO.File]::ReadAllBytes("music-c-release.jks")) | Set-Clipboard</code>) rồi lưu vào GitHub Secret tên <code>RELEASE_KEYSTORE_BASE64</code> cùng 3 secret mật khẩu/alias. Từ đó mọi bản build trên GitHub Actions đều ký chung 1 chữ ký, cài đè OTA cực mượt!
+      </div>
+    </section>
+
+    <!-- SECTION 8: FAQ -->
+    <section id="faq">
+      <div class="sec-head">
+        <span class="step-num alt">✓</span>
+        <h2>Checklist Bảo mật &amp; Xử lý các lỗi hay gặp</h2>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Triệu chứng / Lỗi</th>
+              <th>Nguyên nhân phổ biến</th>
+              <th>Cách khắc phục nhanh</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>Access blocked: verification</code></td>
+              <td>Quên thêm email vào mục <strong>Test users</strong> trên Google Cloud Console.</td>
+              <td>Vào Google Auth Platform → Audience → thêm email vào Test users.</td>
+            </tr>
+            <tr>
+              <td><code>Custom URI scheme is not enabled</code></td>
+              <td>Chưa tích ô cho phép URI scheme trên Android OAuth Client.</td>
+              <td>Mở lại Android Client → Advanced settings → tích <strong>Enable custom URI scheme</strong>.</td>
+            </tr>
+            <tr>
+              <td>Bấm link xác nhận email Supabase bị lỗi <code>localhost:3000</code></td>
+              <td>Chưa đổi Site URL &amp; Redirect URLs trong Supabase Dashboard.</td>
+              <td>Đặt Site URL là <code>com.cloudpulse.music://auth-callback</code> và thêm link <code>auth-confirmed.html</code>.</td>
+            </tr>
+            <tr>
+              <td>Không cài đè được APK mới lên bản cũ</td>
+              <td>Khác chữ ký Keystore (ví dụ bản tác giả vs bản tự build).</td>
+              <td>Xuất Sao lưu JSON ở app cũ → gỡ app cũ → cài APK mới → nhập lại JSON.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout danger">
+        <strong class="label">Checklist trước khi chia sẻ repo hoặc gửi APK cho bạn bè</strong>
+        <ul>
+          <li>Tuyệt đối không commit <code>local.properties</code>, <code>*.jks</code>, <code>GITHUB_TOKEN</code> hay <code>SUPABASE_SERVICE_ROLE_KEY</code> lên GitHub.</li>
+          <li>Lưu dự phòng file <code>music-c-release.jks</code> và mật khẩu ở nơi an toàn để giữ khả năng cập nhật đè OTA lâu dài.</li>
+        </ul>
+      </div>
+    </section>
+
+    <footer class="footer">
+      Music-C Self-Hosting &amp; Feature Guide · Thiết kế độc lập 100% (Standalone HTML + SVG + Interactive Config Wizard).
+    </footer>
+  </div>
+
+  <script>
+    function copyCode(btn) {
+      const pre = btn.closest('.code-wrap').querySelector('pre');
+      if (!pre) return;
+      navigator.clipboard.writeText(pre.innerText).then(() => {
+        const old = btn.textContent;
+        btn.textContent = 'Đã chép ✓';
+        btn.style.color = '#4de0b2';
+        setTimeout(() => {
+          btn.textContent = old;
+          btn.style.color = '';
+        }, 1600);
+      });
+    }
+
+    function switchTab(btn, paneId) {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById(paneId).classList.add('active');
+    }
+
+    function val(id, fallback) {
+      const v = (document.getElementById(id)?.value || '').trim();
+      return v || fallback;
+    }
+
+    function updateWizard() {
+      const user = val('w-user', 'ten-github-cua-ban');
+      const repo = val('w-repo', 'Music-C');
+      const supaUrl = val('w-supa-url', '');
+      const supaKey = val('w-supa-key', '');
+      const gAndroid = val('w-g-android', '');
+      const gWeb = val('w-g-web', '');
+
+      const pagesBase = `https://${user}.github.io/${repo}`;
+
+      document.getElementById('out-secrets').textContent =
+`# Thêm các Secret sau trong GitHub Repo -> Settings -> Secrets and variables -> Actions
+# (Bỏ qua dòng nào bạn chưa dùng, workflow vẫn build bình thường!)
+
+APP_AUTHOR=${user}
+SUPABASE_URL=${supaUrl || '<để trống nếu chưa dùng Cloud Sync>'}
+SUPABASE_PUBLISHABLE_KEY=${supaKey || '<để trống nếu chưa dùng Cloud Sync>'}
+GOOGLE_OAUTH_CLIENT_ID=${gAndroid || '<để trống nếu chỉ dùng link Drive công khai>'}
+
+# (Tùy chọn nâng cao để giữ 1 chữ ký cố định cho các lần cập nhật OTA sau):
+# RELEASE_KEYSTORE_BASE64=<chuỗi base64 của file music-c-release.jks>
+# RELEASE_STORE_PASSWORD=<mật khẩu keystore>
+# RELEASE_KEY_ALIAS=music-c
+# RELEASE_KEY_PASSWORD=<mật khẩu alias>`;
+
+      document.getElementById('out-redirects').textContent =
+`[1] Dán vào Supabase Dashboard -> Authentication -> URL Configuration:
+- Site URL:
+  com.cloudpulse.music://auth-callback
+- Redirect URLs (thêm cả 2 dòng):
+  com.cloudpulse.music://auth-callback
+  ${pagesBase}/auth-confirmed.html
+
+[2] Dán vào Google Cloud Console (Web Client ID cho Web Studio):
+- Authorized JavaScript origins:
+  https://${user}.github.io
+
+[3] URL Web Studio của riêng bạn sau khi bật GitHub Pages (/docs):
+  ${pagesBase}/studio.html`;
+
+      document.getElementById('out-studio').textContent =
+`const SUPABASE_URL = '${supaUrl || 'https://<your-project-ref>.supabase.co'}';
+const SUPABASE_KEY = '${supaKey || '<your-supabase-publishable-key>'}';
+...
+const DEFAULT_GOOGLE_WEB_CLIENT_ID = '${gWeb || '<your-web-client-id>.apps.googleusercontent.com'}';`;
+
+      document.getElementById('out-local').textContent =
+`sdk.dir=C\\:\\\\Users\\\\<USER>\\\\AppData\\\\Local\\\\Android\\\\Sdk
+
+SUPABASE_URL=${supaUrl}
+SUPABASE_PUBLISHABLE_KEY=${supaKey}
+GOOGLE_OAUTH_CLIENT_ID=${gAndroid}
+
+APP_AUTHOR=${user}
+APP_GITHUB_URL=https://github.com/${user}/${repo}
+GITHUB_RELEASES_REPO=${user}/${repo}
+
+RELEASE_STORE_FILE=music-c-release.jks
+RELEASE_STORE_PASSWORD=<mat_khau_keystore>
+RELEASE_KEY_ALIAS=music-c
+RELEASE_KEY_PASSWORD=<mat_khau_alias>`;
+    }
+
+    updateWizard();
+  </script>
+</body>
+</html>
