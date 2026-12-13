@@ -562,6 +562,7 @@ fun EqualizerScreen(
           onPreampWithoutRgChange = audioEqController::setPreampWithoutRg,
           onPreventClippingChange = audioEqController::setPreventClipping,
           onBalanceChange = audioEqController::setBalance,
+          onMonoDownmixChange = audioEqController::setMonoDownmix,
           onCrossfeedEnabledChange = audioEqController::setCrossfeedEnabled,
           onCrossfeedLevelChange = audioEqController::setCrossfeedLevel
         )
@@ -612,11 +613,30 @@ fun EqualizerScreen(
             Spacer(Modifier.height(4.dp))
 
             if (isPeqMode) {
-              Text(
-                text = "Đang chạy Biquad 64-bit trực tiếp (PK / LS / HS) • Preamp ${formatExactDb(eqState.preampDb)} • Chạm band để chỉnh tay",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+              ) {
+                Text(
+                  text = "Đang chạy Biquad 64-bit trực tiếp (PK / LS / HS) • Preamp ${formatExactDb(eqState.preampDb)}",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.weight(1f)
+                )
+                FilledTonalButton(
+                  onClick = {
+                    val rec = audioEqController.applyAutoPeqPreamp()
+                    onShowMessage("Đã tự tính Preamp chống clipping: ${formatExactDb(rec)}")
+                  },
+                  enabled = eqState.enabled,
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                  Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(14.dp))
+                  Spacer(Modifier.width(4.dp))
+                  Text("Auto Preamp", style = MaterialTheme.typography.labelSmall)
+                }
+              }
               eqState.peqBands.forEachIndexed { index, band ->
                 Row(
                   modifier = Modifier
@@ -877,6 +897,7 @@ private fun AudiophileDspCard(
   onPreampWithoutRgChange: (Float) -> Unit,
   onPreventClippingChange: (Boolean) -> Unit,
   onBalanceChange: (Float) -> Unit,
+  onMonoDownmixChange: (Boolean) -> Unit,
   onCrossfeedEnabledChange: (Boolean) -> Unit,
   onCrossfeedLevelChange: (CrossfeedLevel) -> Unit
 ) {
@@ -988,7 +1009,30 @@ private fun AudiophileDspCard(
         }
       }
 
-      // Crossfeed
+      // Mono downmix toggle
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "Chế độ Mono (Gộp L + R)",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold
+          )
+          Text(
+            text = "Gộp 2 kênh thành Mono trước khi chỉnh Balance L/R (hữu ích khi nghe 1 bên tai nghe).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        }
+        Switch(
+          checked = settings.monoDownmix,
+          onCheckedChange = onMonoDownmixChange
+        )
+      }
+
+      // BS2B Headphone Crossfeed
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
@@ -1002,28 +1046,38 @@ private fun AudiophileDspCard(
         Spacer(Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f)) {
           Text(
-            text = "Crossfeed tai nghe",
+            text = "Crossfeed tai nghe (BS2B 64-bit)",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold
           )
           Text(
-            text = "Trộn chéo L↔R dải thấp (<700 Hz) cho âm trường tự nhiên, giảm mỏi tai. Chỉ áp dụng cho Stereo.",
+            text = if (settings.monoDownmix) {
+              "Tạm bỏ qua khi đang bật chế độ Mono."
+            } else {
+              "Bauer Stereophonic-to-Binaural (không phồng bass mono): ${settings.crossfeedLevel.bs2bName}."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
           )
         }
         Switch(
           checked = settings.crossfeedEnabled,
-          onCheckedChange = onCrossfeedEnabledChange
+          onCheckedChange = onCrossfeedEnabledChange,
+          enabled = !settings.monoDownmix
         )
       }
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
         CrossfeedLevel.entries.forEach { level ->
           FilterChip(
             selected = settings.crossfeedLevel == level,
             onClick = { onCrossfeedLevelChange(level) },
-            enabled = settings.crossfeedEnabled,
-            label = { Text(level.label) }
+            enabled = settings.crossfeedEnabled && !settings.monoDownmix,
+            label = { Text("${level.label} · ${level.bs2bName.substringBefore(" (")}") }
           )
         }
       }

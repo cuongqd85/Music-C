@@ -115,13 +115,14 @@ class PlaybackPreferences(private val appContext: Context) {
     )
   }
 
-  /** ReplayGain (Track/Album) + L/R Balance + Headphone Crossfeed settings for the 64-bit DSP. */
+  /** ReplayGain (Track/Album) + L/R Balance + Mono downmix + BS2B Crossfeed settings for the 64-bit DSP. */
   val audiophileDspSettingsFlow: Flow<AudiophileDspSettings> = appContext.playbackDataStore.data.map { prefs ->
     AudiophileDspSettings(
       replayGainMode = ReplayGainMode.fromDb(prefs[KEY_RG_MODE]),
       preampWithoutRgDb = prefs[KEY_RG_PREAMP_NO_TAG_DB] ?: 0f,
       preventClipping = prefs[KEY_RG_PREVENT_CLIPPING] ?: true,
       balance = prefs[KEY_DSP_BALANCE] ?: 0f,
+      monoDownmix = prefs[KEY_MONO_DOWNMIX] ?: false,
       crossfeedEnabled = prefs[KEY_CROSSFEED_ENABLED] ?: false,
       crossfeedLevel = CrossfeedLevel.fromDb(prefs[KEY_CROSSFEED_LEVEL])
     ).sanitized()
@@ -239,16 +240,23 @@ class PlaybackPreferences(private val appContext: Context) {
     }
   }
 
-  /** Local-only (not part of Cloud Sync `user_settings`), so `settings_updated_at` is untouched. */
-  suspend fun saveAudiophileDspSettings(settings: AudiophileDspSettings) {
+  /** Persists Audiophile DSP settings (BS2B Crossfeed, Balance, Mono, ReplayGain) and bumps settings sync timestamp when [updatedAtEpochMs] is provided. */
+  suspend fun saveAudiophileDspSettings(
+    settings: AudiophileDspSettings,
+    updatedAtEpochMs: Long? = System.currentTimeMillis()
+  ) {
     val clean = settings.sanitized()
     appContext.playbackDataStore.edit { prefs ->
       prefs[KEY_RG_MODE] = clean.replayGainMode.dbValue
       prefs[KEY_RG_PREAMP_NO_TAG_DB] = clean.preampWithoutRgDb
       prefs[KEY_RG_PREVENT_CLIPPING] = clean.preventClipping
       prefs[KEY_DSP_BALANCE] = clean.balance
+      prefs[KEY_MONO_DOWNMIX] = clean.monoDownmix
       prefs[KEY_CROSSFEED_ENABLED] = clean.crossfeedEnabled
       prefs[KEY_CROSSFEED_LEVEL] = clean.crossfeedLevel.dbValue
+      if (updatedAtEpochMs != null) {
+        prefs[KEY_SETTINGS_UPDATED_AT] = updatedAtEpochMs
+      }
     }
   }
 
@@ -301,6 +309,7 @@ class PlaybackPreferences(private val appContext: Context) {
     private val KEY_RG_PREAMP_NO_TAG_DB = floatPreferencesKey("dsp_replaygain_preamp_no_tag_db")
     private val KEY_RG_PREVENT_CLIPPING = booleanPreferencesKey("dsp_replaygain_prevent_clipping")
     private val KEY_DSP_BALANCE = floatPreferencesKey("dsp_balance")
+    private val KEY_MONO_DOWNMIX = booleanPreferencesKey("dsp_mono_downmix")
     private val KEY_CROSSFEED_ENABLED = booleanPreferencesKey("dsp_crossfeed_enabled")
     private val KEY_CROSSFEED_LEVEL = stringPreferencesKey("dsp_crossfeed_level")
   }

@@ -72,6 +72,9 @@ class AppContainer(context: Context) {
       manager.onRouteProfilesSynced = { mergedProfiles ->
         audioEqController.applySyncedRouteProfiles(mergedProfiles)
       }
+      manager.onAudiophileSettingsSynced = { syncedAudiophile ->
+        audioEqController.applySyncedAudiophileSettings(syncedAudiophile)
+      }
     }
   }
 

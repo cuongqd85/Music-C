@@ -279,14 +279,26 @@ fun TvSettingsScreen(
             }
 
             item {
+              val audiophileBadges = buildList {
+                if (eqState.audiophile.monoDownmix) add("Mono")
+                else if (eqState.audiophile.crossfeedEnabled) add("BS2B ${eqState.audiophile.crossfeedLevel.label}")
+                if (kotlin.math.abs(eqState.audiophile.balance) >= 0.01f) {
+                  add(com.cloudpulse.music.audio.BalanceMath.formatLabel(eqState.audiophile.balance))
+                }
+              }
+              val audiophileSuffix = if (audiophileBadges.isNotEmpty()) {
+                " • DSP đồng bộ: ${audiophileBadges.joinToString(" · ")}"
+              } else {
+                ""
+              }
               TvSettingsCard(
                 icon = Icons.Rounded.Equalizer,
                 title = "Tinh chỉnh EQ 10-band, Preamp / Bass / Treble",
-                subtitle = if (eqState.enabled) {
+                subtitle = (if (eqState.enabled) {
                   "Đang bật: ${eqState.activePresetName} (64-bit Biquad + Limiter)"
                 } else {
                   "Đang tắt EQ (Zero-Copy Bypass / Pure Direct) • Tách riêng hoàn toàn với Điện thoại"
-                }
+                }) + audiophileSuffix
               ) {
                 TvToneStepRow("Preamp", eqState.preampDb, { onAdjustPreamp(eqState.preampDb - 1f) }, { onAdjustPreamp(eqState.preampDb + 1f) })
                 TvToneStepRow("Bass", eqState.bassBoostDb, { onAdjustBass(eqState.bassBoostDb - 1f) }, { onAdjustBass(eqState.bassBoostDb + 1f) })

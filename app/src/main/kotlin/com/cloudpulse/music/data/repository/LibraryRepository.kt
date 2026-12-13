@@ -23,6 +23,7 @@ import com.cloudpulse.music.domain.cue.CueAlbumExpander
 import com.cloudpulse.music.domain.cue.CueSheet
 import com.cloudpulse.music.domain.cue.CueSheetMatcher
 import com.cloudpulse.music.domain.cue.CueSheetParser
+import com.cloudpulse.music.domain.cue.FlacEmbeddedCueReader
 import com.cloudpulse.music.domain.cue.ParsedCueEntry
 import com.cloudpulse.music.domain.model.AlbumGroup
 import com.cloudpulse.music.domain.model.CloudProviderType
@@ -411,10 +412,29 @@ class LibraryRepository(
         }
       }
 
-      // Append all regular non-CUE tracks untouched
+      // Append all regular non-CUE tracks, checking large local .flac discs for embedded CUESHEET metadata
       for (entry in rawEntries) {
         if (entry.track.id !in matchedDiscTrackIds) {
-          scanned += entry.track
+          val localFile = entry.file
+          val embeddedSheet = if (
+            localFile != null && FlacEmbeddedCueReader.isLocalCandidate(localFile, entry.track.durationMs)
+          ) {
+            FlacEmbeddedCueReader.readFromLocalFile(
+              file = localFile,
+              fallbackDurationMs = entry.track.durationMs.takeIf { it > 0L }
+            )
+          } else {
+            null
+          }
+          if (embeddedSheet != null) {
+            scanned += CueAlbumExpander.expandLocalDiscTrack(
+              baseTrack = entry.track,
+              sheet = embeddedSheet,
+              totalDiscDurationMs = entry.track.durationMs.takeIf { it > 0L }
+            )
+          } else {
+            scanned += entry.track
+          }
         }
       }
 
@@ -942,7 +962,7 @@ class LibraryRepository(
           )
         )
 
-        val parsedCues = downloadAndParseCues(folderAlbum.cueItems, cueDownloader)
+        val parsedCues = downloadAndParseCues(folderAlbum.cueItems, cueDownloader, folderAlbum.audioItems)
         val tracks = CueAlbumExpander.expandCloudFolder(
           audioItems = folderAlbum.audioItems,
           parsedCues = parsedCues,
@@ -1156,7 +1176,7 @@ class LibraryRepository(
       )
 
       val fallbackArtist = customArtist.ifBlank { "Google Drive (Chia sẻ)" }
-      val parsedCues = downloadAndParseCues(cueItems, cueDownloader)
+      val parsedCues = downloadAndParseCues(cueItems, cueDownloader, audioItems)
       val tracks = CueAlbumExpander.expandCloudFolder(
         audioItems = audioItems,
         parsedCues = parsedCues,
@@ -1282,7 +1302,7 @@ class LibraryRepository(
         )
       )
 
-      val parsedCues = downloadAndParseCues(cueItems, cueDownloader)
+      val parsedCues = downloadAndParseCues(cueItems, cueDownloader, audioItems)
       val tracks = CueAlbumExpander.expandCloudFolder(
         audioItems = audioItems,
         parsedCues = parsedCues,
@@ -1310,14 +1330,47 @@ class LibraryRepository(
 
   private suspend fun downloadAndParseCues(
     cueItems: List<CloudItem>,
-    cueDownloader: (suspend (CloudItem) -> ByteArray?)?
+    cueDownloader: (suspend (CloudItem) -> ByteArray?)?,
+    audioItems: List<CloudItem> = emptyList()
   ): List<ParsedCueEntry> {
-    if (cueItems.isEmpty() || cueDownloader == null) return emptyList()
-    return cueItems.mapNotNull { cueItem ->
+    if (cueDownloader == null) return emptyList()
+    val parsed = cueItems.mapNotNull { cueItem ->
       val bytes = runCatching { cueDownloader(cueItem) }.getOrNull() ?: return@mapNotNull null
       val sheet = CueSheetParser.parse(bytes).getOrNull() ?: return@mapNotNull null
       ParsedCueEntry(cueFileName = cueItem.name, sheet = sheet)
+    }.toMutableList()
+
+    // Fallback: peek header bytes of large full-disc .flac files lacking a sibling .cue for embedded CUESHEET
+    if (audioItems.isNotEmpty()) {
+      val files = audioItems.filterNot { it.isFolder }
+      val coveredRemoteIds = HashSet<String>()
+      for (entry in parsed) {
+        for (refFile in entry.sheet.tracks.map { it.fileName }.distinct()) {
+          CueSheetMatcher.matchAudioItem(
+            cueFileName = entry.cueFileName,
+            referencedFileName = refFile.ifBlank { null },
+            candidates = files,
+            nameOf = { it.name },
+            totalCueFilesInFolder = parsed.size
+          )?.let { coveredRemoteIds += it.remoteId }
+        }
+      }
+
+      val flacCandidates = files
+        .filter { it.remoteId !in coveredRemoteIds && FlacEmbeddedCueReader.isCloudCandidate(it.name, it.sizeBytes) }
+        .take(4)
+
+      for (flacItem in flacCandidates) {
+        val headerBytes = runCatching { cueDownloader(flacItem) }.getOrNull() ?: continue
+        val embeddedSheet = FlacEmbeddedCueReader.parseFromFlacBytes(
+          bytes = headerBytes,
+          fileName = flacItem.name
+        ) ?: continue
+        parsed += ParsedCueEntry(cueFileName = flacItem.name, sheet = embeddedSheet)
+      }
     }
+
+    return parsed
   }
 
   private suspend fun upsertPreservingUserState(incoming: List<TrackEntity>): Pair<List<TrackEntity>, Int> {

@@ -589,6 +589,7 @@ class MultiHostCloudProvider(
       val req = Request.Builder()
         .url(directUrl)
         .header("User-Agent", USER_AGENT)
+        .header("Range", "bytes=0-${(maxBytes - 1).coerceAtLeast(0)}")
         .get()
         .build()
       okHttpClient.newCall(req).execute().use { res ->

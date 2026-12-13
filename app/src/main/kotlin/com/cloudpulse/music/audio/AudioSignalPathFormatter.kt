@@ -107,7 +107,10 @@ object AudioSignalPathFormatter {
         val eqTag = if (config.isParametricEqMode) "64-bit PEQ" else "64-bit EQ"
         add(if (presetName.isNotBlank()) "$eqTag ($presetName)" else eqTag)
       }
-      if (ch == 2 && config.crossfeedEnabled) add("Crossfeed ${config.crossfeedLevel.label}")
+      if (ch >= 2 && config.monoDownmix) add("Mono")
+      if (ch == 2 && !config.monoDownmix && config.crossfeedEnabled) {
+        add("Crossfeed ${config.crossfeedLevel.label} (BS2B ${config.crossfeedLevel.cutoffHz.toInt()} Hz)")
+      }
       if (ch == 2 && config.hasBalance) add("Balance ${BalanceMath.formatLabel(config.balance)}")
     }
   }

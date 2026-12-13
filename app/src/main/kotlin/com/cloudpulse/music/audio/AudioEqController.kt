@@ -216,9 +216,35 @@ class AudioEqController(
 
   fun setBalance(balance: Float) = updateAudiophile { it.copy(balance = balance) }
 
+  fun setMonoDownmix(enabled: Boolean) = updateAudiophile { it.copy(monoDownmix = enabled) }
+
   fun setCrossfeedEnabled(enabled: Boolean) = updateAudiophile { it.copy(crossfeedEnabled = enabled) }
 
   fun setCrossfeedLevel(level: CrossfeedLevel) = updateAudiophile { it.copy(crossfeedLevel = level) }
+
+  /** Applies Audiophile DSP settings pulled from Cloud Sync live without re-triggering a push. */
+  fun applySyncedAudiophileSettings(synced: AudiophileDspSettings) {
+    val clean = synced.sanitized()
+    if (clean == audiophileSettings) return
+    audiophileSettings = clean
+    pushDspConfigAndTelemetry(_state.value)
+  }
+
+  /**
+   * Computes and applies an optimal negative Preamp (dB) for the active PEQ bands so the
+   * composite frequency curve stays below `-0.5 dB` across 20 Hz – 20 kHz (anti-clipping).
+   */
+  fun applyAutoPeqPreamp(): Float {
+    val current = _state.value
+    if (current.peqBands.isEmpty()) return current.preampDb
+    val recommended = HiFiDspCore.recommendPeqPreampDb(
+      peqBands = current.peqBands,
+      sampleRateHz = (runtimeSourceSampleRateHz?.takeIf { it > 0 } ?: 48_000).toDouble(),
+      headroomDb = 0.5
+    )
+    setPreamp(recommended)
+    return recommended
+  }
 
   private fun updateAudiophile(transform: (AudiophileDspSettings) -> AudiophileDspSettings) {
     val next = transform(audiophileSettings).sanitized()
@@ -706,6 +732,7 @@ class AudioEqController(
       enableTpdfDither = pipeline.enableTpdfDither,
       replayGainDb = if (replayGain.isActive) replayGain.gainDb else 0f,
       balance = audiophile.balance,
+      monoDownmix = audiophile.monoDownmix,
       crossfeedEnabled = audiophile.crossfeedEnabled,
       crossfeedLevel = audiophile.crossfeedLevel
     )

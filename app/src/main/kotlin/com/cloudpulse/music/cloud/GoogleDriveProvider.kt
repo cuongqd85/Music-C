@@ -746,6 +746,7 @@ class GoogleDriveProvider(
       val reqBuilder = Request.Builder()
         .url(streamReq.url)
         .header("User-Agent", PUBLIC_STREAM_USER_AGENT)
+        .header("Range", "bytes=0-${(maxBytes - 1).coerceAtLeast(0)}")
         .get()
       streamReq.headers.forEach { (k, v) -> reqBuilder.header(k, v) }
       okHttpClient.newCall(reqBuilder.build()).execute().use { res ->

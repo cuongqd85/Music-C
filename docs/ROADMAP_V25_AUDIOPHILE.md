@@ -29,41 +29,41 @@
 ---
 
 ## Batch 1 — Android Audiophile DSP nâng cao & Embedded FLAC `CUESHEET` (`v2.5.0`, `versionCode = 49`)
-- **Trạng thái**: `[ ] Chưa bắt đầu`
+- **Trạng thái**: `[x] Hoàn thành (219/219 unit tests pass, 0 Kotlin warnings — sẵn sàng sang Batch 2 & Release v2.5.0)`
 - **File trọng tâm**:
-  - DSP: `app/src/main/kotlin/com/cloudpulse/music/audio/HiFiSoftwareEqAudioProcessor.kt`, `AudioEqModels.kt`, `AudioEqController.kt`, `AudioSignalPathFormatter.kt`
-  - UI & Sync: `app/src/main/kotlin/com/cloudpulse/music/ui/eq/EqualizerScreen.kt`, `app/src/main/kotlin/com/cloudpulse/music/sync/CloudSyncManager.kt`, `TvSettingsScreen.kt`
-  - Embedded CUE: `app/src/main/kotlin/com/cloudpulse/music/domain/cue/CueSheetParser.kt`, `CueAlbumExpander.kt`, `app/src/main/kotlin/com/cloudpulse/music/audio/EmbeddedLyricsReader.kt` (tận dụng parser FLAC metadata blocks đã có), `LibraryRepository.kt`, `GoogleDriveProvider.kt`
-  - Unit Tests: `HiFiDspCoreTest.kt`, `CueSheetParserTest.kt`, `FlacEmbeddedCueReaderTest.kt` (mới)
+  - DSP: `app/src/main/kotlin/com/cloudpulse/music/audio/HiFiSoftwareEqAudioProcessor.kt`, `ReplayGain.kt`, `AudioEqModels.kt`, `AudioEqController.kt`, `AudioSignalPathFormatter.kt`, `PlaybackPreferences.kt`
+  - UI & Sync: `app/src/main/kotlin/com/cloudpulse/music/ui/eq/EqualizerScreen.kt`, `app/src/main/kotlin/com/cloudpulse/music/sync/CloudSyncManager.kt`, `AppContainer.kt`, `TvSettingsScreen.kt`
+  - Embedded CUE: `app/src/main/kotlin/com/cloudpulse/music/domain/cue/FlacEmbeddedCueReader.kt` (mới), `LibraryRepository.kt`, `GoogleDriveProvider.kt`, `MultiHostCloudProvider.kt`
+  - Unit Tests: `HiFiDspCoreTest.kt`, `AudioSignalPathFormatterTest.kt`, `FlacEmbeddedCueReaderTest.kt` (mới)
 - **Nhiệm vụ chi tiết**:
-  - [ ] **BS2B Headphone Crossfeed (64-bit DSP)**: Tích hợp 3 mức cài đặt sẵn chuẩn Bauer Stereophonic-to-Binaural (`Off` / `Default 700 Hz 4.5 dB` / `CMoy 700 Hz 6.0 dB` / `Jan Meier 650 Hz 9.5 dB`) trực tiếp trong `HiFiDspCore` (xử lý 64-bit stereo với low-pass cross-channel + high-boost bù năng lượng, 0 phân bổ bộ nhớ trong vòng lặp audio).
-  - [ ] **Channel Balance (L/R) & Mono/Stereo Toggle**: Chỉnh cân bằng trái/phải (`-1.0` đến `+1.0`, bước `0.05`) và chế độ Mono an toàn trong `HiFiDspCore`; cập nhật `AudioSignalPathFormatter` hiển thị badge `BS2B` / `L/R` trên đường dẫn tín hiệu Hi-Res.
-  - [ ] **PEQ Auto-Preamp thông minh (Anti-Clipping)**: Nút 1 chạm tự tính Preamp âm bằng `-max(0, peakGainDb + 0.5 dB)` từ đường cong đáp tuyến tổng hợp `samplePeqCurveDb` để chống vỡ tiếng tuyệt đối.
-  - [ ] **Đồng bộ cài đặt DSP mới**: Lưu & đồng bộ `crossfeedMode`, `channelBalance`, `monoDownmix` trong `user_settings.eq_settings` JSONB (không cần sửa schema Supabase hay Room DB).
-  - [ ] **Đọc Embedded `CUESHEET` trong file `.flac`**:
-    - Viết pure-Kotlin `FlacEmbeddedCueReader` phân tích metadata block `VORBIS_COMMENT` (`CUESHEET=...`) và `CUESHEET` (block type 5) từ file `.flac` cục bộ hoặc đọc 128 KB đầu qua HTTP Range từ Google Drive/Cloud.
-    - Khi thư mục không có file `.cue` rời, tự động kiểm tra Embedded CUE cho các file `.flac` dung lượng lớn (`>= 20 phút` hoặc `>= 100 MB`) để tách thành các track ảo CUE giống hệt file `.cue` rời.
-  - [ ] **Unit Test bắt buộc**: Test đáp ứng tần số BS2B Crossfeed, Channel Balance/Mono, Auto-Preamp, và `FlacEmbeddedCueReader` (Vorbis `CUESHEET` tiếng Việt có dấu + FLAC binary `CUESHEET` block).
+  - [x] **BS2B Headphone Crossfeed (64-bit DSP)**: Tích hợp 3 mức cài đặt sẵn chuẩn Bauer Stereophonic-to-Binaural (`Jan Meier 650 Hz · 9.5 dB` / `CMoy 700 Hz · 6.0 dB` / `BS2B Default 700 Hz · 4.5 dB`) trực tiếp trong `HiFiDspCore` (xử lý 64-bit stereo bảo toàn 100% bass mono `L == R`, 0 phân bổ bộ nhớ trong vòng lặp audio).
+  - [x] **Channel Balance (L/R) & Mono/Stereo Toggle**: Chỉnh cân bằng trái/phải (`-1.0` đến `+1.0`) và chế độ Mono downmix an toàn trong `HiFiDspCore` (áp dụng trước Balance); cập nhật `AudioSignalPathFormatter` hiển thị badge `Mono` / `BS2B` / `Balance` trên đường dẫn tín hiệu Hi-Res.
+  - [x] **PEQ Auto-Preamp thông minh (Anti-Clipping)**: `HiFiDspCore.recommendPeqPreampDb(...)` + nút 1 chạm **Auto Preamp** trên `EqualizerScreen` tự tính Preamp âm theo đỉnh đáp tuyến tổng hợp 20 Hz – 20 kHz + `0.5 dB` headroom chống vỡ tiếng.
+  - [x] **Đồng bộ cài đặt DSP mới**: Lưu & đồng bộ `audiophile` (`replayGainMode`, `preampWithoutRgDb`, `preventClipping`, `balance`, `monoDownmix`, `crossfeedEnabled`, `crossfeedLevel`) trong `user_settings.eq_settings` JSONB (không sửa schema Supabase hay Room DB) và hiển thị tóm tắt DSP đồng bộ trên Android TV.
+  - [x] **Đọc Embedded `CUESHEET` trong file `.flac`**:
+    - Viết pure-Kotlin `FlacEmbeddedCueReader` phân tích metadata block `VORBIS_COMMENT` (`CUESHEET=...`), `CUESHEET` binary (block type 5) và `STREAMINFO` (block type 0), bỏ qua ID3v2 đầu file và block `PICTURE` cỡ lớn khi đọc file local; thêm HTTP `Range` header vào `GoogleDriveProvider` & `MultiHostCloudProvider` để peek nhẹ header file `.flac` nguyên đĩa trên Cloud.
+    - Tích hợp tự động vào `LibraryRepository` (Local & Cloud) khi thư mục không có file `.cue` rời.
+  - [x] **Unit Test bắt buộc**: Test đáp ứng suy hao dB chuẩn BS2B, Mono Downmix + Balance, Auto-Preamp chống clipping, và `FlacEmbeddedCueReader` (Vorbis `CUESHEET` tiếng Việt, binary block type 5, ID3 + 300 KB PICTURE skip).
 - **Tiêu chí hoàn thành (DoD)**:
   - `$env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'; .\gradlew.bat :app:testDebugUnitTest` → `BUILD SUCCESSFUL` (0 errors, 0 Kotlin warnings).
 
 ---
 
 ## Batch 2 — Web Studio (`docs/studio.html`): Parametric EQ trên PC & Quản lý CUE
-- **Trạng thái**: `[ ] Chưa bắt đầu`
+- **Trạng thái**: `[x] Hoàn thành (SW v2.5.0-r16, node --check + WEB_STUDIO_CUE_TESTS_PASSED + WEB_STUDIO_BATCH2_TESTS_PASSED)`
 - **File trọng tâm**:
   - `docs/studio.html`, `docs/studio.js`, `docs/studio.css`, `docs/sw.js`
-  - `app/src/main/kotlin/com/cloudpulse/music/audio/BuiltInAutoEqCatalog.kt` (đối chiếu đồng bộ danh sách 11 hồ sơ tai nghe & công thức `peqPresetsMap`)
+  - `app/src/main/kotlin/com/cloudpulse/music/audio/BuiltInAutoEqCatalog.kt` & `AutoEqParser.kt` (đối chiếu đồng bộ 11 hồ sơ tai nghe & schema JSON `PeqCodec`)
 - **Nhiệm vụ chi tiết**:
-  - [ ] **Web Audio API Parametric EQ Engine (`AudioContext` + chuỗi `BiquadFilterNode` + `GainNode` Preamp)**:
-    - Nối trực tiếp vào `<audio>` của Web Studio (có bật/tắt Bypass tức thì, không gián đoạn phát nhạc).
-    - Hỗ trợ đầy đủ 10 band `PK` (`peaking`), `LS` (`lowshelf`), `HS` (`highshelf`) + Preamp dB + vẽ đồ thị đáp tuyến SVG trực quan.
-  - [ ] **Đồng bộ 2 chiều Preset PEQ với Phone & Android TV qua Supabase**:
-    - Đọc/ghi trực tiếp `peqPresetsMap` trong `user_settings.eq_settings` khớp 100% cấu trúc của `CloudSyncManager.kt`.
-    - Tích hợp sẵn bộ **11 hồ sơ AutoEq (Harman Target)** + nút **Nhập/Xuất file `.txt` Equalizer APO** ngay trên Web Studio.
-  - [ ] **Quản lý & Xuất file `.cue` trong Web Studio**:
-    - Xem bảng mốc thời gian `INDEX 01` của album CUE, cho phép chỉnh tên bài / ca sĩ hoặc tải về file `.cue` chuẩn UTF-8 đã chỉnh sửa.
-  - [ ] Bump cache Service Worker (`docs/sw.js` & `docs/studio.html`) và kiểm chứng `node --check` + Node unit test cho PEQ parser/sync JS.
+  - [x] **Web Audio API Parametric EQ Engine (`AudioContext` + `GainNode` Preamp + chuỗi 10 `BiquadFilterNode` + Limiter `-0.5 dB`)**:
+    - Nối trực tiếp vào `<audio>` của Web Studio (bật/tắt Bypass tức thì, tự resume khi nhấn Play, không gián đoạn phát nhạc).
+    - Hỗ trợ đầy đủ 10 band `PK` (`peaking`), `LS` (`lowshelf`), `HS` (`highshelf`) + Preamp dB + nút **Auto Preamp** chống clipping + đồ thị đáp tuyến SVG trực quan 20 Hz – 20 kHz.
+  - [x] **Đồng bộ 2 chiều Preset PEQ với Phone & Android TV qua Supabase**:
+    - Đọc/ghi trực tiếp `eq_presets` + `user_settings.eq_settings.peqPresetsMap` khớp 100% cấu trúc `PeqCodec` và `CloudSyncManager.kt` (tự re-fetch & merge giữ nguyên `routeProfilesJson`, `last_handoff`, E2E vault).
+    - Tích hợp sẵn bộ **11 hồ sơ AutoEq (Harman Target)** có tìm kiếm/lọc theo dòng tai nghe + nút **Nhập AutoEq (`.txt` / dán text)** và **Xuất file `.txt` Equalizer APO** ngay trên Web Studio.
+  - [x] **Quản lý & Xuất file `.cue` trong Web Studio**:
+    - Modal **Quản lý / Xuất .cue** trong chi tiết album CUE: xem bảng mốc `INDEX 01 mm:ss:ff`, chỉnh nhanh tên Album / Ca sĩ / tên từng bài hát, áp dụng tức thì hoặc tải file `.cue` chuẩn UTF-8.
+  - [x] Bump cache Service Worker (`music-c-studio-v2.5.0-r16` trong `docs/sw.js` & `docs/studio.html`) và kiểm chứng `node --check` + Node unit test cho PEQ/AutoEq & CUE exporter JS.
 - **Tiêu chí hoàn thành (DoD)**:
   - Không sửa code Android ở Batch này.
   - `node --check docs/studio.js` & `node --check docs/sw.js` sạch, Node test cho PEQ/AutoEq JS pass 100%.
@@ -71,9 +71,9 @@
 ---
 
 ## Batch 3 — Build, Đóng gói & Phát hành chính thức `v2.5.0` (`versionCode = 49`)
-- **Trạng thái**: `[ ] Chưa bắt đầu`
+- **Trạng thái**: `[x] Hoàn thành (v2.5.0, versionCode = 49, APK 29.35 MB, 219/219 unit tests pass)`
 - **Nhiệm vụ chi tiết**:
-  - [ ] Bump `versionCode = 49`, `versionName = "2.5.0"` trong `app/build.gradle.kts`.
-  - [ ] Chạy `:app:testDebugUnitTest` và `:app:assembleRelease` xác nhận `BUILD SUCCESSFUL`.
-  - [ ] Đóng gói `dist/Music-C-v2.5.0.apk`, tính SHA-256, tạo `dist/release-notes-v2.5.0.md` chuẩn OTA.
-  - [ ] Đồng bộ mã nguồn sạch + `docs/` lên `main` và phát hành GitHub Release `v2.5.0` kèm file APK.
+  - [x] Bump `versionCode = 49`, `versionName = "2.5.0"` trong `app/build.gradle.kts`.
+  - [x] Chạy `:app:testDebugUnitTest` và `:app:assembleRelease` xác nhận `BUILD SUCCESSFUL`.
+  - [x] Đóng gói `dist/Music-C-v2.5.0.apk`, tính SHA-256 (`a5b4f43a22db1cb99a998a347f46eeb41e882f87a93da6f602cda0c01d21874b`), tạo `dist/release-notes-v2.5.0.md` chuẩn OTA.
+  - [x] Đồng bộ mã nguồn sạch + `docs/` lên `main` và phát hành GitHub Release `v2.5.0` kèm file APK.

@@ -296,4 +296,107 @@ class HiFiDspCoreTest {
     assertTrue("Expected ~-7.0 dB at 2 kHz (-4 preamp - 3 PK), got ${curve[1]}", curve[1] in -7.8f..-6.2f)
     assertTrue("Expected ~-1.0 dB at 16 kHz (-4 preamp + ~3 HS), got ${curve[2]}", curve[2] in -2.2f..0.0f)
   }
+
+  @Test
+  fun bs2bCrossfeed_matchesOfficialFeedAttenuationDb() {
+    val sampleRate = 48_000
+    val core = HiFiDspCore()
+    core.configureStream(sampleRate = sampleRate, channels = 2)
+    val frame = DoubleArray(2)
+
+    for (level in CrossfeedLevel.entries) {
+      core.resetState()
+      val cfg = SoftwareDspConfig(
+        eqEnabled = false,
+        limiterEnabled = false,
+        crossfeedEnabled = true,
+        crossfeedLevel = level
+      )
+      var sumSqL = 0.0
+      var sumSqR = 0.0
+      // Low frequency (60 Hz << 650/700 Hz) steady-state hard-left tone
+      for (n in 0 until 8192) {
+        frame[0] = 0.5 * sin(2.0 * PI * 60.0 * n / sampleRate)
+        frame[1] = 0.0
+        core.processFrame(frame, 2, cfg)
+        if (n >= 2048) {
+          sumSqL += frame[0] * frame[0]
+          sumSqR += frame[1] * frame[1]
+        }
+      }
+      val measuredFeedDb = -20.0 * kotlin.math.log10(sqrt(sumSqR / sumSqL))
+      assertEquals(
+        "BS2B ${level.bs2bName} feed attenuation mismatch",
+        level.feedDb,
+        measuredFeedDb,
+        0.35
+      )
+    }
+
+    assertEquals(CrossfeedLevel.LIGHT, CrossfeedLevel.fromDb("jan_meier"))
+    assertEquals(CrossfeedLevel.MEDIUM, CrossfeedLevel.fromDb("cmoy"))
+    assertEquals(CrossfeedLevel.STRONG, CrossfeedLevel.fromDb("bs2b_default"))
+  }
+
+  @Test
+  fun monoDownmix_averagesChannelsBeforeBalanceAndPreservesMonoBypass() {
+    val core = HiFiDspCore()
+    core.configureStream(sampleRate = 48_000, channels = 2)
+
+    val monoOnlyCfg = SoftwareDspConfig(
+      eqEnabled = false,
+      limiterEnabled = false,
+      monoDownmix = true
+    )
+    val stereo = doubleArrayOf(0.8, 0.2)
+    core.processFrame(stereo, 2, monoOnlyCfg)
+    assertEquals(0.5, stereo[0], 1e-6)
+    assertEquals(0.5, stereo[1], 1e-6)
+
+    // Mono downmix + Balance (-0.5f attenuates Right by 50%)
+    val monoBalancedCfg = monoOnlyCfg.copy(balance = -0.5f)
+    val stereo2 = doubleArrayOf(0.8, 0.2)
+    core.processFrame(stereo2, 2, monoBalancedCfg)
+    assertEquals(0.5, stereo2[0], 1e-6)
+    assertEquals(0.25, stereo2[1], 1e-6)
+
+    // True mono stream (1 channel) allows zero-copy bypass even when monoDownmix is enabled
+    assertTrue(monoOnlyCfg.isBypassFor(channels = 1, isFloat = true))
+    assertTrue(!monoOnlyCfg.isBypassFor(channels = 2, isFloat = true))
+  }
+
+  @Test
+  fun recommendPeqPreampDb_computesSafeAntiClippingHeadroom() {
+    // 1. Cut-only or empty bands require 0 dB preamp
+    assertEquals(0f, HiFiDspCore.recommendPeqPreampDb(emptyList()), 1e-4f)
+    val cutOnly = listOf(
+      PeqBand(1000f, -4.0f, 1.5f, PeqFilterType.PEAK),
+      PeqBand(8000f, -2.5f, 0.71f, PeqFilterType.HIGH_SHELF)
+    )
+    assertEquals(0f, HiFiDspCore.recommendPeqPreampDb(cutOnly), 1e-4f)
+
+    // 2. Single +6.0 dB peak -> recommends -6.5 dB (6.0 + 0.5 headroom)
+    val singleBoost = listOf(PeqBand(1200f, 6.0f, 2.0f, PeqFilterType.PEAK))
+    val recSingle = HiFiDspCore.recommendPeqPreampDb(singleBoost, headroomDb = 0.5)
+    assertTrue("Expected ~-6.5 dB preamp, got $recSingle", recSingle in -6.7f..-6.5f)
+
+    // 3. Disabled boost band is ignored
+    val disabledBoost = listOf(PeqBand(1200f, 10.0f, 1.0f, PeqFilterType.PEAK, enabled = false))
+    assertEquals(0f, HiFiDspCore.recommendPeqPreampDb(disabledBoost), 1e-4f)
+
+    // 4. Applying recommended preamp keeps full 20 Hz..20 kHz curve strictly below 0 dB
+    val stacked = listOf(
+      PeqBand(120f, 5.5f, 0.71f, PeqFilterType.LOW_SHELF),
+      PeqBand(50f, 3.0f, 1.4f, PeqFilterType.PEAK),
+      PeqBand(6000f, 4.0f, 2.5f, PeqFilterType.PEAK)
+    )
+    val recStacked = HiFiDspCore.recommendPeqPreampDb(stacked, headroomDb = 0.5)
+    assertTrue("Expected strong negative preamp for stacked boosts, got $recStacked", recStacked <= -7.5f)
+    val verifiedCurve = HiFiDspCore.samplePeqCurveDb(
+      peqBands = stacked,
+      frequenciesHz = listOf(25.0, 50.0, 80.0, 120.0, 500.0, 6000.0, 16_000.0),
+      preampDb = recStacked
+    )
+    assertTrue("All curve points must stay <= -0.3 dB after Auto-Preamp: $verifiedCurve", verifiedCurve.all { it <= -0.3f })
+  }
 }

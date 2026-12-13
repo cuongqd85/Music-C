@@ -16,19 +16,51 @@ enum class ReplayGainMode(val dbValue: String, val label: String) {
   }
 }
 
-enum class CrossfeedLevel(val dbValue: String, val label: String, val mixAmount: Double) {
-  LIGHT("light", "Nhẹ", 0.18),
-  MEDIUM("medium", "Vừa", 0.30),
-  STRONG("strong", "Mạnh", 0.42);
+/**
+ * Bauer Stereophonic-to-Binaural (BS2B) headphone crossfeed profiles.
+ *
+ * Each preset defines the official BS2B cutoff frequency (`cutoffHz`) and low-frequency
+ * cross-channel attenuation (`feedDb`). Lower `feedDb` produces stronger crossfeed bleed:
+ * - [LIGHT]: Jan Meier (650 Hz · 9.5 dB — subtle, natural stereo width)
+ * - [MEDIUM]: CMoy (700 Hz · 6.0 dB — balanced classic headphone crossfeed)
+ * - [STRONG]: BS2B Default (700 Hz · 4.5 dB — strongest speaker-like center cohesion)
+ */
+enum class CrossfeedLevel(
+  val dbValue: String,
+  val label: String,
+  val bs2bName: String,
+  val cutoffHz: Double,
+  val feedDb: Double
+) {
+  LIGHT("light", "Nhẹ", "Jan Meier (650 Hz · 9.5 dB)", 650.0, 9.5),
+  MEDIUM("medium", "Vừa", "CMoy (700 Hz · 6.0 dB)", 700.0, 6.0),
+  STRONG("strong", "Mạnh", "BS2B Default (700 Hz · 4.5 dB)", 700.0, 4.5);
+
+  /**
+   * Exact difference-signal crossfeed gain `k = g / (1 + g)` where `g = 10^(-feedDb / 20)`.
+   * Guarantees:
+   * - Hard-left low-frequency bleed ratio `R' / L' = g = 10^(-feedDb / 20)` (exact BS2B feed dB).
+   * - Center-panned / mono (`L == R`) content is 100% untouched (zero bass build-up).
+   */
+  val mixAmount: Double
+    get() {
+      val g = 10.0.pow(-feedDb / 20.0)
+      return g / (1.0 + g)
+    }
 
   companion object {
-    fun fromDb(raw: String?): CrossfeedLevel =
-      entries.firstOrNull { it.dbValue.equals(raw?.trim(), ignoreCase = true) } ?: MEDIUM
+    fun fromDb(raw: String?): CrossfeedLevel = when (raw?.trim()?.lowercase(Locale.US)) {
+      "light", "jan_meier", "meier" -> LIGHT
+      "medium", "cmoy" -> MEDIUM
+      "strong", "default", "bs2b_default" -> STRONG
+      else -> MEDIUM
+    }
   }
 }
 
 /**
- * User-facing Audiophile DSP settings (ReplayGain, Balance, Crossfeed), persisted in DataStore.
+ * User-facing Audiophile DSP settings (ReplayGain, Balance, Mono downmix, BS2B Crossfeed),
+ * persisted in DataStore and synced via `user_settings.eq_settings`.
  */
 data class AudiophileDspSettings(
   val replayGainMode: ReplayGainMode = ReplayGainMode.OFF,
@@ -38,6 +70,8 @@ data class AudiophileDspSettings(
   val preventClipping: Boolean = true,
   /** `-1f` = full left, `0f` = centre, `+1f` = full right. */
   val balance: Float = 0f,
+  /** Downmixes stereo/multi-channel audio to mono (`0.5 * (L + R)`) before L/R balance. */
+  val monoDownmix: Boolean = false,
   val crossfeedEnabled: Boolean = false,
   val crossfeedLevel: CrossfeedLevel = CrossfeedLevel.MEDIUM
 ) {

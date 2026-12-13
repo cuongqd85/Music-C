@@ -13,6 +13,9 @@ import com.cloudpulse.music.audio.AudioDecoderMode
 import com.cloudpulse.music.audio.AudioEqDefaults
 import com.cloudpulse.music.audio.AudioOutputMode
 import com.cloudpulse.music.audio.AudioRouteProfile
+import com.cloudpulse.music.audio.AudiophileDspSettings
+import com.cloudpulse.music.audio.CrossfeedLevel
+import com.cloudpulse.music.audio.ReplayGainMode
 import com.cloudpulse.music.cloud.MultiHostCloudProvider
 import com.cloudpulse.music.cloud.SecureTokenStore
 import com.cloudpulse.music.data.local.CloudAccountEntity
@@ -274,6 +277,9 @@ class CloudSyncManager(
 
   /** Invoked whenever route-scoped audio profiles are merged from Cloud Sync. */
   var onRouteProfilesSynced: ((Map<String, AudioRouteProfile>) -> Unit)? = null
+
+  /** Invoked whenever synced Audiophile DSP settings (BS2B Crossfeed / Balance / Mono / RG) are pulled. */
+  var onAudiophileSettingsSynced: ((AudiophileDspSettings) -> Unit)? = null
 
   private val _state = MutableStateFlow(
     CloudSyncUiState(
@@ -901,6 +907,7 @@ class CloudSyncManager(
     val localAudioPro = playbackPreferences.audioProSettingsFlow.first()
     val localSpeed = playbackPreferences.playbackSpeedFlow.first()
     val localEq = playbackPreferences.eqPreferencesFlow.first()
+    val localAudiophile = playbackPreferences.audiophileDspSettingsFlow.first()
     val localSyncTracks = playbackPreferences.syncTracksMetadataFlow.first()
     val localSettingsUpdated = playbackPreferences.settingsUpdatedAtFlow.first()
     val remoteUpdated = remote?.updatedAt?.let(SyncConflictResolver::isoToEpochMs) ?: 0L
@@ -912,10 +919,12 @@ class CloudSyncManager(
     val finalSkipSilence: Boolean
     val finalSpeed: Float
     val finalEq: StoredEqPreferences
+    val finalAudiophile: AudiophileDspSettings
     val finalSyncTracks: Boolean
 
     // Always merge route-scoped audio profiles so `tv:*` never overwrites `phone:*` while `bt:*`/`usb:*` travel seamlessly!
     val remoteParsedEq = remote?.eqSettings?.let { parseEqSettingsJson(it, localEq) }
+    val remoteParsedAudiophile = remote?.eqSettings?.let { parseAudiophileSettingsJson(it) }
     val mergedRouteProfiles = AdaptiveAudioProfileResolver.mergeRouteProfiles(
       local = localEq.routeProfiles,
       remote = remoteParsedEq?.routeProfiles.orEmpty(),
@@ -924,7 +933,7 @@ class CloudSyncManager(
     val routeProfilesChanged = mergedRouteProfiles != localEq.routeProfiles
     val routeProfilesRemoteDiffers = mergedRouteProfiles != remoteParsedEq?.routeProfiles.orEmpty()
 
-    if (remote != null && remoteUpdated > localSettingsUpdated) {
+    if (remote != null && (remoteUpdated > localSettingsUpdated || pullOnly)) {
       finalTheme = ThemeMode.fromDb(remote.themeMode)
       finalDynamic = remote.dynamicColor
       finalCrossfadeSec = (remote.crossfadeMs / 1000).coerceIn(0, 5)
@@ -936,6 +945,7 @@ class CloudSyncManager(
         autoEqEnabled = remoteParsedEq?.autoEqEnabled ?: localEq.autoEqEnabled,
         routeProfiles = mergedRouteProfiles
       )
+      finalAudiophile = remoteParsedAudiophile ?: localAudiophile
 
       playbackPreferences.saveThemeMode(finalTheme, remoteUpdated)
       playbackPreferences.saveDynamicColor(finalDynamic, remoteUpdated)
@@ -943,6 +953,10 @@ class CloudSyncManager(
       playbackPreferences.saveSkipSilence(finalSkipSilence, remoteUpdated)
       playbackPreferences.savePlaybackSpeed(finalSpeed, remoteUpdated)
       playbackPreferences.saveEqPreferences(finalEq, remoteUpdated)
+      if (remoteParsedAudiophile != null && remoteParsedAudiophile != localAudiophile) {
+        playbackPreferences.saveAudiophileDspSettings(finalAudiophile, updatedAtEpochMs = null)
+        onAudiophileSettingsSynced?.invoke(finalAudiophile)
+      }
       playbackPreferences.saveSyncTracksMetadata(finalSyncTracks, remoteUpdated)
     } else {
       finalTheme = localTheme
@@ -951,6 +965,7 @@ class CloudSyncManager(
       finalSkipSilence = localAudioPro.skipSilenceEnabled
       finalSpeed = localSpeed
       finalEq = localEq.copy(routeProfiles = mergedRouteProfiles)
+      finalAudiophile = localAudiophile
       finalSyncTracks = localSyncTracks
       if (routeProfilesChanged) {
         playbackPreferences.saveEqPreferences(finalEq, maxOf(localSettingsUpdated, nowEpochMs))
@@ -1081,7 +1096,7 @@ class CloudSyncManager(
     } else {
       emptyMap()
     }
-    if (!pullOnly && localPeqMap != remotePeqMap) {
+    if (!pullOnly && (localPeqMap != remotePeqMap || remoteParsedAudiophile != finalAudiophile)) {
       shouldPushRow = true
     }
 
@@ -1093,7 +1108,7 @@ class CloudSyncManager(
         crossfadeMs = finalCrossfadeSec * 1000,
         skipSilenceEnabled = finalSkipSilence,
         playbackSpeed = finalSpeed,
-        eqSettings = buildEqSettingsJson(finalEq, localPeqMap),
+        eqSettings = buildEqSettingsJson(finalEq, localPeqMap, finalAudiophile),
         syncTracksMetadata = finalSyncTracks,
         encryptedSecretsVault = finalVaultCiphertext,
         secretsUpdatedAt = finalSecretsUpdatedIso,
@@ -1125,7 +1140,8 @@ class CloudSyncManager(
 
   private fun buildEqSettingsJson(
     eq: StoredEqPreferences,
-    peqPresetsMap: Map<String, String> = emptyMap()
+    peqPresetsMap: Map<String, String> = emptyMap(),
+    audiophile: AudiophileDspSettings = AudiophileDspSettings()
   ): JsonObject = buildJsonObject {
     put("enabled", eq.enabled)
     put("activePresetId", eq.activePresetId)
@@ -1139,6 +1155,18 @@ class CloudSyncManager(
     put("outputModeDb", eq.outputModeDb)
     put("decoderModeDb", eq.decoderModeDb)
     put("routeProfilesJson", AdaptiveAudioProfileResolver.encodeRouteProfilesJson(eq.routeProfiles))
+    put(
+      "audiophile",
+      buildJsonObject {
+        put("replayGainMode", audiophile.replayGainMode.dbValue)
+        put("preampWithoutRgDb", audiophile.preampWithoutRgDb)
+        put("preventClipping", audiophile.preventClipping)
+        put("balance", audiophile.balance)
+        put("monoDownmix", audiophile.monoDownmix)
+        put("crossfeedEnabled", audiophile.crossfeedEnabled)
+        put("crossfeedLevel", audiophile.crossfeedLevel.dbValue)
+      }
+    )
     if (peqPresetsMap.isNotEmpty()) {
       put(
         "peqPresetsMap",
@@ -1147,6 +1175,19 @@ class CloudSyncManager(
         }
       )
     }
+  }
+
+  private fun parseAudiophileSettingsJson(obj: JsonObject): AudiophileDspSettings? {
+    val sub = obj["audiophile"] as? JsonObject ?: return null
+    return AudiophileDspSettings(
+      replayGainMode = ReplayGainMode.fromDb(sub["replayGainMode"]?.jsonPrimitive?.contentOrNull),
+      preampWithoutRgDb = sub["preampWithoutRgDb"]?.jsonPrimitive?.floatOrNull ?: 0f,
+      preventClipping = sub["preventClipping"]?.jsonPrimitive?.booleanOrNull ?: true,
+      balance = sub["balance"]?.jsonPrimitive?.floatOrNull ?: 0f,
+      monoDownmix = sub["monoDownmix"]?.jsonPrimitive?.booleanOrNull ?: false,
+      crossfeedEnabled = sub["crossfeedEnabled"]?.jsonPrimitive?.booleanOrNull ?: false,
+      crossfeedLevel = CrossfeedLevel.fromDb(sub["crossfeedLevel"]?.jsonPrimitive?.contentOrNull)
+    ).sanitized()
   }
 
   private fun parsePeqPresetsMap(obj: JsonObject): Map<String, String> {

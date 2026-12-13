@@ -129,5 +129,24 @@ class AudioSignalPathFormatterTest {
     )
     assertTrue(monoPath.isBitTransparent)
     assertTrue(monoPath.stage(SignalPathStageKind.DSP)!!.details.any { it.contains("Stereo") })
+
+    // Stereo stream with monoDownmix active reports Mono stage cleanly
+    val downmixPath = AudioSignalPathFormatter.build(
+      SignalPathSnapshot(
+        mimeType = "audio/flac",
+        sampleRateHz = 48_000,
+        channelCount = 2,
+        dspConfig = SoftwareDspConfig(
+          eqEnabled = false,
+          limiterEnabled = false,
+          monoDownmix = true,
+          crossfeedEnabled = true,
+          crossfeedLevel = CrossfeedLevel.STRONG
+        ),
+        routeType = AudioRouteType.WIRED_ANALOG
+      )
+    )
+    assertFalse(downmixPath.isBitTransparent)
+    assertEquals("Mono", downmixPath.stage(SignalPathStageKind.DSP)?.summary)
   }
 }

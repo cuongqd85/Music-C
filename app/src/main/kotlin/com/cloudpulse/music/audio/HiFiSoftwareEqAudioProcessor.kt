@@ -30,7 +30,9 @@ data class SoftwareDspConfig(
   val replayGainDb: Float = 0f,
   /** `-1f` (left) .. `+1f` (right); stereo only. */
   val balance: Float = 0f,
-  /** Headphone crossfeed (700 Hz low-passed L↔R difference mix); stereo only. */
+  /** Downmixes stereo/multi-channel audio to mono (`(L+R)/2`) before balance; multi-channel only. */
+  val monoDownmix: Boolean = false,
+  /** Bauer Stereophonic-to-Binaural (BS2B) headphone crossfeed; stereo only. */
   val crossfeedEnabled: Boolean = false,
   val crossfeedLevel: CrossfeedLevel = CrossfeedLevel.MEDIUM
 ) {
@@ -52,11 +54,14 @@ data class SoftwareDspConfig(
 
   /** Any gain/filter stage that alters samples (independent of channel layout). */
   val hasActiveProcessing: Boolean
-    get() = hasActiveEqOrPreamp || hasReplayGain || hasBalance || crossfeedEnabled
+    get() = hasActiveEqOrPreamp || hasReplayGain || hasBalance || monoDownmix || crossfeedEnabled
 
   /** Whether sample-altering stages actually apply for a stream with [channels] channels. */
   fun requiresProcessing(channels: Int): Boolean =
-    hasActiveEqOrPreamp || hasReplayGain || (channels == 2 && (hasBalance || crossfeedEnabled))
+    hasActiveEqOrPreamp ||
+      hasReplayGain ||
+      (channels >= 2 && monoDownmix) ||
+      (channels == 2 && (hasBalance || crossfeedEnabled))
 
   val isZeroCopyBypass: Boolean
     get() = !hasActiveProcessing && !limiterEnabled && !enableTpdfDither
@@ -305,7 +310,8 @@ class HiFiDspCore {
     balanceLeftGain = balL
     balanceRightGain = balR
     crossfeedMix = if (config.crossfeedEnabled) config.crossfeedLevel.mixAmount else 0.0
-    crossfeedLowPass.configureLowPass(sampleRateHz, CROSSFEED_CUTOFF_HZ)
+    val bs2bCutoffHz = config.crossfeedLevel.cutoffHz
+    crossfeedLowPass.configureLowPass(sampleRateHz, bs2bCutoffHz)
 
     var active = 0
     if (config.eqEnabled) {
@@ -365,11 +371,23 @@ class HiFiDspCore {
       }
     }
 
+    if (config.monoDownmix && safeCh >= 2) {
+      var sum = 0.0
+      for (ch in 0 until safeCh) {
+        sum += frame[ch]
+      }
+      val monoSample = sum / safeCh.toDouble()
+      for (ch in 0 until safeCh) {
+        frame[ch] = monoSample
+      }
+    }
+
     if (safeCh == 2) {
-      if (config.crossfeedEnabled && crossfeedMix > 0.0) {
-        // Difference-signal crossfeed: L' = L + k·LP(R−L), R' = R − k·LP(R−L).
-        // Mono (L == R) content is untouched → no bass build-up / level change; only the
-        // low-passed (<700 Hz) stereo difference bleeds across like natural speaker listening.
+      if (!config.monoDownmix && config.crossfeedEnabled && crossfeedMix > 0.0) {
+        // Bauer Stereophonic-to-Binaural (BS2B) difference-signal crossfeed:
+        // L' = L + k·LP_fc(R−L), R' = R − k·LP_fc(R−L), where k = g/(1+g), g = 10^(-feedDb/20).
+        // Mono (L == R) content is untouched (zero bass build-up); low-frequency (<fc) stereo
+        // difference bleeds across at exact BS2B feed attenuation (4.5 / 6.0 / 9.5 dB).
         val left = frame[0]
         val right = frame[1]
         val bleed = crossfeedMix * crossfeedLowPass.process(right - left, 0)
@@ -463,6 +481,42 @@ class HiFiDspCore {
         }
         totalDb.toFloat()
       }
+    }
+
+    /**
+     * Computes an anti-clipping Preamp gain (dB, rounded to 0.1 dB toward extra headroom) for
+     * [peqBands] by sampling the composite response across 20 Hz – 20 kHz plus every active band's
+     * center frequency. Returns `0.0f` when no frequency exceeds `0 dB`.
+     */
+    fun recommendPeqPreampDb(
+      peqBands: List<PeqBand>,
+      sampleRateHz: Double = 48_000.0,
+      headroomDb: Double = 0.5
+    ): Float {
+      val enabledBands = peqBands.take(PeqBand.MAX_BANDS).filter { it.isEffective }
+      if (enabledBands.isEmpty()) return 0f
+      val logMin = kotlin.math.ln(20.0)
+      val logMax = kotlin.math.ln(20_000.0)
+      val sampleCount = 96
+      val probeFreqs = ArrayList<Double>(sampleCount + enabledBands.size)
+      for (i in 0 until sampleCount) {
+        val ratio = i.toDouble() / (sampleCount - 1).toDouble()
+        probeFreqs += exp(logMin + ratio * (logMax - logMin))
+      }
+      for (b in enabledBands) {
+        probeFreqs += b.freqHz.toDouble().coerceIn(20.0, sampleRateHz * 0.45)
+      }
+      val curve = samplePeqCurveDb(
+        peqBands = enabledBands,
+        frequenciesHz = probeFreqs,
+        sampleRateHz = sampleRateHz,
+        preampDb = 0f
+      )
+      val maxPeakDb = curve.maxOrNull()?.toDouble() ?: 0.0
+      if (maxPeakDb <= 0.05) return 0f
+      val safeHeadroom = headroomDb.coerceIn(0.0, 3.0)
+      val rawPreamp = -(kotlin.math.ceil((maxPeakDb + safeHeadroom) * 10.0) / 10.0)
+      return rawPreamp.toFloat().coerceIn(PeqBand.MIN_PREAMP_DB, 0f)
     }
   }
 }

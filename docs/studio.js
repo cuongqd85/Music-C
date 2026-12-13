@@ -8,6 +8,7 @@ const SESSION_PASS_KEY = 'music_c_e2e_passphrase_tab_v1';
 const STORAGE_GDRIVE_CLIENT_ID = 'music_c_web_gdrive_client_id_v1';
 const STORAGE_GDRIVE_LINKED_FLAG = 'music_c_web_gdrive_linked_v1';
 const SESSION_GDRIVE_TOKEN_KEY = 'music_c_web_gdrive_token_v1';
+const STORAGE_STUDIO_PEQ_KEY = 'music_c_studio_peq_v1';
 const DEFAULT_GOOGLE_WEB_CLIENT_ID = '907521549005-8868j3fgltj8q81uqu8kgsdu0o2fhdfk.apps.googleusercontent.com';
 
 const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -787,6 +788,481 @@ function expandDriveFolderWithCuesJs(audioFiles, parsedCues, defaultAlbumName, d
   return result;
 }
 
+// ===================== PURE PARAMETRIC EQ / AUTOEQ / CUE EXPORTER (100% parity with Android) =====================
+const PEQ_MAX_BANDS = 10;
+const PEQ_MIN_FREQ_HZ = 20;
+const PEQ_MAX_FREQ_HZ = 20000;
+const PEQ_MIN_GAIN_DB = -24;
+const PEQ_MAX_GAIN_DB = 24;
+const PEQ_MIN_PREAMP_DB = -24;
+const PEQ_MAX_PREAMP_DB = 12;
+const PEQ_MIN_Q = 0.1;
+const PEQ_MAX_Q = 20.0;
+
+const BUILT_IN_AUTOEQ_CATALOG_JS = [
+  {
+    id: 'autoeq_sony_wh1000xm5',
+    brand: 'Sony',
+    modelName: 'WH-1000XM5',
+    formFactor: 'Over-Ear',
+    targetCurve: 'Harman Over-Ear 2018',
+    preampDb: -4.2,
+    bands: [
+      { freqHz: 105, gainDb: -3.6, q: 0.70, filterType: 'LOW_SHELF', enabled: true },
+      { freqHz: 190, gainDb: -2.8, q: 1.15, filterType: 'PEAK', enabled: true },
+      { freqHz: 420, gainDb: 1.8, q: 1.40, filterType: 'PEAK', enabled: true },
+      { freqHz: 1150, gainDb: -1.6, q: 1.90, filterType: 'PEAK', enabled: true },
+      { freqHz: 2450, gainDb: 3.8, q: 1.65, filterType: 'PEAK', enabled: true },
+      { freqHz: 4300, gainDb: 2.2, q: 2.30, filterType: 'PEAK', enabled: true },
+      { freqHz: 6800, gainDb: -2.1, q: 3.20, filterType: 'PEAK', enabled: true },
+      { freqHz: 10500, gainDb: 2.4, q: 0.71, filterType: 'HIGH_SHELF', enabled: true }
+    ]
+  },
+  {
+    id: 'autoeq_sony_wh1000xm4',
+    brand: 'Sony',
+    modelName: 'WH-1000XM4',
+    formFactor: 'Over-Ear',
+    targetCurve: 'Harman Over-Ear 2018',
+    preampDb: -4.6,
+    bands: [
+      { freqHz: 105, gainDb: -4.5, q: 0.70, filterType: 'LOW_SHELF', enabled: true },
+      { freqHz: 210, gainDb: -3.4, q: 1.10, filterType: 'PEAK', enabled: true },
+      { freqHz: 520, gainDb: 1.5, q: 1.50, filterType: 'PEAK', enabled: true },
+      { freqHz: 1500, gainDb: -1.8, q: 2.00, filterType: 'PEAK', enabled: true },
+      { freqHz: 2950, gainDb: 4.2, q: 1.60, filterType: 'PEAK', enabled: true },
+      { freqHz: 5200, gainDb: -2.6, q: 3.50, filterType: 'PEAK', enabled: true },
+      { freqHz: 7900, gainDb: 2.5, q: 2.80, filterType: 'PEAK', enabled: true },
+      { freqHz: 11000, gainDb: 2.0, q: 0.71, filterType: 'HIGH_SHELF', enabled: true }
+    ]
+  },
+  {
+    id: 'autoeq_sony_wf1000xm5',
+    brand: 'Sony',
+    modelName: 'WF-1000XM5',
+    formFactor: 'True Wireless',
+    targetCurve: 'Harman In-Ear 2019',
+    preampDb: -4.0,
+    bands: [
+      { freqHz: 95, gainDb: -1.2, q: 0.71, filterType: 'LOW_SHELF', enabled: true },
+      { freqHz: 220, gainDb: -2.0, q: 1.30, filterType: 'PEAK', enabled: true },
+      { freqHz: 1200, gainDb: -1.1, q: 1.80, filterType: 'PEAK', enabled: true },
+      { freqHz: 2700, gainDb: 2.6, q: 1.90, filterType: 'PEAK', enabled: true },
+      { freqHz: 4600, gainDb: 3.5, q: 2.10, filterType: 'PEAK', enabled: true },
+      { freqHz: 7400, gainDb: -1.8, q: 3.40, filterType: 'PEAK', enabled: true },
+      { freqHz: 10500, gainDb: 2.4, q: 0.71, filterType: 'HIGH_SHELF', enabled: true }
+    ]
+  },
+  {
+    id: 'autoeq_airpods_pro_2',
+    brand: 'Apple',
+    modelName: 'AirPods Pro 2',
+    formFactor: 'True Wireless',
+    targetCurve: 'Harman In-Ear 2019',
+    preampDb: -3.4,
+    bands: [
+      { freqHz: 85, gainDb: 1.6, q: 0.71, filterType: 'LOW_SHELF', enabled: true },
+      { freqHz: 250, gainDb: -1.8, q: 1.20, filterType: 'PEAK', enabled: true },
+      { freqHz: 1100, gainDb: -1.2, q: 1.60, filterType: 'PEAK', enabled: true },
+      { freqHz: 2900, gainDb: 1.9, q: 2.00, filterType: 'PEAK', enabled: true },
+      { freqHz: 4800, gainDb: 2.8, q: 2.40, filterType: 'PEAK', enabled: true },
+      { freqHz: 6900, gainDb: -2.2, q: 3.60, filterType: 'PEAK', enabled: true },
+      { freqHz: 11500, gainDb: 2.0, q: 0.71, filterType: 'HIGH_SHELF', enabled: true }
+    ]
+  },
+  {
+    id: 'autoeq_sennheiser_hd600',
+    brand: 'Sennheiser',
+    modelName: 'HD 600',
+    formFactor: 'Over-Ear',
+    targetCurve: 'Harman Over-Ear 2018',
+    preampDb: -6.2,
+    bands: [
+      { freqHz: 105, gainDb: 5.8, q: 0.71, filterType: 'LOW_SHELF', enabled: true },
+      { freqHz: 185, gainDb: -1.6, q: 1.20, filterType: 'PEAK', enabled: true },
+      { freqHz: 1250, gainDb: -1.0, q: 1.70, filterType: 'PEAK', enabled: true },
+      { freqHz: 3300, gainDb: -2.4, q: 2.20, filterType: 'PEAK', enabled: true },
+      { freqHz: 5400, gainDb: 1.6, q: 2.60, filterType: 'PEAK', enabled: true },
+      { freqHz: 8000, gainDb: -1.4, q: 3.50, filterType: 'PEAK', enabled: true },
+      { freqHz: 11000, gainDb: 2.2, q: 0.71, filterType: 'HIGH_SHELF', enabled: true }
+    ]
+  },
+  {
+    id: 'autoeq_sennheiser_hd650',
+    brand: 'Sennheiser',
+    modelName: 'HD 650 / HD 6XX',
+    formFactor: 'Over-Ear',
+    targetCurve: 'Harman Over-Ear 2018',
+    preampDb: -6.0,
+    bands: [
+      { freqHz: 105, gainDb: 5.4, q: 0.71, filterType: 'LOW_SHELF', enabled: true },
+      { freqHz: 210, gainDb: -2.2, q: 1.10, filterType: 'PEAK', enabled: true },
+      { freqHz: 1150, gainDb: -1.1, q: 1.60, filterType: 'PEAK', enabled: true },
+      { freqHz: 3100, gainDb: -1.6, q: 2.00, filterType: 'PEAK', enabled: true },
+      { freqHz: 5600, gainDb: 2.1, q: 2.40, filterType: 'PEAK', enabled: true },
+      { freqHz: 10000, gainDb: 2.8, q: 0.71, filterType: 'HIGH_SHELF', enabled: true }
+    ]
+  },
+  {
+    id: 'autoeq_ath_m50x',
+    brand: 'Audio-Technica',
+    modelName: 'ATH-M50x',
+    formFactor: 'Over-Ear',
+    targetCurve: 'Harman Over-Ear 2018',
+    preampDb: -4.8,
+    bands: [
+      { freqHz: 105, gainDb: -2.4, q: 0.70, filterType: 'LOW_SHELF', enabled: true },
+      { freqHz: 160, gainDb: -2.6, q: 1.30, filterType: 'PEAK', enabled: true },
+      { freqHz: 360, gainDb: 2.8, q: 1.40, filterType: 'PEAK', enabled: true },
+      { freqHz: 1800, gainDb: -1.8, q: 2.10, filterType: 'PEAK', enabled: true },
+      { freqHz: 3400, gainDb: 2.6, q: 2.20, filterType: 'PEAK', enabled: true },
+      { freqHz: 4900, gainDb: -3.8, q: 3.80, filterType: 'PEAK', enabled: true },
+      { freqHz: 7600, gainDb: 3.2, q: 2.90, filterType: 'PEAK', enabled: true },
+      { freqHz: 10500, gainDb: -1.8, q: 0.71, filterType: 'HIGH_SHELF', enabled: true }
+    ]
+  },
+  {
+    id: 'autoeq_moondrop_aria',
+    brand: 'Moondrop',
+    modelName: 'Aria / Aria 2',
+    formFactor: 'In-Ear (IEM)',
+    targetCurve: 'Harman In-Ear 2019',
+    preampDb: -3.2,
+    bands: [
+      { freqHz: 95, gainDb: 1.4, q: 0.71, filterType: 'LOW_SHELF', enabled: true },
+      { freqHz: 220, gainDb: -1.5, q: 1.25, filterType: 'PEAK', enabled: true },
+      { freqHz: 1450, gainDb: -1.0, q: 1.80, filterType: 'PEAK', enabled: true },
+      { freqHz: 3100, gainDb: 1.8, q: 2.10, filterType: 'PEAK', enabled: true },
+      { freqHz: 5200, gainDb: -2.2, q: 3.50, filterType: 'PEAK', enabled: true },
+      { freqHz: 8200, gainDb: -1.8, q: 4.00, filterType: 'PEAK', enabled: true },
+      { freqHz: 11500, gainDb: 2.2, q: 0.71, filterType: 'HIGH_SHELF', enabled: true }
+    ]
+  },
+  {
+    id: 'autoeq_moondrop_chu2',
+    brand: 'Moondrop',
+    modelName: 'Chu II',
+    formFactor: 'In-Ear (IEM)',
+    targetCurve: 'Harman In-Ear 2019',
+    preampDb: -2.8,
+    bands: [
+      { freqHz: 100, gainDb: 0.8, q: 0.71, filterType: 'LOW_SHELF', enabled: true },
+      { freqHz: 260, gainDb: -1.4, q: 1.30, filterType: 'PEAK', enabled: true },
+      { freqHz: 1700, gainDb: 1.2, q: 1.80, filterType: 'PEAK', enabled: true },
+      { freqHz: 3200, gainDb: 1.9, q: 2.20, filterType: 'PEAK', enabled: true },
+      { freqHz: 6200, gainDb: -2.6, q: 3.60, filterType: 'PEAK', enabled: true },
+      { freqHz: 11000, gainDb: 1.8, q: 0.71, filterType: 'HIGH_SHELF', enabled: true }
+    ]
+  },
+  {
+    id: 'autoeq_truthear_hexa',
+    brand: 'Truthear',
+    modelName: 'Hexa',
+    formFactor: 'In-Ear (IEM)',
+    targetCurve: 'Harman In-Ear 2019',
+    preampDb: -4.2,
+    bands: [
+      { freqHz: 105, gainDb: 3.6, q: 0.71, filterType: 'LOW_SHELF', enabled: true },
+      { freqHz: 280, gainDb: -1.0, q: 1.40, filterType: 'PEAK', enabled: true },
+      { freqHz: 1600, gainDb: -0.8, q: 1.90, filterType: 'PEAK', enabled: true },
+      { freqHz: 3400, gainDb: 1.4, q: 2.20, filterType: 'PEAK', enabled: true },
+      { freqHz: 6500, gainDb: -1.6, q: 3.40, filterType: 'PEAK', enabled: true },
+      { freqHz: 12000, gainDb: 1.5, q: 0.71, filterType: 'HIGH_SHELF', enabled: true }
+    ]
+  },
+  {
+    id: 'autoeq_koss_porta_pro',
+    brand: 'Koss',
+    modelName: 'Porta Pro',
+    formFactor: 'On-Ear',
+    targetCurve: 'Harman Over-Ear 2018',
+    preampDb: -6.4,
+    bands: [
+      { freqHz: 55, gainDb: 4.2, q: 0.71, filterType: 'LOW_SHELF', enabled: true },
+      { freqHz: 165, gainDb: -4.8, q: 0.95, filterType: 'PEAK', enabled: true },
+      { freqHz: 650, gainDb: 1.4, q: 1.40, filterType: 'PEAK', enabled: true },
+      { freqHz: 2100, gainDb: -1.6, q: 2.00, filterType: 'PEAK', enabled: true },
+      { freqHz: 3800, gainDb: 4.5, q: 1.80, filterType: 'PEAK', enabled: true },
+      { freqHz: 6800, gainDb: 3.2, q: 2.40, filterType: 'PEAK', enabled: true },
+      { freqHz: 10500, gainDb: 3.0, q: 0.71, filterType: 'HIGH_SHELF', enabled: true }
+    ]
+  }
+];
+
+function normalizePeqFilterTypeJs(raw) {
+  const token = String(raw || '').trim().toUpperCase();
+  if (token === 'PK' || token === 'PEQ' || token === 'PEAK') return 'PEAK';
+  if (token === 'LS' || token === 'LSC' || token === 'LSQ' || token === 'LOW_SHELF' || token === 'LOWSHELF') return 'LOW_SHELF';
+  if (token === 'HS' || token === 'HSC' || token === 'HSQ' || token === 'HIGH_SHELF' || token === 'HIGHSHELF') return 'HIGH_SHELF';
+  return null;
+}
+
+function sanitizePeqBandJs(raw) {
+  const filterType = normalizePeqFilterTypeJs(raw && raw.filterType) || 'PEAK';
+  const f = Number(raw && raw.freqHz);
+  const g = Number(raw && raw.gainDb);
+  const q = Number(raw && raw.q);
+  const defaultQ = filterType === 'PEAK' ? 1.41 : 0.7071;
+  return {
+    freqHz: Number.isFinite(f) ? Math.min(PEQ_MAX_FREQ_HZ, Math.max(PEQ_MIN_FREQ_HZ, f)) : 1000,
+    gainDb: Number.isFinite(g) ? Math.min(PEQ_MAX_GAIN_DB, Math.max(PEQ_MIN_GAIN_DB, g)) : 0,
+    q: Number.isFinite(q) && q > 0 ? Math.min(PEQ_MAX_Q, Math.max(PEQ_MIN_Q, q)) : defaultQ,
+    filterType,
+    enabled: raw && raw.enabled !== undefined ? Boolean(raw.enabled) : true
+  };
+}
+
+function encodePeqBandsJsonJs(bands) {
+  if (!Array.isArray(bands) || bands.length === 0) return null;
+  const normalized = bands.slice(0, PEQ_MAX_BANDS).map(sanitizePeqBandJs);
+  return JSON.stringify(normalized);
+}
+
+function decodePeqBandsJsonJs(rawJson) {
+  if (!rawJson) return [];
+  try {
+    const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.slice(0, PEQ_MAX_BANDS).map(sanitizePeqBandJs);
+  } catch (_) {
+    return [];
+  }
+}
+
+function parseAutoEqTextJs(rawText, suggestedName = null) {
+  const lines = String(rawText || '').replace(/^\uFEFF/, '').split(/\r?\n/);
+  let preampDb = 0;
+  let parsedName = suggestedName ? String(suggestedName).trim() : null;
+  const bands = [];
+  let disabledFilterCount = 0;
+  let truncatedFilterCount = 0;
+
+  const preampRe = /^Preamp\s*:\s*([+-]?\d+(?:[.,]\d+)?)\s*(?:dB)?\b/i;
+  const filterRe = /^Filter(?:\s+\d+)?\s*:\s*(ON|OFF)\s+([A-Za-z_]+)\b(.*)$/i;
+  const fcRe = /\bFc\s+([+-]?\d+(?:[.,]\d+)?)\s*(kHz|Hz)?\b/i;
+  const gainRe = /\bGain\s+([+-]?\d+(?:[.,]\d+)?)\s*(?:dB)?\b/i;
+  const qRe = /\bQ\s+([+-]?\d+(?:[.,]\d+)?)\b/i;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('#') || line.startsWith('//')) {
+      const comment = line.replace(/^#+\s*|^\/\/\s*/, '').trim();
+      if (!parsedName && comment && comment.length <= 80 && !/^(preamp|filter)/i.test(comment)) {
+        parsedName = comment;
+      }
+      continue;
+    }
+    const pm = line.match(preampRe);
+    if (pm) {
+      const val = Number(pm[1].replace(',', '.'));
+      if (Number.isFinite(val)) {
+        preampDb = Math.min(PEQ_MAX_PREAMP_DB, Math.max(PEQ_MIN_PREAMP_DB, val));
+      }
+      continue;
+    }
+    const fm = line.match(filterRe);
+    if (!fm) continue;
+    const isOn = fm[1].toUpperCase() === 'ON';
+    if (!isOn) {
+      disabledFilterCount++;
+      continue;
+    }
+    const filterType = normalizePeqFilterTypeJs(fm[2]);
+    if (!filterType) continue;
+    const rest = fm[3] || '';
+    const fcMatch = rest.match(fcRe);
+    const gainMatch = rest.match(gainRe);
+    if (!fcMatch || !gainMatch) continue;
+    let fcVal = Number(fcMatch[1].replace(',', '.'));
+    if (!Number.isFinite(fcVal)) continue;
+    if (fcMatch[2] && fcMatch[2].toLowerCase() === 'khz') fcVal *= 1000;
+    const gainVal = Number(gainMatch[1].replace(',', '.'));
+    if (!Number.isFinite(gainVal)) continue;
+    const qMatch = rest.match(qRe);
+    const defaultQ = filterType === 'PEAK' ? 1.41 : 0.7071;
+    const qVal = qMatch ? Number(qMatch[1].replace(',', '.')) : defaultQ;
+
+    if (bands.length >= PEQ_MAX_BANDS) {
+      truncatedFilterCount++;
+      continue;
+    }
+    bands.push(sanitizePeqBandJs({
+      freqHz: fcVal,
+      gainDb: gainVal,
+      q: Number.isFinite(qVal) && qVal > 0 ? qVal : defaultQ,
+      filterType,
+      enabled: true
+    }));
+  }
+
+  return {
+    suggestedName: parsedName || null,
+    preampDb: Math.round(preampDb * 10) / 10,
+    bands,
+    disabledFilterCount,
+    truncatedFilterCount
+  };
+}
+
+function exportAutoEqTextJs(presetName, preampDb, bands) {
+  const out = [];
+  const cleanTitle = String(presetName || '').trim();
+  if (cleanTitle) out.push(`# ${cleanTitle}`);
+  const safePreamp = Math.min(PEQ_MAX_PREAMP_DB, Math.max(PEQ_MIN_PREAMP_DB, Number(preampDb) || 0));
+  out.push(`Preamp: ${safePreamp.toFixed(1)} dB`);
+  (Array.isArray(bands) ? bands : []).slice(0, PEQ_MAX_BANDS).forEach((raw, idx) => {
+    const b = sanitizePeqBandJs(raw);
+    const state = b.enabled ? 'ON' : 'OFF';
+    const typeToken = b.filterType === 'LOW_SHELF' ? 'LSC' : (b.filterType === 'HIGH_SHELF' ? 'HSC' : 'PK');
+    const fcStr = Math.abs(b.freqHz - Math.round(b.freqHz)) < 0.05 ? String(Math.round(b.freqHz)) : b.freqHz.toFixed(1);
+    out.push(`Filter ${idx + 1}: ${state} ${typeToken} Fc ${fcStr} Hz Gain ${b.gainDb.toFixed(1)} dB Q ${b.q.toFixed(2)}`);
+  });
+  return out.join('\n');
+}
+
+function computeBiquadCoeffsJs(band, sampleRateHz = 48000) {
+  const b = sanitizePeqBandJs(band);
+  if (!b.enabled || Math.abs(b.gainDb) < 0.05 || b.freqHz <= 10 || b.freqHz >= sampleRateHz * 0.48) {
+    return null;
+  }
+  const A = Math.pow(10, b.gainDb / 40);
+  const w0 = (2 * Math.PI * b.freqHz) / sampleRateHz;
+  const cosW0 = Math.cos(w0);
+  const sinW0 = Math.sin(w0);
+  const alpha = sinW0 / (2 * Math.min(20, Math.max(0.1, b.q)));
+
+  let b0, b1, b2, a0, a1, a2;
+  if (b.filterType === 'LOW_SHELF') {
+    const twoSqrtAAlpha = 2 * Math.sqrt(A) * alpha;
+    a0 = (A + 1) + (A - 1) * cosW0 + twoSqrtAAlpha;
+    b0 = (A * ((A + 1) - (A - 1) * cosW0 + twoSqrtAAlpha)) / a0;
+    b1 = (2 * A * ((A - 1) - (A + 1) * cosW0)) / a0;
+    b2 = (A * ((A + 1) - (A - 1) * cosW0 - twoSqrtAAlpha)) / a0;
+    a1 = (-2 * ((A - 1) + (A + 1) * cosW0)) / a0;
+    a2 = ((A + 1) + (A - 1) * cosW0 - twoSqrtAAlpha) / a0;
+  } else if (b.filterType === 'HIGH_SHELF') {
+    const twoSqrtAAlpha = 2 * Math.sqrt(A) * alpha;
+    a0 = (A + 1) - (A - 1) * cosW0 + twoSqrtAAlpha;
+    b0 = (A * ((A + 1) + (A - 1) * cosW0 + twoSqrtAAlpha)) / a0;
+    b1 = (-2 * A * ((A - 1) + (A + 1) * cosW0)) / a0;
+    b2 = (A * ((A + 1) + (A - 1) * cosW0 - twoSqrtAAlpha)) / a0;
+    a1 = (2 * ((A - 1) - (A + 1) * cosW0)) / a0;
+    a2 = ((A + 1) - (A - 1) * cosW0 - twoSqrtAAlpha) / a0;
+  } else {
+    a0 = 1 + alpha / A;
+    b0 = (1 + alpha * A) / a0;
+    b1 = (-2 * cosW0) / a0;
+    b2 = (1 - alpha * A) / a0;
+    a1 = (-2 * cosW0) / a0;
+    a2 = (1 - alpha / A) / a0;
+  }
+  return { b0, b1, b2, a1, a2 };
+}
+
+function biquadMagnitudeDbJs(coeffs, freqHz, sampleRateHz = 48000) {
+  if (!coeffs) return 0;
+  const w = (2 * Math.PI * freqHz) / sampleRateHz;
+  const cosW = Math.cos(w);
+  const sinW = Math.sin(w);
+  const cos2W = Math.cos(2 * w);
+  const sin2W = Math.sin(2 * w);
+  const numRe = coeffs.b0 + coeffs.b1 * cosW + coeffs.b2 * cos2W;
+  const numIm = -coeffs.b1 * sinW - coeffs.b2 * sin2W;
+  const denRe = 1 + coeffs.a1 * cosW + coeffs.a2 * cos2W;
+  const denIm = -coeffs.a1 * sinW - coeffs.a2 * sin2W;
+  const numSq = numRe * numRe + numIm * numIm;
+  const denSq = Math.max(1e-24, denRe * denRe + denIm * denIm);
+  return 10 * Math.log10(Math.max(1e-24, numSq / denSq));
+}
+
+function samplePeqCurveDbJs(bands, frequenciesHz, sampleRateHz = 48000, preampDb = 0) {
+  const filters = (Array.isArray(bands) ? bands : [])
+    .slice(0, PEQ_MAX_BANDS)
+    .map((b) => computeBiquadCoeffsJs(b, sampleRateHz))
+    .filter(Boolean);
+  const pre = Number(preampDb) || 0;
+  return frequenciesHz.map((f) => {
+    let total = pre;
+    for (const c of filters) {
+      total += biquadMagnitudeDbJs(c, f, sampleRateHz);
+    }
+    return total;
+  });
+}
+
+function recommendPeqPreampDbJs(bands, sampleRateHz = 48000, headroomDb = 0.5) {
+  const active = (Array.isArray(bands) ? bands : [])
+    .slice(0, PEQ_MAX_BANDS)
+    .map(sanitizePeqBandJs)
+    .filter((b) => b.enabled && Math.abs(b.gainDb) >= 0.05);
+  if (active.length === 0) return 0;
+  const logMin = Math.log(20);
+  const logMax = Math.log(20000);
+  const count = 96;
+  const freqs = [];
+  for (let i = 0; i < count; i++) {
+    freqs.push(Math.exp(logMin + (i / (count - 1)) * (logMax - logMin)));
+  }
+  for (const b of active) {
+    freqs.push(Math.min(sampleRateHz * 0.45, Math.max(20, b.freqHz)));
+  }
+  const curve = samplePeqCurveDbJs(active, freqs, sampleRateHz, 0);
+  const maxPeak = curve.reduce((m, v) => (v > m ? v : m), -Infinity);
+  if (!Number.isFinite(maxPeak) || maxPeak <= 0.05) return 0;
+  const safeHeadroom = Math.min(3.0, Math.max(0, Number(headroomDb) || 0));
+  const raw = -(Math.ceil((maxPeak + safeHeadroom) * 10) / 10);
+  return Math.max(PEQ_MIN_PREAMP_DB, Math.min(0, raw));
+}
+
+function msToCueTimeJs(ms) {
+  const safeMs = Math.max(0, Number(ms) || 0);
+  const totalFrames = Math.round((safeMs * 75) / 1000);
+  const frames = totalFrames % 75;
+  const totalSec = Math.floor(totalFrames / 75);
+  const secs = totalSec % 60;
+  const mins = Math.floor(totalSec / 60);
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}:${String(frames).padStart(2, '0')}`;
+}
+
+function escapeCueQuoteJs(text) {
+  return String(text || '').replace(/"/g, "'").replace(/[\r\n]+/g, ' ').trim();
+}
+
+function exportCueSheetTextJs({ albumTitle = '', albumPerformer = '', fileName = 'disc.flac', genre = '', date = '', tracks = [] }) {
+  const out = [];
+  if (genre && String(genre).trim()) out.push(`REM GENRE "${escapeCueQuoteJs(genre)}"`);
+  if (date && String(date).trim()) out.push(`REM DATE ${escapeCueQuoteJs(date)}`);
+  if (albumPerformer && String(albumPerformer).trim()) out.push(`PERFORMER "${escapeCueQuoteJs(albumPerformer)}"`);
+  if (albumTitle && String(albumTitle).trim()) out.push(`TITLE "${escapeCueQuoteJs(albumTitle)}"`);
+  const safeFile = escapeCueQuoteJs(fileName || 'disc.flac');
+  const fileType = /\.mp3$/i.test(safeFile) ? 'MP3' : 'WAVE';
+  out.push(`FILE "${safeFile}" ${fileType}`);
+
+  const sorted = (Array.isArray(tracks) ? tracks : []).slice().sort((a, b) => {
+    const na = Number(a.trackNumber || a.cue_track_number || 0);
+    const nb = Number(b.trackNumber || b.cue_track_number || 0);
+    if (na !== nb) return na - nb;
+    return Number(a.startMs ?? a.cue_start_ms ?? 0) - Number(b.startMs ?? b.cue_start_ms ?? 0);
+  });
+
+  sorted.forEach((tr, idx) => {
+    const num = Number(tr.trackNumber || tr.cue_track_number || (idx + 1));
+    const title = escapeCueQuoteJs(tr.title || `Track ${String(num).padStart(2, '0')}`);
+    const performer = escapeCueQuoteJs(tr.performer || tr.artist || albumPerformer || '');
+    const startMs = Math.max(0, Number(tr.startMs ?? tr.cue_start_ms ?? 0));
+    const pregapMs = tr.pregapStartMs != null ? Number(tr.pregapStartMs) : null;
+    out.push(`  TRACK ${String(num).padStart(2, '0')} AUDIO`);
+    out.push(`    TITLE "${title}"`);
+    if (performer) out.push(`    PERFORMER "${performer}"`);
+    if (pregapMs != null && Number.isFinite(pregapMs) && pregapMs >= 0 && pregapMs < startMs) {
+      out.push(`    INDEX 00 ${msToCueTimeJs(pregapMs)}`);
+    }
+    out.push(`    INDEX 01 ${msToCueTimeJs(startMs)}`);
+  });
+  return out.join('\n') + '\n';
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     buildTrackFingerprint,
@@ -816,7 +1292,17 @@ if (typeof module !== 'undefined' && module.exports) {
     cueTimeToMsJs,
     parseCueSheetJs,
     matchCueAudioFileJs,
-    expandDriveFolderWithCuesJs
+    expandDriveFolderWithCuesJs,
+    BUILT_IN_AUTOEQ_CATALOG_JS,
+    sanitizePeqBandJs,
+    encodePeqBandsJsonJs,
+    decodePeqBandsJsonJs,
+    parseAutoEqTextJs,
+    exportAutoEqTextJs,
+    samplePeqCurveDbJs,
+    recommendPeqPreampDbJs,
+    msToCueTimeJs,
+    exportCueSheetTextJs
   };
 }
 
@@ -830,8 +1316,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   let lyricsByFingerprint = new Map();
   let albums = [];
   let currentSettingsRow = null;
+  let syncedEqPresets = [];
 
-  let activeView = 'library'; // 'library' | 'sources' | 'merge' | 'lyrics' | 'settings'
+  let activeView = 'library'; // 'library' | 'sources' | 'merge' | 'lyrics' | 'peq' | 'settings'
   let activeSettingsSubtab = 'general'; // 'general' | 'keys' | 'tv'
   let librarySubtab = 'albums'; // 'albums' | 'tracks' | 'favorites'
   let libraryFilter = 'all';
@@ -888,6 +1375,141 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   let activeLoadedSourceKey = '';
   let activeCueMetaByTrackId = loadCueMetaCache();
 
+  // Parametric EQ (Web Audio API) & CUE Editor state
+  let peqState = loadStudioPeqState();
+  let peqCatalogQuery = '';
+  let peqCatalogForm = 'all';
+  let webAudioCtx = null;
+  let webAudioSource = null;
+  let webAudioPreamp = null;
+  let webAudioFilters = [];
+  let webAudioLimiter = null;
+  let cueEditorAlbumId = null;
+
+  function loadStudioPeqState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_STUDIO_PEQ_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          enabled: Boolean(parsed.enabled),
+          presetId: parsed.presetId || null,
+          presetName: String(parsed.presetName || 'Phẳng (Flat)'),
+          preampDb: Math.min(PEQ_MAX_PREAMP_DB, Math.max(PEQ_MIN_PREAMP_DB, Number(parsed.preampDb) || 0)),
+          bands: decodePeqBandsJsonJs(parsed.bands || [])
+        };
+      }
+    } catch (_) {}
+    return {
+      enabled: false,
+      presetId: null,
+      presetName: 'Phẳng (Flat)',
+      preampDb: 0,
+      bands: []
+    };
+  }
+
+  function persistStudioPeqState() {
+    try {
+      localStorage.setItem(STORAGE_STUDIO_PEQ_KEY, JSON.stringify(peqState));
+    } catch (_) {}
+  }
+
+  function ensureWebAudioPeqGraph() {
+    if (webAudioCtx && webAudioSource) {
+      if (webAudioCtx.state === 'suspended') {
+        webAudioCtx.resume().catch(() => {});
+      }
+      return true;
+    }
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx || !audioEl) return false;
+    try {
+      webAudioCtx = new AudioCtx();
+      webAudioSource = webAudioCtx.createMediaElementSource(audioEl);
+      webAudioPreamp = webAudioCtx.createGain();
+      webAudioFilters = [];
+      let prev = webAudioSource;
+      prev.connect(webAudioPreamp);
+      prev = webAudioPreamp;
+
+      for (let i = 0; i < PEQ_MAX_BANDS; i++) {
+        const filt = webAudioCtx.createBiquadFilter();
+        filt.type = 'peaking';
+        filt.frequency.value = 1000;
+        filt.Q.value = 1.41;
+        filt.gain.value = 0;
+        prev.connect(filt);
+        prev = filt;
+        webAudioFilters.push(filt);
+      }
+
+      // Gentle true-peak safety limiter (-0.5 dB threshold) to prevent digital clipping on PC speakers/DAC
+      webAudioLimiter = webAudioCtx.createDynamicsCompressor();
+      webAudioLimiter.threshold.value = -0.5;
+      webAudioLimiter.knee.value = 2;
+      webAudioLimiter.ratio.value = 20;
+      webAudioLimiter.attack.value = 0.002;
+      webAudioLimiter.release.value = 0.08;
+      prev.connect(webAudioLimiter);
+      webAudioLimiter.connect(webAudioCtx.destination);
+
+      if (webAudioCtx.state === 'suspended') {
+        webAudioCtx.resume().catch(() => {});
+      }
+      return true;
+    } catch (err) {
+      console.warn('Web Audio PEQ init skipped:', err);
+      return false;
+    }
+  }
+
+  function applyWebAudioPeq() {
+    updatePeqPlayerIndicator();
+    if (!peqState.enabled && !webAudioCtx) return; // Keep pure browser audio until user enables PEQ
+    if (!ensureWebAudioPeqGraph()) return;
+
+    const now = webAudioCtx.currentTime;
+    const isActive = Boolean(peqState.enabled);
+    const preampLin = isActive ? Math.pow(10, (Number(peqState.preampDb) || 0) / 20) : 1.0;
+    webAudioPreamp.gain.setTargetAtTime(preampLin, now, 0.015);
+
+    const maxFreq = Math.max(16000, (webAudioCtx.sampleRate || 48000) * 0.48);
+    for (let i = 0; i < webAudioFilters.length; i++) {
+      const node = webAudioFilters[i];
+      const rawBand = isActive ? peqState.bands[i] : null;
+      if (rawBand && rawBand.enabled && Math.abs(Number(rawBand.gainDb) || 0) >= 0.05) {
+        const b = sanitizePeqBandJs(rawBand);
+        const type = b.filterType === 'LOW_SHELF'
+          ? 'lowshelf'
+          : (b.filterType === 'HIGH_SHELF' ? 'highshelf' : 'peaking');
+        if (node.type !== type) node.type = type;
+        node.frequency.setTargetAtTime(Math.min(maxFreq, b.freqHz), now, 0.015);
+        node.Q.setTargetAtTime(b.q, now, 0.015);
+        node.gain.setTargetAtTime(b.gainDb, now, 0.015);
+      } else {
+        if (node.type !== 'peaking') node.type = 'peaking';
+        node.gain.setTargetAtTime(0, now, 0.015);
+      }
+    }
+  }
+
+  function updatePeqPlayerIndicator() {
+    const activeCount = peqState.bands.filter((b) => b.enabled && Math.abs(b.gainDb) >= 0.05).length;
+    const badge = $('badgePeqStatus');
+    if (badge) {
+      badge.textContent = peqState.enabled ? (activeCount > 0 ? `${activeCount}B` : 'ON') : 'OFF';
+      badge.classList.toggle('active-peq', Boolean(peqState.enabled));
+    }
+    const playerBtn = $('btnOpenPeqFromPlayer');
+    if (playerBtn) {
+      playerBtn.classList.toggle('active', Boolean(peqState.enabled));
+      playerBtn.title = peqState.enabled
+        ? `PEQ đang bật: ${peqState.presetName} (${activeCount} filter)`
+        : 'Mở Parametric EQ (PEQ Studio)';
+    }
+  }
+
   function loadCueMetaCache() {
     try {
       const raw = localStorage.getItem('music_c_cue_meta_v1');
@@ -912,7 +1534,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       ...track,
       cue_start_ms: cached.cue_start_ms,
       cue_end_ms: cached.cue_end_ms,
-      cue_track_number: cached.cue_track_number || 0
+      cue_track_number: cached.cue_track_number || 0,
+      cue_disc_file_name: cached.cue_disc_file_name || track.cue_disc_file_name || ''
     };
   }
 
@@ -1847,15 +2470,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   async function refreshAll() {
     if (!session) return;
     try {
-      const [sourcesData, tracksData, lyricsData, settingsRow] = await Promise.all([
+      const [sourcesData, tracksData, lyricsData, settingsRow, eqPresetsData] = await Promise.all([
         fetchAllSupaRows('/rest/v1/saved_sources?deleted_at=is.null&order=updated_at.desc'),
         fetchAllSupaRows('/rest/v1/tracks?deleted_at=is.null&order=album.asc,title.asc'),
         fetchAllSupaRows('/rest/v1/track_lyrics?deleted_at=is.null').catch(() => []),
-        fetchLatestUserSettingsRow().catch(() => null)
+        fetchLatestUserSettingsRow().catch(() => null),
+        fetchAllSupaRows('/rest/v1/eq_presets?deleted_at=is.null&order=is_system.desc,name.asc').catch(() => [])
       ]);
       savedSources = Array.isArray(sourcesData) ? sourcesData : [];
       allTracks = (Array.isArray(tracksData) ? tracksData : []).map(attachCachedCueMeta);
       currentSettingsRow = settingsRow;
+      syncedEqPresets = Array.isArray(eqPresetsData) ? eqPresetsData : [];
 
       lyricsByFingerprint = new Map();
       if (Array.isArray(lyricsData)) {
@@ -1992,6 +2617,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     renderLibraryView();
     renderSourcesView();
+    renderPeqView();
     renderMergeView();
     renderLyricsTrackList();
     if (openAlbumId) {
@@ -2008,17 +2634,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       sources: 'Nguồn Cloud',
       merge: 'Gom Album',
       lyrics: 'Lyrics Studio',
+      peq: 'Parametric EQ (PC ↔ Phone ↔ TV)',
       settings: 'Cài đặt & Đồng bộ'
     };
     $('topbarTitle').textContent = titles[view] || 'Music-C Studio';
     $('btnTopbarBack').classList.toggle('hidden', !(view === 'library' && openAlbumId));
 
-    ['library', 'sources', 'merge', 'lyrics', 'settings'].forEach((v) => {
-      $('view' + v.charAt(0).toUpperCase() + v.slice(1)).classList.toggle('hidden', v !== view);
+    ['library', 'sources', 'merge', 'lyrics', 'peq', 'settings'].forEach((v) => {
+      const el = $('view' + v.charAt(0).toUpperCase() + v.slice(1));
+      if (el) el.classList.toggle('hidden', v !== view);
     });
     document.querySelectorAll('.nav-btn, .mobile-nav-item').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.view === view);
     });
+    if (view === 'peq') renderPeqView();
   }
 
   function switchSettingsSubtab(subtab) {
@@ -2261,6 +2890,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     const lyBtn = $('btnOpenAlbumLyrics');
     if (lyBtn) lyBtn.classList.toggle('hidden', alb.trackCount === 0);
+    const cueBtn = $('btnManageDetailCue');
+    if (cueBtn) {
+      const hasCueTracks = alb.tracks.some((t) => t.cue_start_ms != null || Number(t.cue_track_number || 0) > 0);
+      cueBtn.classList.toggle('hidden', !hasCueTracks);
+    }
     $('btnRenameDetailAlbum').classList.toggle('hidden', !alb.source);
     $('btnDeleteDetailAlbum').classList.toggle('hidden', !alb.source);
 
@@ -2343,7 +2977,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           activeCueMetaByTrackId[trackId] = {
             cue_start_ms: ct.startMs,
             cue_end_ms: ct.endMs,
-            cue_track_number: ct.trackNumber
+            cue_track_number: ct.trackNumber,
+            cue_disc_file_name: f.name || ct.fileName || ''
           };
           return {
             id: trackId,
@@ -2364,6 +2999,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             cue_start_ms: ct.startMs,
             cue_end_ms: ct.endMs,
             cue_track_number: ct.trackNumber,
+            cue_disc_file_name: f.name || ct.fileName || '',
             updated_at: nowIso,
             deleted_at: null
           };
@@ -2394,7 +3030,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
       if (mapped.length > 0) {
         // Strip local-only CUE properties before upserting to Supabase tracks table (schema-safe)
-        const supaRows = mapped.map(({ cue_start_ms, cue_end_ms, cue_track_number, ...rest }) => rest);
+        const supaRows = mapped.map(({ cue_start_ms, cue_end_ms, cue_track_number, cue_disc_file_name, ...rest }) => rest);
         for (let i = 0; i < supaRows.length; i += 80) {
           await supaFetch('/rest/v1/tracks', {
             method: 'POST',
@@ -5665,6 +6301,462 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     $('btnRepeat').title = repeatMode === 'one' ? 'Lặp 1 bài' : repeatMode === 'all' ? 'Lặp toàn bộ' : 'Không lặp';
   }
 
+  // ===================== VIEW 5B: PARAMETRIC EQ STUDIO (WEB AUDIO API + SUPABASE 2-WAY SYNC) =====================
+  function getSyncedPeqEntries() {
+    const peqMap = (currentSettingsRow && currentSettingsRow.eq_settings && currentSettingsRow.eq_settings.peqPresetsMap) || {};
+    const out = [];
+    const seen = new Set();
+
+    for (const row of syncedEqPresets) {
+      if (!row || !row.id) continue;
+      const rawPeq = peqMap[row.id];
+      const bands = decodePeqBandsJsonJs(rawPeq);
+      if (bands.length === 0) continue;
+      seen.add(row.id);
+      out.push({
+        id: row.id,
+        name: row.name || 'PEQ Preset',
+        preampDb: Number(row.preamp_db) || 0,
+        assignedDeviceKey: row.assigned_device_key || '',
+        bands
+      });
+    }
+
+    // Also show any PEQ entries present in eq_settings.peqPresetsMap even if eq_presets row wasn't fetched
+    for (const [id, rawJson] of Object.entries(peqMap)) {
+      if (seen.has(id)) continue;
+      const bands = decodePeqBandsJsonJs(rawJson);
+      if (bands.length === 0) continue;
+      out.push({
+        id,
+        name: `Synced PEQ (${id.slice(0, 6)})`,
+        preampDb: recommendPeqPreampDbJs(bands, 48000, 0.5),
+        assignedDeviceKey: '',
+        bands
+      });
+    }
+    return out;
+  }
+
+  function renderPeqCurveSvg() {
+    const svg = $('peqCurveSvg');
+    if (!svg) return;
+    const W = 640;
+    const H = 160;
+    const padL = 34;
+    const padR = 14;
+    const padT = 14;
+    const padB = 24;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const minDb = -15;
+    const maxDb = 15;
+    const logMin = Math.log10(20);
+    const logMax = Math.log10(20000);
+
+    const xOfFreq = (f) => padL + ((Math.log10(Math.min(20000, Math.max(20, f))) - logMin) / (logMax - logMin)) * plotW;
+    const yOfDb = (db) => {
+      const clamped = Math.min(maxDb, Math.max(minDb, db));
+      return padT + ((maxDb - clamped) / (maxDb - minDb)) * plotH;
+    };
+
+    const gridFreqs = [30, 60, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+    const gridLabels = ['30', '60', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'];
+    const gridDbs = [-12, -6, 0, 6, 12];
+
+    let gridHtml = '';
+    for (const db of gridDbs) {
+      const y = yOfDb(db).toFixed(1);
+      const isZero = db === 0;
+      gridHtml += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${isZero ? 'rgba(255,255,255,0.24)' : 'rgba(255,255,255,0.08)'}" stroke-width="${isZero ? 1.2 : 1}" />`;
+      gridHtml += `<text x="${padL - 5}" y="${Number(y) + 3.5}" fill="rgba(180,205,197,0.7)" font-size="9.5" text-anchor="end">${db > 0 ? '+' + db : db}</text>`;
+    }
+    gridFreqs.forEach((f, idx) => {
+      const x = xOfFreq(f).toFixed(1);
+      gridHtml += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="rgba(255,255,255,0.06)" stroke-width="1" />`;
+      gridHtml += `<text x="${x}" y="${H - 7}" fill="rgba(180,205,197,0.7)" font-size="9.5" text-anchor="middle">${gridLabels[idx]}</text>`;
+    });
+
+    const sampleCount = 120;
+    const freqs = [];
+    for (let i = 0; i < sampleCount; i++) {
+      const ratio = i / (sampleCount - 1);
+      freqs.push(Math.pow(10, logMin + ratio * (logMax - logMin)));
+    }
+    const curve = peqState.enabled
+      ? samplePeqCurveDbJs(peqState.bands, freqs, 48000, peqState.preampDb)
+      : freqs.map(() => 0);
+
+    const pts = freqs.map((f, i) => `${xOfFreq(f).toFixed(1)},${yOfDb(curve[i]).toFixed(1)}`);
+    const zeroY = yOfDb(0).toFixed(1);
+    const areaPath = `M ${xOfFreq(freqs[0]).toFixed(1)},${zeroY} L ${pts.join(' L ')} L ${xOfFreq(freqs[freqs.length - 1]).toFixed(1)},${zeroY} Z`;
+    const strokeColor = peqState.enabled ? '#3de0ad' : '#6f8780';
+    const fillColor = peqState.enabled ? 'rgba(61,224,173,0.16)' : 'rgba(111,135,128,0.08)';
+
+    let dotsHtml = '';
+    if (peqState.enabled) {
+      peqState.bands.forEach((b, idx) => {
+        if (!b.enabled) return;
+        const cx = xOfFreq(b.freqHz).toFixed(1);
+        const cy = yOfDb(samplePeqCurveDbJs(peqState.bands, [b.freqHz], 48000, peqState.preampDb)[0]).toFixed(1);
+        dotsHtml += `<circle cx="${cx}" cy="${cy}" r="3.5" fill="#3de0ad" stroke="#090e0d" stroke-width="1.2"><title>#${idx + 1} ${b.filterType} ${b.freqHz} Hz (${b.gainDb >= 0 ? '+' : ''}${b.gainDb} dB)</title></circle>`;
+      });
+    }
+
+    svg.innerHTML = `${gridHtml}<path d="${areaPath}" fill="${fillColor}" /><polyline points="${pts.join(' ')}" fill="none" stroke="${strokeColor}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />${dotsHtml}`;
+  }
+
+  function renderPeqView() {
+    const viewEl = $('viewPeq');
+    if (!viewEl) return;
+
+    $('peqEnabledToggle').checked = Boolean(peqState.enabled);
+    $('peqPresetNameInput').value = peqState.presetName || 'PEQ tùy chỉnh';
+    $('peqPreampSlider').value = String(peqState.preampDb);
+    const preampSign = peqState.preampDb > 0 ? '+' : '';
+    $('peqPreampValue').textContent = `${preampSign}${Number(peqState.preampDb).toFixed(1)} dB`;
+
+    const activeBandsCount = peqState.bands.filter((b) => b.enabled).length;
+    $('peqSummarySub').textContent = peqState.enabled
+      ? `Đang bật Web Audio PEQ (${activeBandsCount}/${peqState.bands.length} filter) • Preamp ${preampSign}${Number(peqState.preampDb).toFixed(1)} dB • Limiter -0.5 dB`
+      : 'Đang tắt (Bypass nguyên bản) — bật công tắc để xử lý âm thanh Web Audio API trực tiếp trên trình duyệt.';
+
+    renderPeqCurveSvg();
+
+    // Render band rows
+    const bandsBox = $('peqBandsList');
+    if (peqState.bands.length === 0) {
+      bandsBox.innerHTML = `<div class="sub" style="padding: 10px 4px;">Chưa có filter PEQ nào. Hãy chọn 1 tai nghe ở <b>Kho AutoEq</b> bên dưới, <b>Nhập AutoEq (.txt)</b>, hoặc bấm <b>+ Thêm band PEQ</b>.</div>`;
+    } else {
+      bandsBox.innerHTML = peqState.bands.map((b, idx) => `
+        <div class="peq-band-row ${b.enabled ? '' : 'disabled'}" data-peq-idx="${idx}">
+          <label class="peq-band-check" title="Bật/tắt filter #${idx + 1}">
+            <input type="checkbox" data-peq-field="enabled" ${b.enabled ? 'checked' : ''} />
+            <span>#${idx + 1}</span>
+          </label>
+          <select data-peq-field="filterType" title="Kiểu bộ lọc">
+            <option value="PEAK" ${b.filterType === 'PEAK' ? 'selected' : ''}>PK (Peak)</option>
+            <option value="LOW_SHELF" ${b.filterType === 'LOW_SHELF' ? 'selected' : ''}>LS (Low-Shelf)</option>
+            <option value="HIGH_SHELF" ${b.filterType === 'HIGH_SHELF' ? 'selected' : ''}>HS (High-Shelf)</option>
+          </select>
+          <div class="peq-field">
+            <span>Fc (Hz)</span>
+            <input type="number" data-peq-field="freqHz" min="20" max="20000" step="1" value="${Math.round(b.freqHz * 10) / 10}" />
+          </div>
+          <div class="peq-field">
+            <span>Gain (dB)</span>
+            <input type="number" data-peq-field="gainDb" min="-24" max="24" step="0.1" value="${Number(b.gainDb).toFixed(1)}" />
+          </div>
+          <div class="peq-field">
+            <span>Q</span>
+            <input type="number" data-peq-field="q" min="0.1" max="20" step="0.05" value="${Number(b.q).toFixed(2)}" />
+          </div>
+          <button class="danger sm" data-peq-remove="${idx}" title="Xóa band này">✕</button>
+        </div>
+      `).join('');
+    }
+
+    const addBtn = $('btnAddPeqBand');
+    if (addBtn) {
+      addBtn.disabled = peqState.bands.length >= PEQ_MAX_BANDS;
+      addBtn.textContent = `+ Thêm band PEQ (${peqState.bands.length}/${PEQ_MAX_BANDS})`;
+    }
+
+    // Render Synced Cloud Presets (Phone <-> TV <-> PC)
+    const syncedList = getSyncedPeqEntries();
+    const syncedBox = $('peqSyncedList');
+    if (syncedList.length === 0) {
+      syncedBox.innerHTML = `<div class="sub">Chưa có Preset PEQ nào đồng bộ từ Điện thoại/TV. Chọn tai nghe hoặc tạo PEQ rồi bấm <b>Lưu &amp; Đồng bộ Cloud</b> để dùng chung trên mọi thiết bị.</div>`;
+    } else {
+      syncedBox.innerHTML = syncedList.map((p) => {
+        const isCurrent = peqState.presetId && peqState.presetId === p.id;
+        return `
+          <div class="peq-preset-card ${isCurrent ? 'active' : ''}">
+            <div style="min-width: 0; flex: 1;">
+              <div style="font-weight: 700; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(p.name)}</div>
+              <div class="sub" style="font-size: 11.5px;">Preamp ${p.preampDb >= 0 ? '+' : ''}${Number(p.preampDb).toFixed(1)} dB • ${p.bands.length} filter${p.assignedDeviceKey ? ' • ' + escapeHtml(p.assignedDeviceKey) : ''}</div>
+            </div>
+            <div class="row" style="gap: 6px; flex-shrink: 0;">
+              <button class="secondary sm" data-apply-synced-peq="${escapeHtml(p.id)}">Áp dụng</button>
+              <button class="danger sm" data-delete-synced-peq="${escapeHtml(p.id)}" title="Xóa preset này trên Cloud">✕</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // Render Built-in 11 AutoEq Headphone Catalog
+    const q = peqCatalogQuery.trim().toLowerCase();
+    const filteredCatalog = BUILT_IN_AUTOEQ_CATALOG_JS.filter((entry) => {
+      if (peqCatalogForm !== 'all' && entry.formFactor !== peqCatalogForm) return false;
+      if (!q) return true;
+      return `${entry.brand} ${entry.modelName} ${entry.formFactor}`.toLowerCase().includes(q);
+    });
+    const catBox = $('peqCatalogGrid');
+    if (filteredCatalog.length === 0) {
+      catBox.innerHTML = `<div class="sub">Không có mẫu tai nghe khớp từ khóa. Bạn có thể tải file <code>.txt</code> từ autoeq.app và bấm <b>Nhập AutoEq</b>.</div>`;
+    } else {
+      catBox.innerHTML = filteredCatalog.map((entry) => `
+        <div class="peq-catalog-card" data-apply-catalog-peq="${escapeHtml(entry.id)}">
+          <div class="row" style="justify-content: space-between; gap: 6px;">
+            <b style="font-size: 13.5px;">${escapeHtml(entry.brand)} ${escapeHtml(entry.modelName)}</b>
+            <span class="pill muted" style="font-size: 10px;">${escapeHtml(entry.formFactor)}</span>
+          </div>
+          <div class="sub" style="font-size: 11.5px; margin-top: 3px;">${escapeHtml(entry.targetCurve)} • Preamp ${entry.preampDb.toFixed(1)} dB • ${entry.bands.length} filter</div>
+        </div>
+      `).join('');
+    }
+
+    // Display synced Android audiophile DSP telemetry badge if present
+    const syncedAudiophile = currentSettingsRow && currentSettingsRow.eq_settings && currentSettingsRow.eq_settings.audiophile;
+    const dspBadgeEl = $('peqSyncedAudiophileNote');
+    if (dspBadgeEl) {
+      if (syncedAudiophile) {
+        const parts = [];
+        if (syncedAudiophile.monoDownmix) parts.push('Mono');
+        else if (syncedAudiophile.crossfeedEnabled) parts.push(`BS2B Crossfeed (${syncedAudiophile.crossfeedLevel || 'medium'})`);
+        if (Math.abs(Number(syncedAudiophile.balance) || 0) >= 0.01) parts.push(`Balance ${Math.round(syncedAudiophile.balance * 100)}%`);
+        if (syncedAudiophile.replayGainMode && syncedAudiophile.replayGainMode !== 'off') parts.push(`ReplayGain (${syncedAudiophile.replayGainMode})`);
+        dspBadgeEl.textContent = parts.length > 0
+          ? `DSP Android đang đồng bộ: ${parts.join(' · ')}`
+          : 'DSP Android đang đồng bộ: Bypass / Flat';
+      } else {
+        dspBadgeEl.textContent = 'Đồng bộ 2 chiều qua user_settings.eq_settings (Phone ↔ Android TV ↔ PC).';
+      }
+    }
+
+    updatePeqPlayerIndicator();
+  }
+
+  function updatePeqStateAndApply(mutator) {
+    mutator(peqState);
+    peqState.preampDb = Math.min(PEQ_MAX_PREAMP_DB, Math.max(PEQ_MIN_PREAMP_DB, Math.round((Number(peqState.preampDb) || 0) * 10) / 10));
+    peqState.bands = peqState.bands.slice(0, PEQ_MAX_BANDS).map(sanitizePeqBandJs);
+    persistStudioPeqState();
+    applyWebAudioPeq();
+    renderPeqView();
+  }
+
+  function createRandomUuidV4() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+      const r = (Math.random() * 16) | 0;
+      const v = c === 'x' ? r : (r & 0x3) | 0x8;
+      return v.toString(16);
+    });
+  }
+
+  async function savePeqPresetToCloud() {
+    if (!session || !session.user) {
+      return showToast('Hãy đăng nhập Music-C để đồng bộ PEQ lên Cloud.', true);
+    }
+    if (peqState.bands.length === 0) {
+      return showToast('Hãy chọn 1 tai nghe hoặc thêm ít nhất 1 band PEQ trước khi lưu.', true);
+    }
+    const cleanName = ($('peqPresetNameInput').value || peqState.presetName || '').trim() || 'Web Studio PEQ';
+    const encodedPeq = encodePeqBandsJsonJs(peqState.bands);
+    if (!encodedPeq) return;
+
+    const btn = $('btnSavePeqCloud');
+    if (btn) btn.disabled = true;
+    try {
+      const nowIso = new Date().toISOString();
+      const existingMatch = syncedEqPresets.find((p) =>
+        (peqState.presetId && p.id === peqState.presetId) ||
+        (!p.is_system && String(p.name || '').trim().toLowerCase() === cleanName.toLowerCase())
+      );
+      const presetId = existingMatch ? existingMatch.id : createRandomUuidV4();
+
+      // 1. Upsert into eq_presets table
+      const eqRow = {
+        id: presetId,
+        user_id: session.user.id,
+        name: cleanName,
+        is_system: false,
+        preamp_db: Number(peqState.preampDb) || 0,
+        bass_boost_db: 0,
+        treble_db: 0,
+        limiter_enabled: true,
+        bands_db_json: '[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]',
+        assigned_device_key: existingMatch ? (existingMatch.assigned_device_key || null) : null,
+        updated_at: nowIso,
+        deleted_at: null
+      };
+      await supaFetch('/rest/v1/eq_presets', {
+        method: 'POST',
+        headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
+        body: JSON.stringify(eqRow)
+      });
+
+      // 2. Re-fetch latest user_settings & merge peqPresetsMap without touching routeProfilesJson / vault / handoff
+      const latestRow = await fetchLatestUserSettingsRow();
+      const existingEqSettings = (latestRow && latestRow.eq_settings && typeof latestRow.eq_settings === 'object')
+        ? { ...latestRow.eq_settings }
+        : ((currentSettingsRow && currentSettingsRow.eq_settings && typeof currentSettingsRow.eq_settings === 'object')
+          ? { ...currentSettingsRow.eq_settings }
+          : {});
+      const nextPeqMap = { ...(existingEqSettings.peqPresetsMap || {}) };
+      nextPeqMap[presetId] = encodedPeq;
+      existingEqSettings.peqPresetsMap = nextPeqMap;
+
+      const payload = mergeUserSettingsPayload(
+        latestRow || currentSettingsRow,
+        session.user.id,
+        { eq_settings: existingEqSettings },
+        nowIso
+      );
+      await supaFetch('/rest/v1/user_settings', {
+        method: 'POST',
+        headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
+        body: JSON.stringify(payload)
+      });
+
+      currentSettingsRow = payload;
+      syncedEqPresets = [eqRow, ...syncedEqPresets.filter((p) => p.id !== presetId)];
+      peqState.presetId = presetId;
+      peqState.presetName = cleanName;
+      persistStudioPeqState();
+      renderPeqView();
+      showToast(`Đã lưu & đồng bộ Preset PEQ "${cleanName}" lên Cloud (Phone & TV sẽ nhận khi Sync)!`);
+    } catch (e) {
+      showToast('Lỗi đồng bộ PEQ lên Cloud: ' + e.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function deleteSyncedPeqPreset(presetId) {
+    if (!session || !session.user || !presetId) return;
+    if (!confirm('Xóa Preset PEQ này khỏi đám mây (Phone / TV / PC)?')) return;
+    try {
+      const nowIso = new Date().toISOString();
+      await supaFetch('/rest/v1/eq_presets?id=eq.' + encodeURIComponent(presetId), {
+        method: 'PATCH',
+        headers: authHeaders(),
+        body: JSON.stringify({ deleted_at: nowIso, updated_at: nowIso })
+      }).catch(() => {});
+
+      const latestRow = await fetchLatestUserSettingsRow();
+      if (latestRow && latestRow.eq_settings && latestRow.eq_settings.peqPresetsMap) {
+        const nextEq = { ...latestRow.eq_settings, peqPresetsMap: { ...latestRow.eq_settings.peqPresetsMap } };
+        delete nextEq.peqPresetsMap[presetId];
+        const payload = mergeUserSettingsPayload(latestRow, session.user.id, { eq_settings: nextEq }, nowIso);
+        await supaFetch('/rest/v1/user_settings', {
+          method: 'POST',
+          headers: authHeaders({ Prefer: 'resolution=merge-duplicates' }),
+          body: JSON.stringify(payload)
+        });
+        currentSettingsRow = payload;
+      }
+
+      syncedEqPresets = syncedEqPresets.filter((p) => p.id !== presetId);
+      if (peqState.presetId === presetId) peqState.presetId = null;
+      persistStudioPeqState();
+      renderPeqView();
+      showToast('Đã xóa Preset PEQ trên Cloud.');
+    } catch (e) {
+      showToast('Lỗi xóa Preset PEQ: ' + e.message, true);
+    }
+  }
+
+  function downloadTextFile(filename, content) {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // ===================== CUE SHEET QUICK EDITOR & UTF-8 EXPORTER MODAL =====================
+  function openCueEditorModal(albumId) {
+    const alb = albums.find((a) => a.id === albumId);
+    if (!alb) return;
+    const cueTracks = alb.tracks
+      .filter((t) => t.cue_start_ms != null || Number(t.cue_track_number || 0) > 0)
+      .slice()
+      .sort((a, b) => Number(a.cue_track_number || 0) - Number(b.cue_track_number || 0) || Number(a.cue_start_ms || 0) - Number(b.cue_start_ms || 0));
+    if (cueTracks.length === 0) {
+      return showToast('Album này không có track tách từ CUE Sheet.', true);
+    }
+
+    cueEditorAlbumId = albumId;
+    $('cueEditAlbumTitle').value = alb.name || '';
+    const firstArtist = cueTracks.find((t) => t.artist && t.artist !== 'Nghệ sĩ chưa rõ')?.artist || '';
+    $('cueEditAlbumPerformer').value = firstArtist;
+    const discGuess = (cueTracks[0].cue_disc_file_name || `${alb.name || 'disc'}.flac`);
+    $('cueEditDiscFile').value = discGuess;
+
+    const listEl = $('cueEditTracksList');
+    listEl.innerHTML = cueTracks.map((t, idx) => {
+      const trNum = Number(t.cue_track_number || (idx + 1));
+      const idxStr = msToCueTimeJs(t.cue_start_ms || 0);
+      return `
+        <div class="cue-edit-row" data-cue-track-id="${escapeHtml(t.id)}" data-cue-start-ms="${Number(t.cue_start_ms || 0)}" data-cue-track-num="${trNum}">
+          <span class="cue-edit-num">#${String(trNum).padStart(2, '0')}</span>
+          <span class="cue-edit-ts" title="INDEX 01 (mm:ss:ff)">${idxStr}</span>
+          <input type="text" data-cue-field="title" value="${escapeHtml(t.title || '')}" placeholder="Tên bài hát" />
+          <input type="text" data-cue-field="artist" value="${escapeHtml(t.artist || '')}" placeholder="Ca sĩ" />
+        </div>
+      `;
+    }).join('');
+
+    $('cueEditorModal').classList.remove('hidden');
+  }
+
+  function collectCueEditorForm() {
+    const albumTitle = ($('cueEditAlbumTitle').value || '').trim();
+    const albumPerformer = ($('cueEditAlbumPerformer').value || '').trim();
+    const fileName = ($('cueEditDiscFile').value || '').trim() || 'disc.flac';
+    const rows = Array.from(document.querySelectorAll('#cueEditTracksList .cue-edit-row')).map((rowEl, idx) => ({
+      id: rowEl.dataset.cueTrackId,
+      trackNumber: Number(rowEl.dataset.cueTrackNum || (idx + 1)),
+      startMs: Number(rowEl.dataset.cueStartMs || 0),
+      title: (rowEl.querySelector('[data-cue-field="title"]')?.value || '').trim() || `Track ${String(idx + 1).padStart(2, '0')}`,
+      performer: (rowEl.querySelector('[data-cue-field="artist"]')?.value || '').trim()
+    }));
+    return { albumTitle, albumPerformer, fileName, tracks: rows };
+  }
+
+  function applyCueEditsToStudio() {
+    const form = collectCueEditorForm();
+    if (form.tracks.length === 0) return;
+    const byId = new Map(form.tracks.map((r) => [r.id, r]));
+    for (const t of allTracks) {
+      const edited = byId.get(t.id);
+      if (!edited) continue;
+      t.title = edited.title;
+      if (edited.performer) t.artist = edited.performer;
+      if (form.albumTitle) t.album = form.albumTitle;
+      t.cue_disc_file_name = form.fileName;
+      if (activeCueMetaByTrackId[t.id]) {
+        activeCueMetaByTrackId[t.id] = {
+          ...activeCueMetaByTrackId[t.id],
+          cue_disc_file_name: form.fileName
+        };
+      }
+    }
+    saveCueMetaCache();
+    rebuildAlbums();
+    renderAllViews();
+    if (openAlbumId) renderAlbumDetail(openAlbumId);
+    showToast(`Đã cập nhật ${form.tracks.length} track CUE trên Web Studio!`);
+  }
+
+  function downloadEditedCueFile() {
+    const form = collectCueEditorForm();
+    if (form.tracks.length === 0) return;
+    const cueContent = exportCueSheetTextJs(form);
+    const safeName = (form.albumTitle || 'Album').replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'Album';
+    downloadTextFile(`${safeName}.cue`, cueContent);
+    showToast(`Đã tải file "${safeName}.cue" (chuẩn UTF-8)!`);
+  }
+
   // ===================== EVENT BINDINGS (100% EVENT DELEGATION) =====================
   function bindEvents() {
     const debouncedLibraryRender = debounce(renderLibraryView, 160);
@@ -6218,6 +7310,220 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     $('btnOpenLyricsFromPlayer').addEventListener('click', openLyricsForPlaying);
     $('btnSheetOpenLyrics').addEventListener('click', openLyricsForPlaying);
 
+    const openPeqView = () => {
+      $('nowPlayingSheet').classList.add('hidden');
+      switchView('peq');
+    };
+    if ($('btnOpenPeqFromPlayer')) $('btnOpenPeqFromPlayer').addEventListener('click', openPeqView);
+    if ($('btnSheetOpenPeq')) $('btnSheetOpenPeq').addEventListener('click', openPeqView);
+
+    // PEQ Studio event bindings
+    if ($('peqEnabledToggle')) {
+      $('peqEnabledToggle').addEventListener('change', (e) => {
+        updatePeqStateAndApply((s) => { s.enabled = Boolean(e.target.checked); });
+      });
+    }
+    if ($('peqPresetNameInput')) {
+      $('peqPresetNameInput').addEventListener('input', (e) => {
+        peqState.presetName = e.target.value;
+        persistStudioPeqState();
+      });
+    }
+    if ($('peqPreampSlider')) {
+      $('peqPreampSlider').addEventListener('input', (e) => {
+        updatePeqStateAndApply((s) => {
+          s.preampDb = Number(e.target.value) || 0;
+          s.enabled = true;
+        });
+      });
+    }
+    if ($('btnPeqAutoPreamp')) {
+      $('btnPeqAutoPreamp').addEventListener('click', () => {
+        const rec = recommendPeqPreampDbJs(peqState.bands, 48000, 0.5);
+        updatePeqStateAndApply((s) => {
+          s.preampDb = rec;
+          s.enabled = true;
+        });
+        showToast(`Đã tự tính Preamp chống clipping: ${rec.toFixed(1)} dB`);
+      });
+    }
+    if ($('btnPeqResetFlat')) {
+      $('btnPeqResetFlat').addEventListener('click', () => {
+        updatePeqStateAndApply((s) => {
+          s.presetId = null;
+          s.presetName = 'Phẳng (Flat)';
+          s.preampDb = 0;
+          s.bands = [];
+        });
+        showToast('Đã đặt lại PEQ về phẳng (0 dB).');
+      });
+    }
+    if ($('btnAddPeqBand')) {
+      $('btnAddPeqBand').addEventListener('click', () => {
+        if (peqState.bands.length >= PEQ_MAX_BANDS) return;
+        updatePeqStateAndApply((s) => {
+          s.enabled = true;
+          s.bands.push({ freqHz: 1000, gainDb: 0, q: 1.41, filterType: 'PEAK', enabled: true });
+        });
+      });
+    }
+    if ($('peqBandsList')) {
+      $('peqBandsList').addEventListener('change', (e) => {
+        const row = e.target.closest('.peq-band-row');
+        if (!row) return;
+        const idx = Number(row.dataset.peqIdx);
+        if (!Number.isInteger(idx) || !peqState.bands[idx]) return;
+        const field = e.target.dataset.peqField;
+        if (!field) return;
+        updatePeqStateAndApply((s) => {
+          const b = { ...s.bands[idx] };
+          if (field === 'enabled') b.enabled = Boolean(e.target.checked);
+          else if (field === 'filterType') b.filterType = e.target.value;
+          else if (field === 'freqHz') b.freqHz = Number(e.target.value) || 1000;
+          else if (field === 'gainDb') b.gainDb = Number(e.target.value) || 0;
+          else if (field === 'q') b.q = Number(e.target.value) || 1.41;
+          s.bands[idx] = sanitizePeqBandJs(b);
+        });
+      });
+      $('peqBandsList').addEventListener('click', (e) => {
+        const rmBtn = e.target.closest('[data-peq-remove]');
+        if (!rmBtn) return;
+        const idx = Number(rmBtn.dataset.peqRemove);
+        if (!Number.isInteger(idx)) return;
+        updatePeqStateAndApply((s) => { s.bands.splice(idx, 1); });
+      });
+    }
+    if ($('btnSavePeqCloud')) {
+      $('btnSavePeqCloud').addEventListener('click', savePeqPresetToCloud);
+    }
+    if ($('btnExportPeqTxt')) {
+      $('btnExportPeqTxt').addEventListener('click', () => {
+        if (peqState.bands.length === 0) return showToast('Chưa có filter PEQ để xuất.', true);
+        const name = (peqState.presetName || 'Music-C_PEQ').replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'Music-C_PEQ';
+        const txt = exportAutoEqTextJs(name, peqState.preampDb, peqState.bands);
+        downloadTextFile(`${name} ParametricEQ.txt`, txt);
+        showToast(`Đã xuất file "${name} ParametricEQ.txt"!`);
+      });
+    }
+    if ($('btnImportPeqFile') && $('peqImportFileInput')) {
+      $('btnImportPeqFile').addEventListener('click', () => $('peqImportFileInput').click());
+      $('peqImportFileInput').addEventListener('change', async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const text = await file.text();
+        const fallbackName = file.name.replace(/\.txt$/i, '').replace(/ParametricEQ/i, '').trim();
+        const parsed = parseAutoEqTextJs(text, fallbackName);
+        if (parsed.bands.length === 0) {
+          showToast('Không tìm thấy filter hợp lệ trong file AutoEq (.txt).', true);
+        } else {
+          updatePeqStateAndApply((s) => {
+            s.enabled = true;
+            s.presetId = null;
+            s.presetName = parsed.suggestedName || fallbackName || 'Imported AutoEq';
+            s.preampDb = parsed.preampDb;
+            s.bands = parsed.bands;
+          });
+          showToast(`Đã nhập "${peqState.presetName}" (${parsed.bands.length} filter, Preamp ${parsed.preampDb.toFixed(1)} dB)!`);
+        }
+        e.target.value = '';
+      });
+    }
+    if ($('btnImportPeqPaste')) {
+      $('btnImportPeqPaste').addEventListener('click', () => {
+        const raw = prompt('Dán nội dung AutoEq / Equalizer APO (.txt):\n(Ví dụ: Preamp: -6.2 dB + Filter 1: ON PK Fc 105 Hz Gain 4.5 dB Q 0.70)');
+        if (!raw || !raw.trim()) return;
+        const parsed = parseAutoEqTextJs(raw);
+        if (parsed.bands.length === 0) {
+          return showToast('Nội dung không có dòng Filter hợp lệ (VD: Filter 1: ON PK Fc 100 Hz Gain 3.0 dB Q 1.0).', true);
+        }
+        updatePeqStateAndApply((s) => {
+          s.enabled = true;
+          s.presetId = null;
+          s.presetName = parsed.suggestedName || 'AutoEq (Dán text)';
+          s.preampDb = parsed.preampDb;
+          s.bands = parsed.bands;
+        });
+        showToast(`Đã áp dụng ${parsed.bands.length} filter PEQ (Preamp ${parsed.preampDb.toFixed(1)} dB)!`);
+      });
+    }
+    if ($('peqSyncedList')) {
+      $('peqSyncedList').addEventListener('click', (e) => {
+        const applyBtn = e.target.closest('[data-apply-synced-peq]');
+        if (applyBtn) {
+          const entry = getSyncedPeqEntries().find((p) => p.id === applyBtn.dataset.applySyncedPeq);
+          if (!entry) return;
+          updatePeqStateAndApply((s) => {
+            s.enabled = true;
+            s.presetId = entry.id;
+            s.presetName = entry.name;
+            s.preampDb = entry.preampDb;
+            s.bands = entry.bands.map((b) => ({ ...b }));
+          });
+          showToast(`Đã kích hoạt Preset PEQ "${entry.name}" trên Web Audio!`);
+          return;
+        }
+        const delBtn = e.target.closest('[data-delete-synced-peq]');
+        if (delBtn) {
+          deleteSyncedPeqPreset(delBtn.dataset.deleteSyncedPeq);
+        }
+      });
+    }
+    if ($('peqCatalogSearch')) {
+      $('peqCatalogSearch').addEventListener('input', (e) => {
+        peqCatalogQuery = e.target.value || '';
+        renderPeqView();
+      });
+    }
+    if ($('peqCatalogFormChips')) {
+      $('peqCatalogFormChips').addEventListener('click', (e) => {
+        const chip = e.target.closest('.chip[data-peq-form]');
+        if (!chip) return;
+        peqCatalogForm = chip.dataset.peqForm || 'all';
+        $('peqCatalogFormChips').querySelectorAll('.chip').forEach((c) => {
+          c.classList.toggle('active', c.dataset.peqForm === peqCatalogForm);
+        });
+        renderPeqView();
+      });
+    }
+    if ($('peqCatalogGrid')) {
+      $('peqCatalogGrid').addEventListener('click', (e) => {
+        const card = e.target.closest('[data-apply-catalog-peq]');
+        if (!card) return;
+        const entry = BUILT_IN_AUTOEQ_CATALOG_JS.find((x) => x.id === card.dataset.applyCatalogPeq);
+        if (!entry) return;
+        updatePeqStateAndApply((s) => {
+          s.enabled = true;
+          s.presetId = null;
+          s.presetName = `${entry.brand} ${entry.modelName}`;
+          s.preampDb = entry.preampDb;
+          s.bands = entry.bands.map((b) => ({ ...b }));
+        });
+        showToast(`Đã áp dụng hồ sơ AutoEq "${entry.brand} ${entry.modelName}" (${entry.bands.length} filter)!`);
+      });
+    }
+
+    // CUE Sheet Quick Editor Modal bindings
+    if ($('btnManageDetailCue')) {
+      $('btnManageDetailCue').addEventListener('click', () => {
+        if (openAlbumId) openCueEditorModal(openAlbumId);
+      });
+    }
+    if ($('btnCloseCueModal')) {
+      $('btnCloseCueModal').addEventListener('click', () => $('cueEditorModal').classList.add('hidden'));
+    }
+    if ($('btnCancelCueModal')) {
+      $('btnCancelCueModal').addEventListener('click', () => $('cueEditorModal').classList.add('hidden'));
+    }
+    if ($('btnApplyCueEdits')) {
+      $('btnApplyCueEdits').addEventListener('click', () => {
+        applyCueEditsToStudio();
+        $('cueEditorModal').classList.add('hidden');
+      });
+    }
+    if ($('btnDownloadCueFile')) {
+      $('btnDownloadCueFile').addEventListener('click', downloadEditedCueFile);
+    }
+
     // Volume & Seek
     audioEl.volume = lastVolume;
     $('volumeSlider').addEventListener('input', (e) => {
@@ -6279,7 +7585,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       $('sheetSeekSlider').value = val;
       $('miniProgressLine').style.width = (ratio * 100).toFixed(2) + '%';
     });
-    audioEl.addEventListener('play', () => updatePlayPauseIcons(true));
+    audioEl.addEventListener('play', () => {
+      updatePlayPauseIcons(true);
+      if (peqState.enabled || webAudioCtx) {
+        applyWebAudioPeq();
+      }
+    });
     audioEl.addEventListener('pause', () => updatePlayPauseIcons(false));
     audioEl.addEventListener('ended', () => {
       const currentTrack = queueIndex >= 0 ? queue[queueIndex] : null;
@@ -6345,6 +7656,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   (async function boot() {
     bindEvents();
+    updatePeqPlayerIndicator();
 
     if (!window.crypto || !window.crypto.subtle) {
       ['cryptoWarningAuth', 'cryptoWarningVault', 'cryptoWarningTv'].forEach((id) => {
