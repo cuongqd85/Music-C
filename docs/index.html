@@ -104,12 +104,13 @@
       <div class="hero-body">
         <h1>Music-C</h1>
         <p class="tagline">
-          Trình nghe nhạc Android Native (<b>Universal APK cho Điện thoại &amp; Android TV / Google TV</b>) phát thẳng Lossless FLAC / MP3 từ <b>Google Drive, OneDrive, MEGA, MediaFire, Fshare &amp; Dropbox</b> — kèm 10-band EQ, Karaoke AI Lyrics, tải Offline &amp; ghép đôi TV bằng mã QR.
+          Trình nghe nhạc Android Native (<b>Universal APK cho Điện thoại &amp; Android TV / Google TV</b>) phát thẳng Lossless <b>FLAC / WAV / APE / MP3 + CUE Sheet nguyên đĩa</b> từ <b>Google Drive, OneDrive, MEGA, MediaFire, Fshare &amp; Dropbox</b> — kèm <b>Parametric EQ 64-bit + AutoEq</b>, Web Studio PWA &amp; Karaoke Lyrics khóa cứng.
         </p>
         <div class="actions">
           <a id="downloadBtn" class="btn btn-primary" href="https://github.com/cuongqd85/Music-C/releases/latest">⬇️ Tải APK mới nhất (Android 8+)</a>
           <a class="btn btn-secondary" href="./studio.html">🎵 Mở Music-C Studio (Web Hub &amp; PWA)</a>
-          <a class="btn btn-secondary" href="./privacy-policy.html">🔒 Chính sách quyền riêng tư</a>
+          <a class="btn btn-secondary" href="https://github.com/cuongqd85/Music-C/blob/main/docs/HUONG_DAN_SU_DUNG.md">📖 Hướng dẫn sử dụng</a>
+          <a class="btn btn-secondary" href="./privacy-policy.html">🔒 Quyền riêng tư</a>
         </div>
         <div id="releaseMeta" class="meta-row">Phát hành miễn phí qua GitHub Releases • Tự cập nhật OTA trong app kèm xác thực SHA-256</div>
       </div>
@@ -121,16 +122,24 @@
         <p>Tự động quét đệ quy thư mục đa tầng (1 thư mục nhạc = 1 Album riêng) cho Google Drive, OneDrive, MEGA.nz (giải mã AES-128-CTR trực tiếp khi tua), MediaFire, Fshare VIP và file Dropbox.</p>
       </div>
       <div class="card">
-        <h3>🎚️ 10-band EQ &amp; Audio Pro</h3>
-        <p>Bộ xử lý DynamicsProcessing 10 dải tần, Bass/Treble, Limiter chống rè, Auto-EQ theo từng thiết bị Bluetooth/tai nghe, Skip Silence, Crossfade 0–5s và phát nguyên bản không nén lại.</p>
+        <h3>🎚️ Parametric EQ 64-bit &amp; AutoEq</h3>
+        <p>Tối đa 10 band tùy chỉnh (Peak, Low-Shelf, High-Shelf) + Preamp riêng, tích hợp sẵn 11 hồ sơ tai nghe AutoEq (Harman Target), nhập &amp; xuất file .txt Equalizer APO, tự gán theo tai nghe / USB DAC và đồng bộ Phone ↔ TV.</p>
       </div>
       <div class="card">
-        <h3>🎤 Lời bài hát &amp; Nhận diện AI</h3>
-        <p>Tự đọc lời nhúng trong file FLAC/MP3, tìm lời đồng bộ .lrc trên LRCLIB, hỗ trợ nhận diện sóng âm Shazam-style (AudD / ACRCloud) và đa nhà cung cấp AI (Gemini, Groq Whisper, OpenRouter, OpenAI).</p>
+        <h3>💿 Hỗ trợ CUE Sheet nguyên đĩa</h3>
+        <p>Tự tách album từ file .cue + .flac / .wav / .ape (tiếng Việt UTF-8/UTF-16/Win-1252) trên Local, Cloud và Web Studio; tua &amp; chuyển bài chuẩn Media3 Clipping, khớp lời .lrc riêng và tải Offline dùng chung 1 file đĩa gốc.</p>
+      </div>
+      <div class="card">
+        <h3>💻 Web Studio PWA &amp; Lyrics Khóa Cứng</h3>
+        <p>Cài như App trên PC: nghe nhạc trực tiếp từ Google Drive (kể cả album CUE), gom nhiều album nhỏ thành 1 album lớn, biên tập &amp; Tap-Sync Karaoke rồi đồng bộ khóa cứng (🔒 Studio) xuống Điện thoại và TV.</p>
+      </div>
+      <div class="card">
+        <h3>🎤 Nhận diện AI &amp; Lời bài hát</h3>
+        <p>Tự đọc lời nhúng FLAC/MP3, tìm lời đồng bộ .lrc trên LRCLIB, hỗ trợ nhận diện sóng âm Shazam-style (AudD / ACRCloud) và đa nhà cung cấp AI (Gemini, Groq Whisper, OpenRouter, OpenAI).</p>
       </div>
       <div class="card">
         <h3>🔄 Đồng bộ Nhẹ &amp; Mã hóa E2E</h3>
-        <p>Đồng bộ danh sách nguồn, cài đặt &amp; API Keys từ PC sang điện thoại trong &lt; 1 giây. API Keys được mã hóa đầu cuối PBKDF2 + AES-256-GCM — không tải file nhạc lên máy chủ.</p>
+        <p>Đồng bộ danh sách nguồn, preset PEQ, cài đặt &amp; API Keys trong &lt; 1 giây. API Keys &amp; Fshare VIP được mã hóa đầu cuối PBKDF2 + AES-256-GCM — không tải file nhạc lên máy chủ.</p>
       </div>
       <div class="card">
         <h3>📺 Android TV / Google TV (16:9 &amp; Mã QR)</h3>
@@ -149,6 +158,7 @@
     <footer class="footer">
       Music-C by Mr Cuong &amp; CloudPulse Team •
       <a href="./studio.html">Music-C Studio</a>
+      <a href="./companion.html">Web Companion</a>
       <a href="./privacy-policy.html">Privacy Policy</a>
       <a href="./auth-confirmed.html">Auth Status</a>
     </footer>
