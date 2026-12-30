@@ -3,12 +3,12 @@
 > File **Sổ Bàn Giao Sống** gắn liền thư mục dự án trên Google Drive & GitHub. Mọi máy tính và mọi tài khoản Antigravity đọc file này khi vào phiên và cập nhật lại khi chốt phiên — **không phụ thuộc lịch sử chat nội bộ, không cần bật máy cũ**.
 
 - **Mã dự án (Repo):** `Music-C`
-- **Phiên bản hiện tại:** `v2.6.0 (code 52 — đã đóng gói cục bộ, chưa đẩy GitHub)`
+- **Phiên bản hiện tại:** `v2.6.0 (code 52)`
 - **Phân loại:** Android / TV App
-- **GitHub:** https://github.com/cuongqd85/Music-C (nhánh `main`, commit `88c00f7`)
+- **GitHub:** https://github.com/cuongqd85/Music-C (nhánh `main`, commit `69bf384`, Release `v2.6.0`)
 - **Đường dẫn làm việc chính:** `G:\My Drive\Ca nhan\Antigravaty\Music App`
 - **Thư mục Google Drive:** `G:\My Drive\Ca nhan\Antigravaty\Music App`
-- **Cập nhật lần cuối:** `2026-12-30 14:03:00 +07:00` bởi máy `DESKTOP-8KDA9M5`
+- **Cập nhật lần cuối:** `2026-12-30 15:13:00 +07:00` bởi máy `DESKTOP-8KDA9M5`
 - **Ngữ cảnh chat gần nhất:** Phiên gần nhất: **Android Music-C Lossless Features Implementation** (`2026-12-13 18:04`, máy `DESKTOP-P8KVU5O`, 979 bước) — xem chi tiết tại `.antigravity/LAST_CHAT_HANDOFF.md`.
 
 ---
@@ -21,18 +21,19 @@ _(Chưa có chỉ đạo mới từ Web Command Center — có thể thêm 24/7 
 ---
 
 ## ✅ Đã hoàn thành (Completed)
+- Phát hành **`v2.6.0` (`versionCode 52`, `30.19 MB`)** lên GitHub (`main` commit `69bf384`, Release https://github.com/cuongqd85/Music-C/releases/tag/v2.6.0, SHA-256: `023f5d9f542f007b36f57f59be91648994ef41fab47ce7e8da271fbefb45bcac`): tích hợp nghe nhạc từ link YouTube & YouTube Music (Video lẻ & Playlist), tự chọn luồng audio chất lượng cao nhất (Opus 251/AAC), ưu tiên Phụ đề YouTube → LRCLIB → AI Lyrics, nút Chia sẻ `ACTION_SEND` từ app YouTube, tải Offline và hỗ trợ trên Music-C Studio (`docs/studio.html` / `docs/studio.js`). Đã pass `:app:testDebugUnitTest` (gồm 6/6 test mới trong `YouTubeSupportTest`) và `assembleRelease`.
 - Phát hành v2.5.2 (versionCode 51, 13/12/2026) kèm self-host-build.yml và hướng dẫn tự build/Web Companion. Keystore music-c-release.jks và local.properties được giữ an toàn cục bộ trên Drive (không đẩy lên GitHub).
-- **Tích hợp nghe nhạc từ link YouTube (Video & Playlist) chất lượng cao nhất kèm lời đồng bộ** (`NewPipeExtractor v0.27.1`, `YouTubeProvider`, `YouTubeHelpers`, `CloudAuthDataSource`, `OfflineDownloadWorker`, `LyricsRepository` ưu tiên Phụ đề YouTube → LRCLIB → AI Lyrics, Android Share `ACTION_SEND`, và Music-C Studio `docs/studio.html` / `docs/studio.js`) — đã pass toàn bộ `:app:testDebugUnitTest` (gồm 6/6 test mới trong `YouTubeSupportTest`).
 
 ---
 
 ## 🚧 Đang làm dở (In Progress)
-- Đã nâng lên **`v2.6.0` (`versionCode = 52`)** và đóng gói xong **`dist/Music-C-v2.6.0.apk` (`30.19 MB`, SHA-256: `023f5d9f542f007b36f57f59be91648994ef41fab47ce7e8da271fbefb45bcac`)** để cài chạy thử cục bộ. Chưa commit/push GitHub Release (chờ người dùng test xong và xác nhận phát hành).
+- Đã hoàn tất tinh gọn toàn bộ 5 hạng mục giao diện điện thoại (`FullPlayerScreen`, `MiniPlayerBar`, `HomeTab`, `SourcesTab`, `SettingsTab`, `LibraryTab` + dán nhanh Clipboard) và pass 100% `:app:testDebugUnitTest` (0 lỗi, 0 cảnh báo). Chờ người dùng xác nhận nâng lên `v2.6.1` (`versionCode = 53`), đóng gói APK & phát hành GitHub Release OTA.
 
 ---
 
 ## 🎯 Bước tiếp theo (Next Actions)
-- [ ] Cài đặt thử `dist/Music-C-v2.6.0.apk` (test dán link Video/Playlist YouTube, Share từ app YouTube, lời đồng bộ Phụ đề YouTube -> LRCLIB, tải Offline); sau khi đạt yêu cầu thì đẩy commit & phát hành GitHub Release `v2.6.0`.
+- [ ] Nâng lên `v2.6.1` (`versionCode = 53`), đóng gói Release APK và phát hành GitHub Release OTA khi người dùng xác nhận.
+- [ ] Kiểm thử thực tế giao diện mới + tính năng YouTube trên điện thoại & Android TV.
 - [ ] Tiếp tục tối ưu Android TV / Supabase sync khi cần; luôn giữ nguyên file music-c-release.jks trên Drive khi ký APK mới.
 
 ---

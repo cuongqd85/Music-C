@@ -3,11 +3,14 @@ package com.cloudpulse.music.ui
 import android.Manifest
 import android.accounts.AccountManager
 import android.app.Activity
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -34,16 +37,21 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AddLink
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -55,6 +63,7 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OfflinePin
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueuePlayNext
@@ -62,10 +71,12 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolunteerActivism
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -80,6 +91,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -208,7 +220,9 @@ private enum class LibraryFilter {
   TRACKS,
   ALBUMS,
   ARTISTS,
-  PLAYLISTS
+  PLAYLISTS,
+  OFFLINE,
+  YOUTUBE
 }
 
 private data class RenameAlbumRequest(
@@ -713,11 +727,22 @@ fun CloudPulseApp(appContainer: AppContainer) {
                   AppTab.HOME -> "Music-C"
                   AppTab.LIBRARY -> "Thư viện nhạc"
                   AppTab.SOURCES -> "Nguồn Cloud & Link"
-                  AppTab.SETTINGS -> "Cài đặt & Đồng bộ"
+                  AppTab.SETTINGS -> "Cài đặt"
                 },
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold
               )
+            },
+            actions = {
+              if (selectedTab != AppTab.SETTINGS) {
+                IconButton(onClick = { showAddUrlDialog = true }) {
+                  Icon(
+                    imageVector = Icons.Rounded.AddLink,
+                    contentDescription = "Thêm link YouTube / Cloud",
+                    tint = MaterialTheme.colorScheme.primary
+                  )
+                }
+              }
             },
             colors = TopAppBarDefaults.topAppBarColors(
               containerColor = MaterialTheme.colorScheme.background,
@@ -734,6 +759,7 @@ fun CloudPulseApp(appContainer: AppContainer) {
               onExpandClick = { showFullPlayer = true },
               onTogglePlayPause = playbackController::togglePlayPause,
               onSkipNext = playbackController::skipToNext,
+              onSkipPrevious = playbackController::skipToPrevious,
               positionMsFlow = playbackController.positionMsFlow
             )
           }
@@ -778,6 +804,22 @@ fun CloudPulseApp(appContainer: AppContainer) {
             scope.launch { snackbarHostState.showSnackbar("Đã thêm \"${track.title}\" vào hàng đợi") }
           },
           onAddToPlaylist = { track -> addToPlaylistTarget = track.id to track.title },
+          onOpenTracks = {
+            selectedTab = AppTab.LIBRARY
+            libraryFilter = LibraryFilter.TRACKS
+          },
+          onOpenOffline = {
+            selectedTab = AppTab.LIBRARY
+            libraryFilter = LibraryFilter.OFFLINE
+          },
+          onOpenSources = {
+            selectedTab = AppTab.SOURCES
+          },
+          onOpenFavorites = {
+            selectedTab = AppTab.LIBRARY
+            libraryFilter = LibraryFilter.PLAYLISTS
+            selectedPlaylistId = PlaylistRepository.SMART_FAVORITES_ID
+          },
           onOpenPlaylists = {
             selectedTab = AppTab.LIBRARY
             libraryFilter = LibraryFilter.PLAYLISTS
@@ -1243,6 +1285,10 @@ fun CloudPulseApp(appContainer: AppContainer) {
 
     if (showFullPlayer && playbackState.hasActiveTrack) {
       BackHandler { showFullPlayer = false }
+      val activeTrackEntity = remember(allTracks, playbackState.currentTrack?.trackId) {
+        val id = playbackState.currentTrack?.trackId
+        if (id != null) allTracks.firstOrNull { it.id == id } else null
+      }
       FullPlayerScreen(
         state = playbackState,
         lyricsRepository = lyricsRepo,
@@ -1250,6 +1296,12 @@ fun CloudPulseApp(appContainer: AppContainer) {
         aiKeyConfigured = aiKeyConfigured,
         fingerprintConfigured = fingerprintConfigured,
         eqEnabled = eqState.enabled,
+        isFavorite = activeTrackEntity?.isFavorite == true,
+        onToggleFavorite = activeTrackEntity?.let { entity ->
+          {
+            scope.launch { libraryRepo.toggleFavorite(entity) }
+          }
+        },
         signalPath = eqState.audioSignalPath,
         positionMsFlow = playbackController.positionMsFlow,
         onDismiss = { showFullPlayer = false },
@@ -2737,6 +2789,10 @@ private fun HomeTab(
   onPlayNext: (TrackEntity) -> Unit,
   onAddToQueue: (TrackEntity) -> Unit,
   onAddToPlaylist: (TrackEntity) -> Unit,
+  onOpenTracks: () -> Unit,
+  onOpenOffline: () -> Unit,
+  onOpenSources: () -> Unit,
+  onOpenFavorites: () -> Unit,
   onOpenPlaylists: () -> Unit,
   onClearRecentlyPlayed: () -> Unit,
   onToggleFavorite: (TrackEntity) -> Unit,
@@ -2748,82 +2804,100 @@ private fun HomeTab(
     modifier = Modifier
       .fillMaxSize()
       .padding(innerPadding),
-    contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 16.dp),
+    contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp)
   ) {
+    // Compact single-row clickable stats strip (4 metrics in 1 sleek row)
     item {
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {
-        StatCard(Modifier.weight(1f), "Bài hát", trackCount.toString(), Icons.Rounded.LibraryMusic)
-        StatCard(Modifier.weight(1f), "Offline", downloadedCount.toString(), Icons.Rounded.OfflinePin)
+        CompactStatPill(Modifier.weight(1f), "Bài hát", trackCount.toString(), Icons.Rounded.LibraryMusic, onOpenTracks)
+        CompactStatPill(Modifier.weight(1f), "Offline", downloadedCount.toString(), Icons.Rounded.OfflinePin, onOpenOffline)
+        CompactStatPill(Modifier.weight(1f), "Nguồn", sourceCount.toString(), Icons.Rounded.CloudQueue, onOpenSources)
+        CompactStatPill(Modifier.weight(1f), "Playlist", playlistCount.toString(), Icons.AutoMirrored.Rounded.QueueMusic, onOpenPlaylists)
       }
     }
-    item {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-      ) {
-        StatCard(Modifier.weight(1f), "Nguồn lưu", sourceCount.toString(), Icons.Rounded.CloudQueue)
-        StatCard(
-          modifier = Modifier
-            .weight(1f)
-            .clickable(onClick = onOpenPlaylists),
-          title = "Playlist",
-          value = playlistCount.toString(),
-          icon = Icons.AutoMirrored.Rounded.QueueMusic
-        )
-      }
-    }
-    item {
-      Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-          modifier = Modifier.padding(16.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-          Text(
-            text = "Bắt đầu nghe ngay",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold
-          )
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onScanLocal, modifier = Modifier.weight(1f)) {
-              Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(6.dp))
-              Text("Quét nhạc máy")
+
+    if (trackCount == 0) {
+      // First-time onboarding card (auto-hides once user has music)
+      item {
+        Card(modifier = Modifier.fillMaxWidth()) {
+          Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
+            Text(
+              text = "Bắt đầu nghe ngay",
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.SemiBold
+            )
+            Text(
+              text = "Dán link YouTube, Google Drive, MEGA, OneDrive… hoặc quét nhạc có sẵn trên máy.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Button(onClick = onAddDirectUrl, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Rounded.AddLink, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Thêm Link")
+              }
+              FilledTonalButton(onClick = onScanLocal, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Quét máy")
+              }
             }
-            FilledTonalButton(onClick = onAddDirectUrl, modifier = Modifier.weight(1f)) {
-              Icon(Icons.Rounded.AddLink, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(6.dp))
-              Text("Thêm Link")
+            TextButton(onClick = onSeedDemoStreams, modifier = Modifier.align(Alignment.End)) {
+              Text("Nghe thử 3 bài mẫu")
             }
           }
-          OutlinedButton(onClick = onSeedDemoStreams, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+        }
+      }
+    } else {
+      // Clean single-row quick actions when library already has music
+      item {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          FilledTonalButton(
+            onClick = onAddDirectUrl,
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+          ) {
+            Icon(Icons.Rounded.AddLink, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Nạp 3 bài mẫu HTTPS (test Repeat/Shuffle/Seek)")
+            Text("Thêm Link", maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
+          FilledTonalButton(
+            onClick = onOpenFavorites,
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+          ) {
+            Icon(Icons.Rounded.Favorite, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Yêu thích", maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
+          OutlinedButton(
+            onClick = onScanLocal,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+          ) {
+            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
           }
         }
       }
     }
 
-    if (listeningStats.hasData) {
-      item {
-        ListeningStatsCard(
-          stats = listeningStats,
-          activeTrackId = activeTrackId,
-          onPlayTopTrack = onPlayTrack
-        )
-      }
-    }
-
+    // Put Recently Played right up top so music is 1 tap away!
     if (recentTracks.isNotEmpty()) {
       item {
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 4.dp),
+            .padding(top = 2.dp),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
@@ -2833,7 +2907,7 @@ private fun HomeTab(
             fontWeight = FontWeight.Bold
           )
           TextButton(onClick = onClearRecentlyPlayed) {
-            Text("Xóa lịch sử")
+            Text("Xóa")
           }
         }
       }
@@ -2849,6 +2923,16 @@ private fun HomeTab(
           onDownloadTrack = { onDownloadTrack(track) },
           onRemoveOfflineTrack = { onRemoveOfflineTrack(track) },
           onDelete = { onDeleteTrack(track) }
+        )
+      }
+    }
+
+    if (listeningStats.hasData) {
+      item {
+        ListeningStatsCard(
+          stats = listeningStats,
+          activeTrackId = activeTrackId,
+          onPlayTopTrack = onPlayTrack
         )
       }
     }
@@ -3078,6 +3162,27 @@ private fun LibraryTab(
         label = { Text("Playlist (${playlistSummaries.size})") },
         leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, modifier = Modifier.size(16.dp)) }
       )
+      val offlineTracks = remember(tracks) {
+        tracks.filter {
+          it.downloadState == DownloadState.DOWNLOADED.name ||
+            it.provider == CloudProviderType.LOCAL.dbValue
+        }
+      }
+      val youTubeTracks = remember(tracks) {
+        tracks.filter { it.provider == CloudProviderType.YOUTUBE.dbValue }
+      }
+      FilterChip(
+        selected = filter == LibraryFilter.OFFLINE,
+        onClick = { onFilterChange(LibraryFilter.OFFLINE) },
+        label = { Text("Offline (${offlineTracks.size})") },
+        leadingIcon = { Icon(Icons.Rounded.OfflinePin, contentDescription = null, modifier = Modifier.size(16.dp)) }
+      )
+      FilterChip(
+        selected = filter == LibraryFilter.YOUTUBE,
+        onClick = { onFilterChange(LibraryFilter.YOUTUBE) },
+        label = { Text("YouTube (${youTubeTracks.size})") },
+        leadingIcon = { Icon(Icons.Rounded.SmartDisplay, contentDescription = null, modifier = Modifier.size(16.dp)) }
+      )
     }
 
     when (filter) {
@@ -3179,8 +3284,18 @@ private fun LibraryTab(
         }
       }
 
-      LibraryFilter.TRACKS -> {
-        if (tracks.isEmpty()) {
+      LibraryFilter.OFFLINE, LibraryFilter.YOUTUBE, LibraryFilter.TRACKS -> {
+        val displayedTracks = remember(tracks, filter) {
+          when (filter) {
+            LibraryFilter.OFFLINE -> tracks.filter {
+              it.downloadState == DownloadState.DOWNLOADED.name ||
+                it.provider == CloudProviderType.LOCAL.dbValue
+            }
+            LibraryFilter.YOUTUBE -> tracks.filter { it.provider == CloudProviderType.YOUTUBE.dbValue }
+            else -> tracks
+          }
+        }
+        if (displayedTracks.isEmpty()) {
           Column(
             modifier = Modifier
               .fillMaxWidth()
@@ -3189,14 +3304,23 @@ private fun LibraryTab(
             verticalArrangement = Arrangement.spacedBy(12.dp)
           ) {
             Text(
-              text = if (searchQuery.isBlank()) "Chưa có bài hát nào trong thư viện" else "Không tìm thấy kết quả phù hợp",
+              text = when {
+                searchQuery.isNotBlank() -> "Không tìm thấy kết quả phù hợp"
+                filter == LibraryFilter.OFFLINE -> "Chưa có bài nhạc Offline nào"
+                filter == LibraryFilter.YOUTUBE -> "Chưa có bài nhạc YouTube nào"
+                else -> "Chưa có bài hát nào trong thư viện"
+              },
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.SemiBold
             )
             if (searchQuery.isBlank()) {
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onScanLocal) { Text("Quét nhạc máy") }
-                FilledTonalButton(onClick = onAddDirectUrl) { Text("Thêm Link / Thư mục") }
+                if (filter == LibraryFilter.YOUTUBE) {
+                  Button(onClick = onAddDirectUrl) { Text("Thêm link YouTube") }
+                } else {
+                  Button(onClick = onScanLocal) { Text("Quét nhạc máy") }
+                  FilledTonalButton(onClick = onAddDirectUrl) { Text("Thêm Link / Thư mục") }
+                }
               }
             }
           }
@@ -3206,11 +3330,11 @@ private fun LibraryTab(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
           ) {
-            itemsIndexed(tracks, key = { _, t -> t.id }) { index, track ->
+            itemsIndexed(displayedTracks, key = { _, t -> t.id }) { index, track ->
               TrackRowItem(
                 track = track,
                 isPlayingTrack = track.id == activeTrackId,
-                onClick = { onPlayTrack(tracks, index) },
+                onClick = { onPlayTrack(displayedTracks, index) },
                 onPlayNext = { onPlayNext(track) },
                 onAddToQueue = { onAddToQueue(track) },
                 onAddToPlaylist = { onAddToPlaylist(track) },
@@ -3569,6 +3693,7 @@ private fun SourcesTab(
   var selectedSourceIds by remember { mutableStateOf(emptySet<String>()) }
   var groupSourcesByOrigin by rememberSaveable { mutableStateOf(true) }
   var expandedOriginKeys by remember { mutableStateOf(emptySet<String>()) }
+  var accountsExpanded by rememberSaveable { mutableStateOf(false) }
   val originGroupsByKey = remember(sources) { SourceOriginGrouper.groupByRootOrigin(sources) }
   val toggleSourceSelection: (SavedSourceEntity) -> Unit = { src ->
     selectedSourceIds = if (src.id in selectedSourceIds) selectedSourceIds - src.id else selectedSourceIds + src.id
@@ -3577,197 +3702,193 @@ private fun SourcesTab(
     modifier = Modifier
       .fillMaxSize()
       .padding(innerPadding),
-    contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 16.dp),
+    contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp)
   ) {
-    // Google Drive OAuth 2.0 PKCE Card
+    // Primary quick actions RIGHT AT THE TOP (Add YouTube/Cloud Link + Scan Local)
     item {
-      Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-          containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-        )
-      ) {
-        Column(
-          modifier = Modifier.padding(16.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-              imageVector = if (driveAccounts.isNotEmpty()) Icons.Rounded.CloudDone else Icons.Rounded.CloudQueue,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "Google Drive (Thư mục riêng tư)",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-              )
-              Text(
-                text = if (isDriveConfigured) {
-                  "Đăng nhập OAuth 2.0 PKCE, duyệt thư mục nhạc và lưu làm nguồn phát trực tiếp."
-                } else {
-                  "Chưa cấu hình GOOGLE_OAUTH_CLIENT_ID — bấm để xem hướng dẫn cài đặt."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
-          }
-
-          driveAccounts.forEach { account ->
-            Card(
-              modifier = Modifier.fillMaxWidth(),
-              colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surface
-              )
-            ) {
-              Column(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-              ) {
-                Column {
-                  Text(
-                    text = account.accountLabel,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                  )
-                  if (!account.accountEmail.isNullOrBlank()) {
-                    Text(
-                      text = account.accountEmail,
-                      style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis
-                    )
-                  }
-                }
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                  FilledTonalButton(
-                    onClick = { onBrowseDriveAccount(account) },
-                    modifier = Modifier.weight(1f)
-                  ) {
-                    Text("Duyệt thư mục")
-                  }
-                  OutlinedButton(
-                    onClick = { onDisconnectDriveAccount(account) }
-                  ) {
-                    Text("Đăng xuất")
-                  }
-                }
-              }
-            }
-          }
-
-          Button(
-            onClick = onConnectGoogleDrive,
-            enabled = !isConnectingDrive,
-            modifier = Modifier.fillMaxWidth()
-          ) {
-            if (isConnectingDrive) {
-              CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                strokeWidth = 2.dp,
-                color = MaterialTheme.colorScheme.onPrimary
-              )
-              Spacer(Modifier.width(8.dp))
-              Text("Đang hoàn tất đăng nhập Google Drive...")
-            } else {
-              Icon(Icons.Rounded.CloudQueue, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(8.dp))
-              Text(
-                if (driveAccounts.isEmpty()) "Đăng nhập Google Drive"
-                else "Thêm tài khoản Google Drive"
-              )
-            }
-          }
-          Text(
-            text = "Mẹo: Không cần đăng nhập vẫn dán trực tiếp link thư mục công khai Google Drive, OneDrive, MEGA, MediaFire, Fshare qua nút Thêm Link.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-          )
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = onAddDirectUrl, modifier = Modifier.weight(1.4f)) {
+          Icon(Icons.Rounded.AddLink, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Thêm Link (YouTube / Cloud)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        FilledTonalButton(onClick = onScanLocal, modifier = Modifier.weight(0.9f)) {
+          Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("Quét máy", maxLines = 1)
         }
       }
     }
 
-    // Fshare VIP Account Card
+    // Compact collapsible Cloud Accounts card (Google Drive & Fshare VIP)
     item {
+      val accountSummary = buildString {
+        if (driveAccounts.isNotEmpty()) {
+          append("Drive: ${driveAccounts.first().accountEmail ?: driveAccounts.first().accountLabel}")
+          if (driveAccounts.size > 1) append(" (+${driveAccounts.size - 1})")
+        } else {
+          append("Drive: chưa đăng nhập")
+        }
+        if (!fshareVipEmail.isNullOrBlank()) {
+          append(" • Fshare VIP")
+        }
+      }
       Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
           containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
         )
       ) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(14.dp),
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          Icon(
-            imageVector = if (!fshareVipEmail.isNullOrBlank()) Icons.Rounded.CloudDone else Icons.Rounded.CloudQueue,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary
-          )
-          Spacer(Modifier.width(12.dp))
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = "Fshare VIP (Phát & Tải thư mục fshare.vn)",
-              style = MaterialTheme.typography.titleSmall,
-              fontWeight = FontWeight.SemiBold
-            )
-            Text(
-              text = if (!fshareVipEmail.isNullOrBlank()) {
-                "Đã lưu: $fshareVipEmail (mã hóa cục bộ)"
+        Column(modifier = Modifier.padding(14.dp)) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { accountsExpanded = !accountsExpanded },
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Icon(
+              imageVector = if (driveAccounts.isNotEmpty() || !fshareVipEmail.isNullOrBlank()) {
+                Icons.Rounded.CloudDone
               } else {
-                "Đăng nhập tài khoản Fshare VIP để phát trực tiếp file & thư mục Fshare tốc độ cao."
+                Icons.Rounded.CloudQueue
               },
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "Tài khoản Cloud (Drive & Fshare)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+              )
+              Text(
+                text = accountSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
+            }
+            if (!accountsExpanded && driveAccounts.isNotEmpty()) {
+              FilledTonalButton(
+                onClick = { onBrowseDriveAccount(driveAccounts.first()) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+              ) {
+                Text("Duyệt", style = MaterialTheme.typography.labelMedium)
+              }
+              Spacer(Modifier.width(4.dp))
+            }
+            Icon(
+              imageVector = if (accountsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+              contentDescription = if (accountsExpanded) "Thu gọn" else "Mở rộng",
+              tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
           }
-          FilledTonalButton(onClick = onOpenFshareVipConfig) {
-            Text(if (!fshareVipEmail.isNullOrBlank()) "Cài đặt" else "Đăng nhập")
+
+          AnimatedVisibility(visible = accountsExpanded) {
+            Column(
+              modifier = Modifier.padding(top = 12.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+              HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+              if (!isDriveConfigured) {
+                Text(
+                  text = "Chưa cấu hình GOOGLE_OAUTH_CLIENT_ID — bấm đăng nhập để xem hướng dẫn.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+              }
+
+              driveAccounts.forEach { account ->
+                Surface(
+                  modifier = Modifier.fillMaxWidth(),
+                  shape = RoundedCornerShape(12.dp),
+                  color = MaterialTheme.colorScheme.surface
+                ) {
+                  Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        text = account.accountLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                      )
+                      if (!account.accountEmail.isNullOrBlank()) {
+                        Text(
+                          text = account.accountEmail,
+                          style = MaterialTheme.typography.bodySmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis
+                        )
+                      }
+                    }
+                    FilledTonalButton(
+                      onClick = { onBrowseDriveAccount(account) },
+                      contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                      Text("Duyệt", style = MaterialTheme.typography.labelMedium)
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    TextButton(
+                      onClick = { onDisconnectDriveAccount(account) },
+                      contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                      Text("Thoát", style = MaterialTheme.typography.labelMedium)
+                    }
+                  }
+                }
+              }
+
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+              ) {
+                Button(
+                  onClick = onConnectGoogleDrive,
+                  enabled = !isConnectingDrive,
+                  modifier = Modifier.weight(1f),
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                  if (isConnectingDrive) {
+                    CircularProgressIndicator(
+                      modifier = Modifier.size(16.dp),
+                      strokeWidth = 2.dp,
+                      color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Đang kết nối...", maxLines = 1)
+                  } else {
+                    Text(
+                      if (driveAccounts.isEmpty()) "Đăng nhập Drive" else "+ Thêm Drive",
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis
+                    )
+                  }
+                }
+                OutlinedButton(
+                  onClick = onOpenFshareVipConfig,
+                  modifier = Modifier.weight(1f),
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                  Text(
+                    if (!fshareVipEmail.isNullOrBlank()) "Fshare VIP ✓" else "Fshare VIP",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                  )
+                }
+              }
+            }
           }
         }
-      }
-    }
-
-    // Smart Share Links & Local Audio Actions
-    item {
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = onAddDirectUrl, modifier = Modifier.weight(1f)) {
-          Icon(Icons.Rounded.AddLink, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(Modifier.width(6.dp))
-          Text("Thêm Link")
-        }
-        FilledTonalButton(onClick = onScanLocal, modifier = Modifier.weight(1f)) {
-          Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(Modifier.width(6.dp))
-          Text("Quét máy")
-        }
-      }
-    }
-    item {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-      ) {
-        AssistChip(onClick = onAddDirectUrl, label = { Text("YouTube (Video & Playlist)") })
-        AssistChip(onClick = onAddDirectUrl, label = { Text("Drive / OneDrive / MEGA") })
-        AssistChip(onClick = onAddDirectUrl, label = { Text("MediaFire / Fshare / Dropbox") })
-        AssistChip(onClick = onSeedDemoStreams, label = { Text("+ 3 link mẫu HTTPS") })
       }
     }
     item {
@@ -4362,515 +4483,376 @@ private fun SettingsTab(
   onOpenAboutDonate: () -> Unit
 ) {
   val isCheckingUpdate = updateState is AppUpdateState.Checking
+  var expandAudioPro by rememberSaveable { mutableStateOf(false) }
+  var expandCloudSync by rememberSaveable { mutableStateOf(false) }
+  var expandAppearance by rememberSaveable { mutableStateOf(false) }
+  var expandSuggestions by rememberSaveable { mutableStateOf(false) }
+  var expandBackup by rememberSaveable { mutableStateOf(false) }
+  var expandDriveQuotaInfo by rememberSaveable { mutableStateOf(false) }
 
   LazyColumn(
     modifier = Modifier
       .fillMaxSize()
       .padding(innerPadding),
-    contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 16.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp)
+    contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 20.dp),
+    verticalArrangement = Arrangement.spacedBy(14.dp)
   ) {
+    // GROUP 1: ÂM THANH & LƯU TRỮ
     item {
-      Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-          modifier = Modifier.padding(16.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-              imageVector = Icons.Rounded.SystemUpdate,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "Cập nhật ứng dụng",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-              )
-              Text(
-                text = "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
-          }
-          Text(
-            text = "Tự động kiểm tra bản phát hành APK mới từ GitHub Releases / Supabase, xác thực SHA-256 và cài đè giữ nguyên dữ liệu.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-          )
-
-          // Explicit inline OTA update status so tapping Check always gives unmistakable feedback
-          when (updateState) {
-            is AppUpdateState.UpToDate -> {
-              val timeStr = remember(updateState.checkedAtEpochMs) {
-                SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(updateState.checkedAtEpochMs))
-              }
-              val serverInfo = if (updateState.remoteVersionName != null) {
-                val buildSuffix = updateState.remoteVersionCode?.let { " (Build $it)" }.orEmpty()
-                "Server mới nhất: v${updateState.remoteVersionName}$buildSuffix"
-              } else {
-                "Máy chủ phát hành hiện chưa đăng bản mới nào."
-              }
-              Text(
-                text = "✓ Đã kiểm tra lúc $timeStr — Bạn đang dùng bản mới nhất. $serverInfo",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary
-              )
-            }
-            is AppUpdateState.UpdateAvailable -> {
-              Text(
-                text = "Có bản cập nhật mới v${updateState.release.versionName} (Build ${updateState.release.versionCode})!",
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary
-              )
-            }
-            is AppUpdateState.Downloading -> {
-              Text(
-                text = "Đang tải v${updateState.release.versionName}: ${updateState.progressPercent}%...",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary
-              )
-            }
-            is AppUpdateState.Error -> {
-              Text(
-                text = "⚠ ${updateState.message}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error
-              )
-            }
-            else -> Unit
-          }
-
-          if (updateState is AppUpdateState.UpdateAvailable) {
-            Button(
-              onClick = { onStartUpdateDownload(updateState.release) },
-              modifier = Modifier.fillMaxWidth()
-            ) {
-              Text("Tải & Cập nhật v${updateState.release.versionName}")
-            }
+      SettingsGroupCard(title = "Âm thanh & Lưu trữ") {
+        SettingsRowItem(
+          icon = Icons.Rounded.Equalizer,
+          title = "Bộ tinh chỉnh 10-band EQ & Auto-EQ",
+          subtitle = if (eqState.enabled) {
+            "Đang bật • ${eqState.activePresetName} • ${eqState.activeDevice.displayName}"
           } else {
-            Button(
-              onClick = onCheckForUpdates,
-              enabled = !isCheckingUpdate,
-              modifier = Modifier.fillMaxWidth()
-            ) {
-              if (isCheckingUpdate) {
-                CircularProgressIndicator(
-                  modifier = Modifier.size(18.dp),
-                  strokeWidth = 2.dp,
-                  color = MaterialTheme.colorScheme.onPrimary
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("Đang kiểm tra bản mới...")
-              } else {
-                Text("Kiểm tra cập nhật")
+            "Đang tắt • ${eqState.activeDevice.displayName}"
+          },
+          subtitleHighlighted = eqState.enabled,
+          onClick = onOpenEqualizer
+        )
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        SettingsRowItem(
+          icon = Icons.Rounded.Tune,
+          title = "Phát nhạc nâng cao",
+          subtitle = buildString {
+            append(if (audioProSettings.skipSilenceEnabled) "Bỏ khoảng lặng: Bật" else "Bỏ khoảng lặng: Tắt")
+            append(" • ")
+            append(if (audioProSettings.crossfadeSeconds > 0) "Crossfade ${audioProSettings.crossfadeSeconds}s" else "Gapless")
+          },
+          trailingIcon = if (expandAudioPro) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+          onClick = { expandAudioPro = !expandAudioPro }
+        )
+        AnimatedVisibility(visible = expandAudioPro) {
+          Box(modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+            AudioProSettingsCard(
+              settings = audioProSettings,
+              onToggleSkipSilence = onToggleSkipSilence,
+              onSelectCrossfadeSeconds = onSelectCrossfadeSeconds
+            )
+          }
+        }
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        SettingsRowItem(
+          icon = Icons.Rounded.Storage,
+          title = "Bộ nhớ đệm Offline",
+          subtitle = "$offlineCachedCount bài đã tải • ${OfflineDownloadManager.formatBytes(offlineCacheStats.totalBytes)}",
+          trailingContent = {
+            if (offlineCacheStats.fileCount > 0 || offlineCachedCount > 0) {
+              TextButton(onClick = onRequestClearOfflineCache) {
+                Text("Xóa", color = MaterialTheme.colorScheme.error)
               }
             }
-          }
-        }
-      }
-    }
-
-    // AI Lyrics API Key Configuration card
-    item {
-      Card(
-        modifier = Modifier
-          .fillMaxWidth()
-          .clickable(onClick = onOpenAiConfig)
-      ) {
-        Column(
-          modifier = Modifier.padding(16.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-              imageVector = Icons.Rounded.AutoAwesome,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "AI nhận diện lời bài hát (Đa Key)",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-              )
-              Text(
-                text = if (aiKeyConfigured) {
-                  "Đã nạp (AES-256): ${aiMaskedKey.orEmpty()}"
-                } else {
-                  "Chưa cấu hình Key • Hỗ trợ Gemini, OpenAI, Groq, OpenRouter"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (aiKeyConfigured) {
-                  MaterialTheme.colorScheme.primary
-                } else {
-                  MaterialTheme.colorScheme.onSurfaceVariant
-                }
-              )
+          },
+          onClick = {
+            if (offlineCacheStats.fileCount > 0 || offlineCachedCount > 0) {
+              onRequestClearOfflineCache()
             }
           }
-          Text(
-            text = "Cho phép gõ 1–2 câu hát nghe được để AI nhận diện đúng bài gốc & tự động tải lời đồng bộ (.lrc) dù tên file bị sai.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-          )
-          FilledTonalButton(
-            onClick = onOpenAiConfig,
-            modifier = Modifier.fillMaxWidth()
-          ) {
-            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(if (aiKeyConfigured) "Quản lý / Thêm API Key" else "Nạp AI API Key")
-          }
-        }
-      }
-    }
-
-    // Audio Fingerprint (AudD / ACRCloud) Shazam-style recognition card
-    item {
-      Card(
-        modifier = Modifier
-          .fillMaxWidth()
-          .clickable(onClick = onOpenFingerprintConfig)
-      ) {
-        Column(
-          modifier = Modifier.padding(16.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-              imageVector = Icons.Rounded.GraphicEq,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "Nhận diện sóng âm (AudD / ACRCloud)",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-              )
-              Text(
-                text = fingerprintSummary,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (fingerprintConfigured) {
-                  MaterialTheme.colorScheme.primary
-                } else {
-                  MaterialTheme.colorScheme.onSurfaceVariant
-                }
-              )
-            }
-          }
-          Text(
-            text = "Nhận diện bài hát kiểu Shazam trong 1–2 giây (chính xác ~99%, tốn 0 token AI) cho nhạc Việt/Hoa/Anh, tự ưu tiên chạy trước Gemini AI.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-          )
-          FilledTonalButton(
-            onClick = onOpenFingerprintConfig,
-            modifier = Modifier.fillMaxWidth()
-          ) {
-            Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(if (fingerprintConfigured) "Quản lý AudD / ACRCloud" else "Cấu hình AudD / ACRCloud")
-          }
-        }
-      }
-    }
-
-    // Offline cache storage management card
-    item {
-      Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-          modifier = Modifier.padding(16.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-              imageVector = Icons.Rounded.Storage,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "Bộ nhớ đệm Offline",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-              )
-              Text(
-                text = "$offlineCachedCount bài đã tải • ${OfflineDownloadManager.formatBytes(offlineCacheStats.totalBytes)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
-          }
-          Text(
-            text = "Các bài hát Cloud đã tải Offline được lưu riêng trong ứng dụng và ưu tiên phát trực tiếp khi không có mạng.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-          )
-          OutlinedButton(
-            onClick = onRequestClearOfflineCache,
-            enabled = offlineCacheStats.fileCount > 0 || offlineCachedCount > 0,
-            modifier = Modifier.fillMaxWidth()
-          ) {
-            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Xóa toàn bộ file Offline")
-          }
-        }
-      }
-    }
-
-    // Credit & Donate card
-    item {
-      Card(
-        modifier = Modifier
-          .fillMaxWidth()
-          .clickable(onClick = onOpenAboutDonate),
-        colors = CardDefaults.cardColors(
-          containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
         )
-      ) {
-        Column(
-          modifier = Modifier.padding(16.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-              imageVector = Icons.Rounded.VolunteerActivism,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "Giới thiệu & Ủng hộ (Credit / Donate)",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-              )
-              Text(
-                text = "Tác giả, thư viện mã nguồn mở & ủng hộ phát triển dự án",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
-          }
-          FilledTonalButton(
-            onClick = onOpenAboutDonate,
-            modifier = Modifier.fillMaxWidth()
-          ) {
-            Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Xem giới thiệu & Ủng hộ")
-          }
-        }
       }
     }
 
-    // 10-band EQ & Auto-EQ card (Phase 4)
+    // GROUP 2: ĐỒNG BỘ & GIAO DIỆN
     item {
-      Card(
-        modifier = Modifier
-          .fillMaxWidth()
-          .clickable(onClick = onOpenEqualizer)
-      ) {
-        Column(
-          modifier = Modifier.padding(16.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-              imageVector = Icons.Rounded.Equalizer,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "Bộ tinh chỉnh âm thanh 10-band EQ",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-              )
-              Text(
-                text = if (eqState.enabled) {
-                  "Đang bật • ${eqState.activePresetName} • ${eqState.activeDevice.displayName}"
-                } else {
-                  "Đang tắt • ${eqState.activeDevice.displayName}"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+      SettingsGroupCard(title = "Đồng bộ & Giao diện") {
+        SettingsRowItem(
+          icon = Icons.Rounded.Sync,
+          title = "Đồng bộ Đám mây & Liên kết TV",
+          subtitle = if (cloudSyncState.isSignedIn) {
+            cloudSyncState.userEmail?.takeIf { it.isNotBlank() } ?: "Đã đăng nhập tài khoản đồng bộ"
+          } else {
+            "Chưa đăng nhập • Chạm để mở cấu hình đồng bộ"
+          },
+          subtitleHighlighted = cloudSyncState.isSignedIn,
+          trailingContent = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              if (cloudSyncState.isSignedIn) {
+                FilledTonalButton(
+                  onClick = onSyncCloudNow,
+                  enabled = !cloudSyncState.isSyncing,
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                  Text(if (cloudSyncState.isSyncing) "..." else "Đồng bộ", style = MaterialTheme.typography.labelMedium)
+                }
+              }
+              Icon(
+                imageVector = if (expandCloudSync) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp)
               )
             }
-          }
-          Text(
-            text = "DynamicsProcessing 10 dải tần, Bass/Treble, Preamp, Limiter chống rè (-0.5 dB) và Auto-EQ tự chuyển theo Bluetooth/tai nghe.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-          )
-          FilledTonalButton(
-            onClick = onOpenEqualizer,
-            modifier = Modifier.fillMaxWidth()
-          ) {
-            Icon(Icons.Rounded.Equalizer, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Mở bộ tinh chỉnh 10-band EQ")
-          }
-        }
-      }
-    }
-
-    // Cloud Sync & Supabase Auth card (Phase 5 + 8B Lightweight & E2E Vault)
-    item {
-      CloudSyncCard(
-        syncState = cloudSyncState,
-        onOpenAuthDialog = onOpenCloudAuth,
-        onSyncNow = onSyncCloudNow,
-        onReconcileLibrary = onReconcileLibrary,
-        onSignOut = onSignOutCloud,
-        onToggleSyncTracksMetadata = onToggleSyncTracksMetadata,
-        onToggleSyncLyrics = onToggleSyncLyrics,
-        onOpenSyncPassphraseDialog = onOpenSyncPassphraseDialog,
-        onOpenLinkTvDialog = onOpenLinkTvDialog
-      )
-    }
-
-    // Theme Mode & Material You Dynamic Color card (Phase 5)
-    item {
-      ThemeSettingsCard(
-        themeMode = themeMode,
-        dynamicColor = dynamicColor,
-        onSelectThemeMode = onSelectThemeMode,
-        onToggleDynamicColor = onToggleDynamicColor,
-        onOpenTvPreview = onOpenTvPreview
-      )
-    }
-
-    // Inline suggestion popups / banners visibility toggles
-    item {
-      Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-          modifier = Modifier.padding(16.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-          Text(
-            text = "Gợi ý nổi trên giao diện",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold
-          )
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-          ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-              Text(
-                text = "Ẩn gợi ý đổi tên theo lời bài hát",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium
-              )
-              Text(
-                text = "Tắt thanh \"Khớp lời? Đổi tên theo lời này\" trong khung lời bài hát.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
-            Switch(
-              checked = hideLyricsRenameSuggestion,
-              onCheckedChange = onToggleHideLyricsRenameSuggestion
-            )
-          }
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-          ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-              Text(
-                text = "Ẩn thanh gợi ý lọc bài trùng",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium
-              )
-              Text(
-                text = "Ẩn banner gợi ý lọc trùng (vẫn dùng được qua menu ⋮ của từng Album).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
-            Switch(
-              checked = hideDuplicateBanner,
-              onCheckedChange = onToggleHideDuplicateBanner
-            )
-          }
-        }
-      }
-    }
-
-    // Audio Pro: Skip Silence & Crossfade / Gapless card (Phase 6)
-    item {
-      AudioProSettingsCard(
-        settings = audioProSettings,
-        onToggleSkipSilence = onToggleSkipSilence,
-        onSelectCrossfadeSeconds = onSelectCrossfadeSeconds
-      )
-    }
-
-    // Opt-in Level 2 Google Drive Quota Bypass (Copy-to-Temp)
-    item {
-      Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-          containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+          },
+          onClick = { expandCloudSync = !expandCloudSync }
         )
-      ) {
-        Column(
-          modifier = Modifier.padding(16.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        AnimatedVisibility(visible = expandCloudSync) {
+          Box(modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+            CloudSyncCard(
+              syncState = cloudSyncState,
+              onOpenAuthDialog = onOpenCloudAuth,
+              onSyncNow = onSyncCloudNow,
+              onReconcileLibrary = onReconcileLibrary,
+              onSignOut = onSignOutCloud,
+              onToggleSyncTracksMetadata = onToggleSyncTracksMetadata,
+              onToggleSyncLyrics = onToggleSyncLyrics,
+              onOpenSyncPassphraseDialog = onOpenSyncPassphraseDialog,
+              onOpenLinkTvDialog = onOpenLinkTvDialog
+            )
+          }
+        }
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        SettingsRowItem(
+          icon = Icons.Rounded.Palette,
+          title = "Giao diện & Chế độ hiển thị",
+          subtitle = "${themeMode.label}${if (dynamicColor) " • Material You" else ""}",
+          trailingIcon = if (expandAppearance) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+          onClick = { expandAppearance = !expandAppearance }
+        )
+        AnimatedVisibility(visible = expandAppearance) {
+          Box(modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+            ThemeSettingsCard(
+              themeMode = themeMode,
+              dynamicColor = dynamicColor,
+              onSelectThemeMode = onSelectThemeMode,
+              onToggleDynamicColor = onToggleDynamicColor,
+              onOpenTvPreview = onOpenTvPreview
+            )
+          }
+        }
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        SettingsRowItem(
+          icon = Icons.Rounded.AutoAwesome,
+          title = "Gợi ý nổi trên giao diện",
+          subtitle = if (hideLyricsRenameSuggestion && hideDuplicateBanner) {
+            "Đang ẩn tất cả gợi ý nổi"
+          } else if (hideLyricsRenameSuggestion || hideDuplicateBanner) {
+            "Đang ẩn 1 gợi ý"
+          } else {
+            "Đang bật gợi ý đổi tên lời & lọc trùng"
+          },
+          trailingIcon = if (expandSuggestions) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+          onClick = { expandSuggestions = !expandSuggestions }
+        )
+        AnimatedVisibility(visible = expandSuggestions) {
+          Column(
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
           ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-              Text(
-                text = "Vượt giới hạn lượt tải Google Drive",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
-              )
-              Text(
-                text = "Tùy chọn nâng cao khi gặp lỗi downloadQuotaExceeded (24h)",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+              Text("Ẩn gợi ý đổi tên theo lời bài hát", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+              Switch(checked = hideLyricsRenameSuggestion, onCheckedChange = onToggleHideLyricsRenameSuggestion)
             }
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+              Text("Ẩn banner gợi ý lọc bài trùng", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+              Switch(checked = hideDuplicateBanner, onCheckedChange = onToggleHideDuplicateBanner)
+            }
+          }
+        }
+      }
+    }
+
+    // GROUP 3: CÔNG CỤ THÔNG MINH & NÂNG CAO
+    item {
+      SettingsGroupCard(title = "Công cụ thông minh & Nâng cao") {
+        SettingsRowItem(
+          icon = Icons.Rounded.AutoAwesome,
+          title = "AI nhận diện lời bài hát",
+          subtitle = if (aiKeyConfigured) "Đã nạp: ${aiMaskedKey.orEmpty()}" else "Chưa cấu hình (Gemini, OpenAI, Groq...)",
+          subtitleHighlighted = aiKeyConfigured,
+          onClick = onOpenAiConfig
+        )
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        SettingsRowItem(
+          icon = Icons.Rounded.GraphicEq,
+          title = "Nhận diện sóng âm (AudD / ACRCloud)",
+          subtitle = fingerprintSummary,
+          subtitleHighlighted = fingerprintConfigured,
+          onClick = onOpenFingerprintConfig
+        )
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        SettingsRowItem(
+          icon = Icons.Rounded.CloudQueue,
+          title = "Vượt giới hạn lượt tải Google Drive",
+          subtitle = if (driveQuotaBypassEnabled) "Đang bật • Chạm để xem lưu ý quyền ghi" else "Tự tạo bản sao tạm khi gặp lỗi quota 24h",
+          trailingContent = {
             Switch(
               checked = driveQuotaBypassEnabled,
               onCheckedChange = onToggleDriveQuotaBypass
             )
-          }
+          },
+          onClick = { expandDriveQuotaInfo = !expandDriveQuotaInfo }
+        )
+        AnimatedVisibility(visible = expandDriveQuotaInfo) {
           Text(
-            text = "• Cách hoạt động: Khi bài nhạc Google Drive công khai chạm giới hạn lượt tải 24h, app sẽ tự tạo 1 bản sao tạm trên Drive cá nhân của bạn để phát ngay và tự động xóa bản sao tạm cũ (giữ tối đa 2 file tạm).\n" +
-              "• Lưu ý / Cảnh báo: Tính năng yêu cầu quyền ghi Google Drive (scope drive) và dùng dung lượng trống tạm thời trên Drive của bạn. Sau khi bật, hãy vào tab Nguồn Cloud → ngắt kết nối và Đăng nhập lại Google Drive để cấp quyền mới.",
+            text = "Yêu cầu quyền ghi Google Drive (scope drive). Sau khi bật, hãy đăng xuất & đăng nhập lại Google Drive trong tab Nguồn Cloud để cấp quyền mới.",
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 52.dp, end = 16.dp, bottom = 12.dp)
           )
+        }
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        SettingsRowItem(
+          icon = Icons.Rounded.Backup,
+          title = "Sao lưu & Khôi phục thư viện (JSON)",
+          subtitle = "Xuất / nhập danh sách bài hát & playlist ngoại tuyến",
+          trailingIcon = if (expandBackup) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+          onClick = { expandBackup = !expandBackup }
+        )
+        AnimatedVisibility(visible = expandBackup) {
+          Box(modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+            BackupRestoreCard(
+              isBusy = isBackupBusy,
+              onExportBackup = onExportBackup,
+              onImportBackup = onImportBackup
+            )
+          }
         }
       }
     }
 
-    // Offline JSON Backup & Restore via SAF card (Phase 6)
+    // GROUP 4: ỨNG DỤNG
     item {
-      BackupRestoreCard(
-        isBusy = isBackupBusy,
-        onExportBackup = onExportBackup,
-        onImportBackup = onImportBackup
+      SettingsGroupCard(title = "Ứng dụng") {
+        val updateSubtitle = when (updateState) {
+          is AppUpdateState.UpToDate -> {
+            val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(updateState.checkedAtEpochMs))
+            "v${BuildConfig.VERSION_NAME} • Bản mới nhất (đã kiểm tra $timeStr)"
+          }
+          is AppUpdateState.UpdateAvailable -> "Có bản mới v${updateState.release.versionName} (Build ${updateState.release.versionCode})!"
+          is AppUpdateState.Downloading -> "Đang tải v${updateState.release.versionName}: ${updateState.progressPercent}%..."
+          is AppUpdateState.Error -> "Lỗi: ${updateState.message}"
+          else -> "Phiên bản v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})"
+        }
+        SettingsRowItem(
+          icon = Icons.Rounded.SystemUpdate,
+          title = "Cập nhật ứng dụng",
+          subtitle = updateSubtitle,
+          subtitleHighlighted = updateState is AppUpdateState.UpdateAvailable || updateState is AppUpdateState.UpToDate,
+          trailingContent = {
+            if (updateState is AppUpdateState.UpdateAvailable) {
+              Button(
+                onClick = { onStartUpdateDownload(updateState.release) },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+              ) {
+                Text("Cập nhật", style = MaterialTheme.typography.labelMedium)
+              }
+            } else {
+              FilledTonalButton(
+                onClick = onCheckForUpdates,
+                enabled = !isCheckingUpdate,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+              ) {
+                if (isCheckingUpdate) {
+                  CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                } else {
+                  Text("Kiểm tra", style = MaterialTheme.typography.labelMedium)
+                }
+              }
+            }
+          },
+          onClick = {
+            if (updateState is AppUpdateState.UpdateAvailable) {
+              onStartUpdateDownload(updateState.release)
+            } else if (!isCheckingUpdate) {
+              onCheckForUpdates()
+            }
+          }
+        )
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        SettingsRowItem(
+          icon = Icons.Rounded.VolunteerActivism,
+          title = "Giới thiệu & Ủng hộ",
+          subtitle = "Tác giả, thư viện mã nguồn mở & ủng hộ dự án",
+          onClick = onOpenAboutDonate
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun SettingsGroupCard(
+  title: String,
+  content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Text(
+      text = title.uppercase(Locale.getDefault()),
+      style = MaterialTheme.typography.labelMedium,
+      fontWeight = FontWeight.Bold,
+      color = MaterialTheme.colorScheme.primary,
+      modifier = Modifier.padding(start = 6.dp)
+    )
+    Card(
+      modifier = Modifier.fillMaxWidth(),
+      shape = RoundedCornerShape(16.dp),
+      colors = CardDefaults.cardColors(
+        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+      )
+    ) {
+      Column(modifier = Modifier.fillMaxWidth(), content = content)
+    }
+  }
+}
+
+@Composable
+private fun SettingsRowItem(
+  icon: ImageVector,
+  title: String,
+  subtitle: String,
+  subtitleHighlighted: Boolean = false,
+  trailingIcon: ImageVector = Icons.Rounded.ChevronRight,
+  trailingContent: (@Composable () -> Unit)? = null,
+  onClick: () -> Unit
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable(onClick = onClick)
+      .padding(horizontal = 14.dp, vertical = 12.dp),
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    Icon(
+      imageVector = icon,
+      contentDescription = null,
+      tint = MaterialTheme.colorScheme.primary,
+      modifier = Modifier.size(22.dp)
+    )
+    Spacer(Modifier.width(14.dp))
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+      )
+      Text(
+        text = subtitle,
+        style = MaterialTheme.typography.bodySmall,
+        color = if (subtitleHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis
+      )
+    }
+    Spacer(Modifier.width(8.dp))
+    if (trailingContent != null) {
+      trailingContent()
+    } else {
+      Icon(
+        imageVector = trailingIcon,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.size(20.dp)
       )
     }
   }
@@ -5093,10 +5075,17 @@ private fun AddDirectUrlDialog(
   onDismiss: () -> Unit,
   onConfirm: (title: String, artist: String, url: String, mergeSubfoldersIntoParentAlbum: Boolean) -> Unit
 ) {
+  val context = LocalContext.current
   var url by rememberSaveable { mutableStateOf("") }
   var title by rememberSaveable { mutableStateOf("") }
   var artist by rememberSaveable { mutableStateOf("") }
   var mergeSubfoldersIntoParentAlbum by rememberSaveable { mutableStateOf(false) }
+
+  val clipboardUrl = remember {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+    ShareLinkResolver.extractFirstUrlFromSharedText(clipText)
+  }
 
   val resolvedPreview = remember(url) {
     if (url.isBlank()) null else ShareLinkResolver.resolve(url).getOrNull()
@@ -5107,6 +5096,19 @@ private fun AddDirectUrlDialog(
     title = { Text("Thêm Link nhạc & Thư mục") },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!clipboardUrl.isNullOrBlank() && url.isBlank()) {
+          val clipHost = remember(clipboardUrl) {
+            ShareLinkResolver.resolve(clipboardUrl).getOrNull()?.source?.defaultArtist ?: "Link"
+          }
+          AssistChip(
+            onClick = { url = clipboardUrl },
+            enabled = !isSubmitting,
+            leadingIcon = {
+              Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+            },
+            label = { Text("Dán nhanh $clipHost vừa copy", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+          )
+        }
         OutlinedTextField(
           value = url,
           onValueChange = { url = it },
@@ -5296,6 +5298,49 @@ private fun RenameAlbumDialog(
       TextButton(onClick = onDismiss) { Text("Hủy") }
     }
   )
+}
+
+@Composable
+private fun CompactStatPill(
+  modifier: Modifier = Modifier,
+  title: String,
+  value: String,
+  icon: ImageVector,
+  onClick: () -> Unit
+) {
+  Surface(
+    modifier = modifier.clickable(onClick = onClick),
+    shape = RoundedCornerShape(14.dp),
+    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 8.dp, vertical = 10.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = title,
+        tint = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.size(18.dp)
+      )
+      Text(
+        text = value,
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1
+      )
+      Text(
+        text = title,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+      )
+    }
+  }
 }
 
 @Composable

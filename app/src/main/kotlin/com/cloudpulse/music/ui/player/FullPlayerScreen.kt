@@ -26,9 +26,12 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
@@ -41,6 +44,8 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -96,6 +101,8 @@ fun FullPlayerScreen(
   aiKeyConfigured: Boolean,
   fingerprintConfigured: Boolean = false,
   eqEnabled: Boolean,
+  isFavorite: Boolean = false,
+  onToggleFavorite: (() -> Unit)? = null,
   signalPath: AudioSignalPath? = null,
   positionMsFlow: StateFlow<Long>? = null,
   onDismiss: () -> Unit,
@@ -136,6 +143,7 @@ fun FullPlayerScreen(
   var startSearchWithAudio by remember { mutableStateOf(false) }
   var selectedLanguageHint by rememberSaveable { mutableStateOf(LyricsLanguageHint.AUTO) }
   var showSignalPathDialog by remember { mutableStateOf(false) }
+  var showMoreMenu by remember { mutableStateOf(false) }
 
   val lyricsEntity by lyricsRepository
     .observeLyrics(track.trackId)
@@ -295,28 +303,68 @@ fun FullPlayerScreen(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-          if (onCastToTv != null) {
-            IconButton(onClick = onCastToTv) {
-              Icon(
-                imageVector = Icons.Rounded.Cast,
-                contentDescription = "Đẩy lên Android TV",
-                tint = MaterialTheme.colorScheme.primary
-              )
-            }
-          }
-          if (onEditTrackInfo != null) {
-            IconButton(onClick = { onEditTrackInfo(track.trackId) }) {
-              Icon(
-                imageVector = Icons.Rounded.Edit,
-                contentDescription = "Chỉnh sửa thông tin"
-              )
-            }
-          }
           IconButton(onClick = onOpenQueue) {
             Icon(
               imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-              contentDescription = "Hàng đợi"
+              contentDescription = "Hàng đợi (${state.queue.size})"
             )
+          }
+          Box {
+            IconButton(onClick = { showMoreMenu = true }) {
+              Icon(
+                imageVector = Icons.Rounded.MoreVert,
+                contentDescription = "Thêm tùy chọn"
+              )
+            }
+            DropdownMenu(
+              expanded = showMoreMenu,
+              onDismissRequest = { showMoreMenu = false }
+            ) {
+              if (onCastToTv != null) {
+                DropdownMenuItem(
+                  text = { Text("Đẩy lên Android TV") },
+                  leadingIcon = { Icon(Icons.Rounded.Cast, contentDescription = null) },
+                  onClick = {
+                    showMoreMenu = false
+                    onCastToTv()
+                  }
+                )
+              }
+              DropdownMenuItem(
+                text = { Text("Thêm vào Playlist") },
+                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null) },
+                onClick = {
+                  showMoreMenu = false
+                  onAddToPlaylist(track.trackId, track.title)
+                }
+              )
+              DropdownMenuItem(
+                text = { Text("Tua lùi 10 giây") },
+                leadingIcon = { Icon(Icons.Rounded.Replay10, contentDescription = null) },
+                onClick = {
+                  showMoreMenu = false
+                  onSeekBy(-10_000L)
+                }
+              )
+              DropdownMenuItem(
+                text = { Text("Tua tới 10 giây") },
+                leadingIcon = { Icon(Icons.Rounded.Forward10, contentDescription = null) },
+                onClick = {
+                  showMoreMenu = false
+                  onSeekBy(10_000L)
+                }
+              )
+              if (onEditTrackInfo != null) {
+                DropdownMenuItem(
+                  text = { Text("Chỉnh sửa thông tin bài hát") },
+                  leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                  onClick = {
+                    showMoreMenu = false
+                    onEditTrackInfo(track.trackId)
+                  }
+                )
+              }
+            }
           }
         }
       }
@@ -415,62 +463,81 @@ fun FullPlayerScreen(
 
       Spacer(modifier = Modifier.height(16.dp))
 
-      // Title & artist
+      // Title, artist & Favorite heart + single compact quality pill
       Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-          text = track.title,
-          style = MaterialTheme.typography.headlineSmall,
-          fontWeight = FontWeight.Bold,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-          text = "${track.artist} • ${track.album}",
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis
-        )
-        val audioBadge = AudioFormatHelper.detectBadge(track.mimeType)
-        val audioSpecLine = AudioFormatHelper.formatSpecLine(
-          mimeType = track.mimeType,
-          fileSizeBytes = track.fileSizeBytes,
-          bitrateKbps = track.bitrateKbps,
-          sampleRateHz = track.sampleRateHz,
-          includeLosslessTag = true
-        )
-        if (!audioSpecLine.isNullOrBlank()) {
-          Spacer(modifier = Modifier.height(6.dp))
-          Surface(
-            shape = MaterialTheme.shapes.small,
-            color = if (audioBadge?.isLossless == true) {
-              MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-            } else {
-              MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-            }
-          ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
             Text(
-              text = audioSpecLine,
-              style = MaterialTheme.typography.labelSmall,
-              fontWeight = if (audioBadge?.isLossless == true) FontWeight.SemiBold else FontWeight.Medium,
-              color = if (audioBadge?.isLossless == true) {
-                MaterialTheme.colorScheme.onPrimaryContainer
-              } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-              },
+              text = track.title,
+              style = MaterialTheme.typography.headlineSmall,
+              fontWeight = FontWeight.Bold,
               maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+              overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+              text = "${track.artist} • ${track.album}",
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
             )
           }
+          if (onToggleFavorite != null) {
+            IconButton(onClick = onToggleFavorite) {
+              Icon(
+                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                contentDescription = if (isFavorite) "Bỏ yêu thích" else "Yêu thích",
+                tint = if (isFavorite) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(26.dp)
+              )
+            }
+          }
         }
+
         if (signalPath != null) {
           Spacer(modifier = Modifier.height(6.dp))
           SignalPathBadge(
             signalPath = signalPath,
             onClick = { showSignalPathDialog = true }
           )
+        } else {
+          val audioBadge = AudioFormatHelper.detectBadge(track.mimeType)
+          val audioSpecLine = AudioFormatHelper.formatSpecLine(
+            mimeType = track.mimeType,
+            fileSizeBytes = track.fileSizeBytes,
+            bitrateKbps = track.bitrateKbps,
+            sampleRateHz = track.sampleRateHz,
+            includeLosslessTag = true
+          )
+          if (!audioSpecLine.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+              shape = MaterialTheme.shapes.small,
+              color = if (audioBadge?.isLossless == true) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+              } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+              }
+            ) {
+              Text(
+                text = audioSpecLine,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (audioBadge?.isLossless == true) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (audioBadge?.isLossless == true) {
+                  MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                  MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+              )
+            }
+          }
         }
       }
 
@@ -509,7 +576,7 @@ fun FullPlayerScreen(
 
       Spacer(modifier = Modifier.height(10.dp))
 
-      // Main playback transport bar
+      // Main playback transport bar (spacious 5-button layout for comfortable 1-hand use)
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -531,20 +598,13 @@ fun FullPlayerScreen(
           Icon(
             imageVector = Icons.Rounded.SkipPrevious,
             contentDescription = "Bài trước",
-            modifier = Modifier.size(34.dp)
-          )
-        }
-
-        IconButton(onClick = { onSeekBy(-10_000L) }) {
-          Icon(
-            imageVector = Icons.Rounded.Replay10,
-            contentDescription = "Tua lùi 10 giây"
+            modifier = Modifier.size(36.dp)
           )
         }
 
         FilledIconButton(
           onClick = onTogglePlayPause,
-          modifier = Modifier.size(66.dp),
+          modifier = Modifier.size(68.dp),
           shape = CircleShape,
           colors = IconButtonDefaults.filledIconButtonColors(
             containerColor = MaterialTheme.colorScheme.primary,
@@ -561,23 +621,16 @@ fun FullPlayerScreen(
             Icon(
               imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
               contentDescription = if (state.isPlaying) "Tạm dừng" else "Phát",
-              modifier = Modifier.size(36.dp)
+              modifier = Modifier.size(38.dp)
             )
           }
-        }
-
-        IconButton(onClick = { onSeekBy(10_000L) }) {
-          Icon(
-            imageVector = Icons.Rounded.Forward10,
-            contentDescription = "Tua tới 10 giây"
-          )
         }
 
         IconButton(onClick = onSkipNext) {
           Icon(
             imageVector = Icons.Rounded.SkipNext,
             contentDescription = "Bài tiếp theo",
-            modifier = Modifier.size(34.dp)
+            modifier = Modifier.size(36.dp)
           )
         }
 
@@ -687,18 +740,6 @@ fun FullPlayerScreen(
             )
           },
           label = { Text("Playlist") }
-        )
-
-        AssistChip(
-          onClick = onOpenQueue,
-          leadingIcon = {
-            Icon(
-              imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-              contentDescription = null,
-              modifier = Modifier.size(18.dp)
-            )
-          },
-          label = { Text("Hàng đợi (${state.queue.size})") }
         )
       }
     }

@@ -3,6 +3,7 @@ package com.cloudpulse.music.ui.player
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,12 +31,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,16 +56,34 @@ fun MiniPlayerBar(
   onExpandClick: () -> Unit,
   onTogglePlayPause: () -> Unit,
   onSkipNext: () -> Unit,
+  onSkipPrevious: (() -> Unit)? = null,
   positionMsFlow: StateFlow<Long>? = null,
   modifier: Modifier = Modifier
 ) {
   val track = state.currentTrack ?: return
+  val swipeThresholdPx = with(LocalDensity.current) { 56.dp.toPx() }
+  var cumulativeDragX by remember(track.trackId) { mutableFloatStateOf(0f) }
 
   Surface(
     modifier = modifier
       .fillMaxWidth()
       .padding(horizontal = 10.dp, vertical = 4.dp)
       .clip(RoundedCornerShape(16.dp))
+      .pointerInput(track.trackId, onSkipPrevious) {
+        detectHorizontalDragGestures(
+          onDragStart = { cumulativeDragX = 0f },
+          onHorizontalDrag = { _, dragAmount -> cumulativeDragX += dragAmount },
+          onDragEnd = {
+            if (cumulativeDragX <= -swipeThresholdPx) {
+              onSkipNext()
+            } else if (cumulativeDragX >= swipeThresholdPx) {
+              onSkipPrevious?.invoke()
+            }
+            cumulativeDragX = 0f
+          },
+          onDragCancel = { cumulativeDragX = 0f }
+        )
+      }
       .clickable(onClick = onExpandClick),
     color = MaterialTheme.colorScheme.surfaceVariant,
     border = BorderStroke(
