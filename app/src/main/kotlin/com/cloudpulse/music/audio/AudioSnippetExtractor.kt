@@ -8,6 +8,8 @@ import android.net.Uri
 import com.cloudpulse.music.cloud.GoogleDriveProvider
 import com.cloudpulse.music.cloud.MultiHostCloudProvider
 import com.cloudpulse.music.cloud.MultiHostUriCodec
+import com.cloudpulse.music.cloud.YouTubeProvider
+import com.cloudpulse.music.cloud.YouTubeUriCodec
 import com.cloudpulse.music.data.local.TrackEntity
 import com.cloudpulse.music.domain.model.CloudProviderType
 import kotlinx.coroutines.Dispatchers
@@ -33,7 +35,8 @@ data class ExtractedAudioSnippet(
 class AudioSnippetExtractor(
   private val appContext: Context,
   private val googleDriveProvider: GoogleDriveProvider,
-  private val multiHostCloudProvider: MultiHostCloudProvider? = null
+  private val multiHostCloudProvider: MultiHostCloudProvider? = null,
+  private val youTubeProvider: YouTubeProvider? = null
 ) {
 
   /**
@@ -287,6 +290,14 @@ class AudioSnippetExtractor(
       return
     }
     val remote = track.remoteFileId
+    if (YouTubeUriCodec.isYouTubeUri(remote)) {
+      val videoId = YouTubeUriCodec.parseVideoId(remote)
+        ?: throw IOException("URI YouTube không hợp lệ.")
+      val streamReq = youTubeProvider?.resolveAudioStreamRequest(videoId)?.getOrThrow()
+        ?: throw IOException("Chưa khởi tạo kết nối YouTube.")
+      extractor.setDataSource(streamReq.url, streamReq.headers)
+      return
+    }
     val resolvedHttpUrl = when {
       remote.startsWith("${MultiHostUriCodec.SCHEME_MEGA}://", ignoreCase = true) -> {
         throw IOException("Bài nhạc từ MEGA được mã hóa đầu cuối khi phát trực tuyến — hãy tải Offline bài này trước khi dùng AI nghe nhận diện.")

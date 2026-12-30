@@ -15,6 +15,8 @@ import com.cloudpulse.music.cloud.OneDriveShareInspection
 import com.cloudpulse.music.cloud.ScannedFolderAlbum
 import com.cloudpulse.music.cloud.ShareLinkResolver
 import com.cloudpulse.music.cloud.ShareLinkSource
+import com.cloudpulse.music.cloud.YouTubeProvider
+import com.cloudpulse.music.cloud.YouTubeUriCodec
 import com.cloudpulse.music.data.local.CloudAccountEntity
 import com.cloudpulse.music.data.local.CloudPulseDatabase
 import com.cloudpulse.music.data.local.SavedSourceEntity
@@ -43,7 +45,8 @@ data class AddedLinkOutcome(
   val isFolder: Boolean,
   val albumCount: Int = 1,
   val providerName: String = "Cloud",
-  val notice: String? = null
+  val notice: String? = null,
+  val autoPlay: Boolean = true
 )
 
 data class RescanSourceOutcome(
@@ -537,6 +540,7 @@ class LibraryRepository(
     googleDriveProvider: GoogleDriveProvider,
     multiHostCloudProvider: MultiHostCloudProvider? = null,
     megaPublicProvider: MegaPublicProvider? = null,
+    youTubeProvider: YouTubeProvider? = null,
     mergeSubfoldersIntoParentAlbum: Boolean = false
   ): Result<AddedLinkOutcome> = withContext(Dispatchers.IO) {
     runCatching {
@@ -907,7 +911,125 @@ class LibraryRepository(
             isFolder = true,
             albumCount = resolvedAlbums.size,
             providerName = CloudProviderType.FSHARE.displayName,
-            notice = notice
+            notice = notice,
+            autoPlay = notice == null
+          )
+        }
+
+        ShareLinkSource.YOUTUBE_VIDEO -> {
+          val ytProvider = youTubeProvider
+            ?: throw IllegalStateException("Chưa khởi tạo trình trích xuất YouTube.")
+          val videoId = resolved.remoteFileId
+            ?: throw IllegalArgumentException("Không tìm thấy mã video YouTube.")
+          val meta = ytProvider.extractVideoMetadata(videoId).getOrThrow()
+          val now = System.currentTimeMillis()
+          val effectiveTitle = customTitle.trim().ifBlank { meta.title }
+          val effectiveArtist = customArtist.trim().ifBlank { meta.artist }
+          val effectiveAlbum = meta.uploaderName.trim().ifBlank { "YouTube" }
+          val sourceId = UUID.nameUUIDFromBytes("source:youtube_video:$videoId".toByteArray()).toString()
+          val trackId = UUID.nameUUIDFromBytes("track:youtube:$videoId".toByteArray()).toString()
+
+          database.savedSourceDao().upsert(
+            SavedSourceEntity(
+              id = sourceId,
+              cloudAccountId = null,
+              sourceType = SourceType.DIRECT_URL.dbValue,
+              displayName = effectiveTitle,
+              remoteId = videoId,
+              remotePath = "YouTube / $effectiveAlbum",
+              streamUrl = resolved.originalUrl,
+              autoSync = false,
+              lastScannedAtEpochMs = now,
+              updatedAtEpochMs = now,
+              deletedAtEpochMs = null,
+              syncState = SyncState.DIRTY.name
+            )
+          )
+
+          val incoming = TrackEntity(
+            id = trackId,
+            savedSourceId = sourceId,
+            cloudAccountId = null,
+            provider = CloudProviderType.YOUTUBE.dbValue,
+            remoteFileId = YouTubeUriCodec.buildVideoUri(videoId),
+            title = effectiveTitle,
+            artist = effectiveArtist,
+            album = effectiveAlbum,
+            durationMs = meta.durationMs,
+            mimeType = meta.bestAudio.mimeType,
+            bitrateKbps = meta.bestAudio.bitrateKbps,
+            sampleRateHz = meta.bestAudio.sampleRateHz,
+            artworkUrl = meta.thumbnailUrl,
+            updatedAtEpochMs = now,
+            deletedAtEpochMs = null,
+            syncState = SyncState.DIRTY.name
+          )
+          val (merged, _) = upsertPreservingUserState(listOf(incoming))
+          val captionHint = if (meta.captions.isNotEmpty()) " • Có phụ đề đồng bộ" else ""
+          AddedLinkOutcome(
+            sourceTitle = effectiveTitle,
+            tracks = merged,
+            isFolder = false,
+            providerName = CloudProviderType.YOUTUBE.displayName,
+            notice = "Chất lượng tốt nhất: ${meta.bestAudio.qualityLabel}$captionHint"
+          )
+        }
+
+        ShareLinkSource.YOUTUBE_PLAYLIST -> {
+          val ytProvider = youTubeProvider
+            ?: throw IllegalStateException("Chưa khởi tạo trình trích xuất YouTube.")
+          val playlistId = resolved.remoteFileId
+            ?: throw IllegalArgumentException("Không tìm thấy mã Playlist YouTube.")
+          val scan = ytProvider.scanPlaylist(resolved.originalUrl, playlistId).getOrThrow()
+          val now = System.currentTimeMillis()
+          val albumName = customTitle.trim().ifBlank { scan.playlistTitle }
+          val sourceId = UUID.nameUUIDFromBytes("source:youtube_playlist:$playlistId".toByteArray()).toString()
+
+          database.savedSourceDao().upsert(
+            SavedSourceEntity(
+              id = sourceId,
+              cloudAccountId = null,
+              sourceType = SourceType.PLAYLIST_URL.dbValue,
+              displayName = albumName,
+              remoteId = playlistId,
+              remotePath = "YouTube / $albumName",
+              streamUrl = resolved.originalUrl,
+              autoSync = true,
+              lastScannedAtEpochMs = now,
+              updatedAtEpochMs = now,
+              deletedAtEpochMs = null,
+              syncState = SyncState.DIRTY.name
+            )
+          )
+
+          val incomingTracks = scan.items.map { item ->
+            TrackEntity(
+              id = UUID.nameUUIDFromBytes("track:youtube:${item.videoId}".toByteArray()).toString(),
+              savedSourceId = sourceId,
+              cloudAccountId = null,
+              provider = CloudProviderType.YOUTUBE.dbValue,
+              remoteFileId = YouTubeUriCodec.buildVideoUri(item.videoId),
+              title = item.title,
+              artist = customArtist.trim().ifBlank { item.artist },
+              album = albumName,
+              durationMs = item.durationMs,
+              mimeType = "audio/webm; codecs=opus",
+              bitrateKbps = 160,
+              sampleRateHz = 48_000,
+              artworkUrl = item.thumbnailUrl,
+              updatedAtEpochMs = now,
+              deletedAtEpochMs = null,
+              syncState = SyncState.DIRTY.name
+            )
+          }
+          val (merged, _) = upsertPreservingUserState(incomingTracks)
+          AddedLinkOutcome(
+            sourceTitle = albumName,
+            tracks = merged,
+            isFolder = true,
+            albumCount = 1,
+            providerName = CloudProviderType.YOUTUBE.displayName,
+            notice = "Đã nhập Playlist YouTube (${merged.size} bài) — tự chọn âm thanh cao nhất & phụ đề khi phát."
           )
         }
 
@@ -1009,6 +1131,7 @@ class LibraryRepository(
     ShareLinkSource.MEDIAFIRE_FILE, ShareLinkSource.MEDIAFIRE_FOLDER -> CloudProviderType.MEDIAFIRE
     ShareLinkSource.MEGA_FILE, ShareLinkSource.MEGA_FOLDER -> CloudProviderType.MEGA
     ShareLinkSource.FSHARE_FILE, ShareLinkSource.FSHARE_FOLDER -> CloudProviderType.FSHARE
+    ShareLinkSource.YOUTUBE_VIDEO, ShareLinkSource.YOUTUBE_PLAYLIST -> CloudProviderType.YOUTUBE
     ShareLinkSource.DIRECT_URL -> CloudProviderType.DIRECT_URL
   }
 
@@ -1033,7 +1156,8 @@ class LibraryRepository(
     sources: List<SavedSourceEntity>,
     googleDriveProvider: GoogleDriveProvider,
     multiHostCloudProvider: MultiHostCloudProvider,
-    megaPublicProvider: MegaPublicProvider
+    megaPublicProvider: MegaPublicProvider,
+    youTubeProvider: YouTubeProvider? = null
   ): Pair<Int, Int> = withContext(Dispatchers.IO) {
     var scannedSources = 0
     var totalTracks = 0
@@ -1096,7 +1220,8 @@ class LibraryRepository(
         customArtist = "",
         googleDriveProvider = googleDriveProvider,
         multiHostCloudProvider = multiHostCloudProvider,
-        megaPublicProvider = megaPublicProvider
+        megaPublicProvider = megaPublicProvider,
+        youTubeProvider = youTubeProvider
       ).getOrNull()
 
       if (outcome != null && outcome.tracks.isNotEmpty()) {
@@ -1392,7 +1517,8 @@ class LibraryRepository(
     source: SavedSourceEntity,
     googleDriveProvider: GoogleDriveProvider,
     multiHostCloudProvider: MultiHostCloudProvider,
-    megaPublicProvider: MegaPublicProvider
+    megaPublicProvider: MegaPublicProvider,
+    youTubeProvider: YouTubeProvider? = null
   ): Result<RescanSourceOutcome> = withContext(Dispatchers.IO) {
     runCatching {
       val beforeActiveIds = database.trackDao().getAllActive().map { it.id }.toSet()
@@ -1451,7 +1577,8 @@ class LibraryRepository(
         customArtist = "",
         googleDriveProvider = googleDriveProvider,
         multiHostCloudProvider = multiHostCloudProvider,
-        megaPublicProvider = megaPublicProvider
+        megaPublicProvider = megaPublicProvider,
+        youTubeProvider = youTubeProvider
       ).getOrThrow()
 
       val newlyAdded = outcome.tracks.count { it.id !in beforeActiveIds }
@@ -1471,7 +1598,8 @@ class LibraryRepository(
     album: AlbumGroup,
     googleDriveProvider: GoogleDriveProvider,
     multiHostCloudProvider: MultiHostCloudProvider,
-    megaPublicProvider: MegaPublicProvider
+    megaPublicProvider: MegaPublicProvider,
+    youTubeProvider: YouTubeProvider? = null
   ): Result<RescanSourceOutcome> = withContext(Dispatchers.IO) {
     runCatching {
       val sourceId = album.savedSourceId
@@ -1480,7 +1608,7 @@ class LibraryRepository(
       val source = database.savedSourceDao().getByIdIncludingDeleted(sourceId)
         ?.takeIf { it.deletedAtEpochMs == null }
         ?: throw IllegalStateException("Không tìm thấy nguồn Cloud gốc của Album \"${album.name}\".")
-      rescanSavedSource(source, googleDriveProvider, multiHostCloudProvider, megaPublicProvider).getOrThrow()
+      rescanSavedSource(source, googleDriveProvider, multiHostCloudProvider, megaPublicProvider, youTubeProvider).getOrThrow()
     }
   }
 
@@ -1493,6 +1621,7 @@ class LibraryRepository(
     googleDriveProvider: GoogleDriveProvider,
     multiHostCloudProvider: MultiHostCloudProvider,
     megaPublicProvider: MegaPublicProvider,
+    youTubeProvider: YouTubeProvider? = null,
     onProgress: suspend (current: Int, total: Int, sourceName: String) -> Unit = { _, _, _ -> }
   ): RescanAllSummary = withContext(Dispatchers.IO) {
     val cloudSources = sources.filter { src ->
@@ -1508,7 +1637,8 @@ class LibraryRepository(
         source = source,
         googleDriveProvider = googleDriveProvider,
         multiHostCloudProvider = multiHostCloudProvider,
-        megaPublicProvider = megaPublicProvider
+        megaPublicProvider = megaPublicProvider,
+        youTubeProvider = youTubeProvider
       )
       res.onSuccess { outcome ->
         if (outcome.totalTracks <= 0) {
@@ -1562,7 +1692,8 @@ class LibraryRepository(
     newDisplayName: String?,
     googleDriveProvider: GoogleDriveProvider,
     multiHostCloudProvider: MultiHostCloudProvider,
-    megaPublicProvider: MegaPublicProvider
+    megaPublicProvider: MegaPublicProvider,
+    youTubeProvider: YouTubeProvider? = null
   ): Result<RescanSourceOutcome> = withContext(Dispatchers.IO) {
     runCatching {
       val trimmedUrl = newUrl.trim()
@@ -1578,7 +1709,8 @@ class LibraryRepository(
         customArtist = "",
         googleDriveProvider = googleDriveProvider,
         multiHostCloudProvider = multiHostCloudProvider,
-        megaPublicProvider = megaPublicProvider
+        megaPublicProvider = megaPublicProvider,
+        youTubeProvider = youTubeProvider
       ).getOrThrow()
 
       if (outcome.tracks.isEmpty()) {

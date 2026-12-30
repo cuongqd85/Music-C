@@ -10,6 +10,7 @@ enum class CloudProviderType(val dbValue: String, val displayName: String) {
   MEDIAFIRE("mediafire", "MediaFire"),
   MEGA("mega", "MEGA"),
   FSHARE("fshare", "Fshare"),
+  YOUTUBE("youtube", "YouTube"),
   WEBDAV("webdav", "WebDAV / NAS"),
   DIRECT_URL("direct_url", "Link trực tiếp"),
   LOCAL("local", "Bộ nhớ máy");

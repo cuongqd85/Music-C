@@ -74,7 +74,8 @@ class MusicPlaybackService : MediaLibraryService() {
       httpDataSourceFactory = httpDataSourceFactory,
       googleDriveProvider = appContainer.googleDriveProvider,
       multiHostCloudProvider = appContainer.multiHostCloudProvider,
-      megaPublicProvider = appContainer.megaPublicProvider
+      megaPublicProvider = appContainer.megaPublicProvider,
+      youTubeProvider = appContainer.youTubeProvider
     )
     val mediaSourceFactory = DefaultMediaSourceFactory(this)
       .setDataSourceFactory(cloudDataSourceFactory)

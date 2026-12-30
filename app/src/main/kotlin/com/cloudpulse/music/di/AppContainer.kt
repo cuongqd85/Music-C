@@ -7,6 +7,8 @@ import com.cloudpulse.music.cloud.GoogleDriveProvider
 import com.cloudpulse.music.cloud.MegaPublicProvider
 import com.cloudpulse.music.cloud.MultiHostCloudProvider
 import com.cloudpulse.music.cloud.SecureTokenStore
+import com.cloudpulse.music.cloud.YouTubeProvider
+import com.cloudpulse.music.cloud.YouTubeUriCodec
 import com.cloudpulse.music.data.backup.LibraryBackupManager
 import com.cloudpulse.music.data.local.CloudPulseDatabase
 import com.cloudpulse.music.data.preferences.PlaybackPreferences
@@ -23,6 +25,9 @@ import com.cloudpulse.music.sync.TvPairingManager
 import com.cloudpulse.music.sync.TvRemoteCastManager
 import com.cloudpulse.music.update.AppUpdateManager
 import io.github.jan.supabase.SupabaseClient
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -31,6 +36,22 @@ import java.util.concurrent.TimeUnit
  */
 class AppContainer(context: Context) {
   private val appContext = context.applicationContext
+
+  private val _pendingSharedUrl = MutableStateFlow<String?>(null)
+  val pendingSharedUrl: StateFlow<String?> = _pendingSharedUrl.asStateFlow()
+
+  fun offerSharedUrl(url: String) {
+    val clean = url.trim()
+    if (clean.isNotBlank()) {
+      _pendingSharedUrl.value = clean
+    }
+  }
+
+  fun consumePendingSharedUrl(): String? {
+    val current = _pendingSharedUrl.value
+    _pendingSharedUrl.value = null
+    return current
+  }
 
   val database: CloudPulseDatabase by lazy { CloudPulseDatabase.create(appContext) }
 
@@ -101,6 +122,15 @@ class AppContainer(context: Context) {
       okHttpClient = okHttpClient,
       cloudLyricsLookup = { trackId ->
         cloudSyncManager.fetchSingleTrackLyricsFromCloud(trackId)
+      },
+      youTubeCaptionsLookup = { trackId ->
+        val track = database.trackDao().getById(trackId)
+        val videoId = track?.let { YouTubeUriCodec.parseVideoId(it.remoteFileId) }
+        if (videoId != null) {
+          youTubeProvider.fetchBestSyncedLyrics(videoId).getOrNull()
+        } else {
+          null
+        }
       }
     )
   }
@@ -141,6 +171,10 @@ class AppContainer(context: Context) {
     )
   }
 
+  val youTubeProvider: YouTubeProvider by lazy {
+    YouTubeProvider(okHttpClient = okHttpClient)
+  }
+
   val appUpdateManager: AppUpdateManager by lazy {
     AppUpdateManager(
       context = appContext,
@@ -157,7 +191,8 @@ class AppContainer(context: Context) {
     AudioSnippetExtractor(
       appContext = appContext,
       googleDriveProvider = googleDriveProvider,
-      multiHostCloudProvider = multiHostCloudProvider
+      multiHostCloudProvider = multiHostCloudProvider,
+      youTubeProvider = youTubeProvider
     )
   }
 

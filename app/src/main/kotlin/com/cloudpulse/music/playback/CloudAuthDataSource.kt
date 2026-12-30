@@ -18,6 +18,8 @@ import com.cloudpulse.music.cloud.MegaPublicProvider
 import com.cloudpulse.music.cloud.MultiHostCloudProvider
 import com.cloudpulse.music.cloud.MultiHostUriCodec
 import com.cloudpulse.music.cloud.ShareLinkResolver
+import com.cloudpulse.music.cloud.YouTubeProvider
+import com.cloudpulse.music.cloud.YouTubeUriCodec
 import kotlinx.coroutines.runBlocking
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -39,7 +41,8 @@ class CloudAuthDataSource(
   private val httpDataSource: HttpDataSource,
   private val googleDriveProvider: GoogleDriveProvider,
   private val multiHostCloudProvider: MultiHostCloudProvider,
-  private val megaPublicProvider: MegaPublicProvider
+  private val megaPublicProvider: MegaPublicProvider,
+  private val youTubeProvider: YouTubeProvider
 ) : DataSource {
 
   private var activeDataSource: DataSource? = null
@@ -64,6 +67,7 @@ class CloudAuthDataSource(
       MultiHostUriCodec.SCHEME_MEDIAFIRE -> openMediaFire(dataSpec, uriString)
       MultiHostUriCodec.SCHEME_FSHARE -> openFshare(dataSpec, uriString)
       MultiHostUriCodec.SCHEME_MEGA -> openMega(dataSpec, uriString)
+      YouTubeUriCodec.SCHEME_YOUTUBE -> openYouTube(dataSpec, uriString)
       "http", "https" -> {
         val publicDriveFileId = GoogleDriveStreamHelper.extractPublicDriveFileId(uriString)
         if (publicDriveFileId != null) {
@@ -335,6 +339,32 @@ class CloudAuthDataSource(
     return bytesRemaining
   }
 
+  private fun openYouTube(dataSpec: DataSpec, uriString: String): Long {
+    val videoId = YouTubeUriCodec.parseVideoId(uriString)
+      ?: throw IOException("URI YouTube không hợp lệ: $uriString")
+    val firstReq = runBlocking {
+      youTubeProvider.resolveAudioStreamRequest(videoId, forceRefresh = false)
+    }.getOrElse { err ->
+      throw IOException(err.message ?: "Không lấy được luồng âm thanh YouTube.", err)
+    }
+    activeDataSource = httpDataSource
+    return try {
+      httpDataSource.open(buildAuthorizedDataSpec(dataSpec, firstReq.url, firstReq.headers))
+    } catch (httpErr: HttpDataSource.InvalidResponseCodeException) {
+      if (httpErr.responseCode !in setOf(401, 403, 404, 410)) {
+        throw httpErr
+      }
+      runCatching { httpDataSource.close() }
+      youTubeProvider.invalidateCache(videoId)
+      val freshReq = runBlocking {
+        youTubeProvider.resolveAudioStreamRequest(videoId, forceRefresh = true)
+      }.getOrElse { err ->
+        throw IOException(err.message ?: "Không làm mới được luồng âm thanh YouTube.", err)
+      }
+      httpDataSource.open(buildAuthorizedDataSpec(dataSpec, freshReq.url, freshReq.headers))
+    }
+  }
+
   private fun openDynamicHttpWithRetry(
     dataSpec: DataSpec,
     resolveUrl: (forceRefresh: Boolean) -> String
@@ -418,7 +448,8 @@ class CloudAuthDataSource(
     private val httpDataSourceFactory: HttpDataSource.Factory,
     private val googleDriveProvider: GoogleDriveProvider,
     private val multiHostCloudProvider: MultiHostCloudProvider,
-    private val megaPublicProvider: MegaPublicProvider
+    private val megaPublicProvider: MegaPublicProvider,
+    private val youTubeProvider: YouTubeProvider
   ) : DataSource.Factory {
     private val defaultDataSourceFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
 
@@ -427,7 +458,8 @@ class CloudAuthDataSource(
       httpDataSource = httpDataSourceFactory.createDataSource(),
       googleDriveProvider = googleDriveProvider,
       multiHostCloudProvider = multiHostCloudProvider,
-      megaPublicProvider = megaPublicProvider
+      megaPublicProvider = megaPublicProvider,
+      youTubeProvider = youTubeProvider
     )
   }
 }

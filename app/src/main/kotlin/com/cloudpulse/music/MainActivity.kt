@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cloudpulse.music.cloud.ShareLinkResolver
 import com.cloudpulse.music.data.remote.SupabaseClientProvider
 import com.cloudpulse.music.domain.model.ThemeMode
 import com.cloudpulse.music.ui.CloudPulseApp
@@ -100,7 +101,21 @@ class MainActivity : ComponentActivity() {
   }
 
   private fun handleIncomingIntent(intent: Intent?, appContainer: com.cloudpulse.music.di.AppContainer) {
-    val dataUri = intent?.data ?: return
+    if (intent == null) return
+
+    // Handle "Share" (ACTION_SEND) links from YouTube app, YouTube Music, or browsers
+    if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/", ignoreCase = true) == true) {
+      val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+      val extractedUrl = ShareLinkResolver.extractFirstUrlFromSharedText(sharedText)
+      if (!extractedUrl.isNullOrBlank()) {
+        appContainer.offerSharedUrl(extractedUrl)
+      }
+      intent.removeExtra(Intent.EXTRA_TEXT)
+      intent.action = null
+      return
+    }
+
+    val dataUri = intent.data ?: return
     if (appContainer.googleDriveProvider.onOAuthRedirect(dataUri)) {
       // Prevent re-processing the same OAuth redirect on configuration changes
       intent.data = null

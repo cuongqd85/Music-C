@@ -11,6 +11,8 @@ data class LyricsSourceInfo(
   val displayOrigin: String
     get() = when (origin) {
       "studio_locked" -> "🔒 Studio"
+      "youtube_captions" -> "Phụ đề YouTube"
+      "youtube_captions_auto" -> "Phụ đề YouTube (Tự động)"
       "lrclib" -> "LRCLIB"
       "user_picked" -> "Đã chọn chuẩn"
       "ai_fingerprint" -> "AI / Sóng âm"

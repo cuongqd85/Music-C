@@ -181,6 +181,17 @@ function appendOrderTieBreaker(basePath) {
 function classifyLink(rawUrl) {
   const u = String(rawUrl || '').trim();
   const low = u.toLowerCase();
+  if (
+    low.includes('youtube.com') ||
+    low.includes('youtu.be') ||
+    low.includes('youtube-nocookie.com')
+  ) {
+    const hasVideoId = /[?&]v=[a-zA-Z0-9_-]{11}/.test(u) ||
+      /youtu\.be\/[a-zA-Z0-9_-]{11}/.test(u) ||
+      /\/(?:shorts|live|embed|v)\/[a-zA-Z0-9_-]{11}/.test(u);
+    const isPlaylist = low.includes('/playlist') || (!hasVideoId && /[?&]list=/.test(u));
+    return { host: 'YouTube', isFolder: isPlaylist, sourceType: isPlaylist ? 'playlist_url' : 'direct_url' };
+  }
   if (low.includes('drive.google.com')) {
     const isFolder = low.includes('/folders/') || low.includes('folderview');
     return { host: 'Google Drive', isFolder, sourceType: isFolder ? 'folder' : 'direct_url' };
@@ -3229,6 +3240,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const url = String(src.stream_url || '');
     if (url) return classifyLink(url).host;
     const path = String(src.remote_path || '').toLowerCase();
+    if (path.includes('youtube')) return 'YouTube';
     if (path.includes('google drive')) return 'Google Drive';
     if (path.includes('onedrive')) return 'OneDrive';
     if (path.includes('mega')) return 'MEGA';
@@ -3411,7 +3423,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const displayName = (lines.length === 1 && customName)
         ? customName
         : `Nguồn ${info.host} (${new Date().toLocaleDateString('vi-VN')}${lines.length > 1 ? ' #' + (idx + 1) : ''})`;
-      const inferredRemoteId = extractSharedDriveFolderIdPure({ streamUrl: url }) || null;
+      const ytPlaylistMatch = url.match(/[?&]list=([a-zA-Z0-9_-]+)/);
+      const ytVideoMatch = url.match(/[?&]v=([a-zA-Z0-9_-]{11})/) ||
+        url.match(/youtu\.be\/([a-zA-Z0-9_-]{11})/) ||
+        url.match(/\/(?:shorts|live|embed|v)\/([a-zA-Z0-9_-]{11})/);
+      const inferredRemoteId = extractSharedDriveFolderIdPure({ streamUrl: url }) ||
+        (info.host === 'YouTube' ? (info.isFolder ? ytPlaylistMatch?.[1] : ytVideoMatch?.[1]) : null) ||
+        null;
       return {
         id: makeUuid(),
         user_id: session.user.id,

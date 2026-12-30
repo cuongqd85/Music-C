@@ -17,6 +17,8 @@ enum class ShareLinkSource(val defaultArtist: String, val defaultAlbum: String) 
   MEGA_FOLDER("MEGA (Thư mục)", "MEGA Folder"),
   FSHARE_FILE("Fshare", "Fshare"),
   FSHARE_FOLDER("Fshare (Thư mục)", "Fshare Folder"),
+  YOUTUBE_VIDEO("YouTube", "YouTube"),
+  YOUTUBE_PLAYLIST("YouTube (Playlist)", "YouTube Playlist"),
   DIRECT_URL("Link trực tiếp", "Direct Stream")
 }
 
@@ -35,7 +37,8 @@ data class ResolvedShareLink(
       ShareLinkSource.DROPBOX_FOLDER,
       ShareLinkSource.MEDIAFIRE_FOLDER,
       ShareLinkSource.MEGA_FOLDER,
-      ShareLinkSource.FSHARE_FOLDER
+      ShareLinkSource.FSHARE_FOLDER,
+      ShareLinkSource.YOUTUBE_PLAYLIST
     )
 }
 
@@ -71,6 +74,10 @@ object ShareLinkResolver {
   private val FSHARE_FILE_REGEX = Regex("""/file/([A-Za-z0-9]{8,20})""", RegexOption.IGNORE_CASE)
   private val FSHARE_FOLDER_REGEX = Regex("""/folder/([A-Za-z0-9]{8,20})""", RegexOption.IGNORE_CASE)
 
+  private val YOUTUBE_VIDEO_ID_REGEX = Regex("""^[A-Za-z0-9_-]{11}$""")
+  private val YOUTUBE_PATH_VIDEO_REGEX = Regex("""^/(?:shorts|live|embed|v)/([A-Za-z0-9_-]{11})(?:[/?#]|$)""")
+  private val URL_IN_TEXT_REGEX = Regex("""https?://[^\s<>"'\]\)]+""", RegexOption.IGNORE_CASE)
+
   private val AUDIO_EXTENSIONS = setOf("mp3", "flac", "m4a", "ogg", "wav", "opus", "aac", "alac", "aiff", "aif", "ape", "mka", "weba", "amr", "wma")
 
   private val HTML_TITLE_REGEX = Regex("""<title>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
@@ -104,6 +111,7 @@ object ShareLinkResolver {
       isMediaFireHost(host) -> resolveMediaFire(cleanUrl, uri)
       isMegaHost(host) -> resolveMega(cleanUrl, uri)
       isFshareHost(host) -> resolveFshare(cleanUrl, uri)
+      isYouTubeHost(host) -> resolveYouTube(cleanUrl, uri, host)
       else -> ResolvedShareLink(
         originalUrl = cleanUrl,
         streamUrl = cleanUrl,
@@ -474,6 +482,72 @@ object ShareLinkResolver {
       )
     }
     throw IllegalArgumentException("Liên kết Fshare cần dạng fshare.vn/file/{mã} hoặc fshare.vn/folder/{mã}")
+  }
+
+  fun isYouTubeHost(host: String): Boolean {
+    val h = host.lowercase()
+    return h == "youtube.com" ||
+      h.endsWith(".youtube.com") ||
+      h == "youtu.be" ||
+      h.endsWith(".youtu.be") ||
+      h == "youtube-nocookie.com" ||
+      h.endsWith(".youtube-nocookie.com")
+  }
+
+  /**
+   * Extracts the first HTTP(S) URL from arbitrary shared text (e.g. from YouTube app Share sheet:
+   * `"Tên bài hát https://youtu.be/dQw4w9WgXcQ?si=..."`).
+   */
+  fun extractFirstUrlFromSharedText(sharedText: String?): String? {
+    if (sharedText.isNullOrBlank()) return null
+    val match = URL_IN_TEXT_REGEX.find(sharedText.trim())?.value ?: return null
+    return match.trimEnd('.', ',', ';', '!', '?', ')', ']', '"', '\'')
+  }
+
+  private fun resolveYouTube(originalUrl: String, uri: URI, host: String): ResolvedShareLink {
+    val path = uri.rawPath.orEmpty()
+    val query = parseQueryParams(uri.rawQuery)
+    val queryVideoId = query.firstOrNull { it.first.equals("v", ignoreCase = true) }?.second?.trim()
+    val queryListId = query.firstOrNull { it.first.equals("list", ignoreCase = true) }?.second?.trim()
+
+    val isPlaylistPath = path.equals("/playlist", ignoreCase = true) ||
+      path.startsWith("/playlist/", ignoreCase = true)
+
+    // Explicit playlist link (youtube.com/playlist?list=... or music.youtube.com/playlist?list=...)
+    if (isPlaylistPath || (queryVideoId.isNullOrBlank() && !queryListId.isNullOrBlank())) {
+      require(!queryListId.isNullOrBlank()) { "Liên kết Playlist YouTube bị thiếu mã danh sách phát (list=...)." }
+      val canonicalPlaylistUrl = "https://www.youtube.com/playlist?list=$queryListId"
+      return ResolvedShareLink(
+        originalUrl = canonicalPlaylistUrl,
+        streamUrl = canonicalPlaylistUrl,
+        source = ShareLinkSource.YOUTUBE_PLAYLIST,
+        remoteFileId = queryListId,
+        suggestedTitle = "Playlist YouTube"
+      )
+    }
+
+    // Short link: https://youtu.be/<videoId>
+    val videoId: String? = when {
+      host == "youtu.be" || host.endsWith(".youtu.be") -> {
+        path.trim('/').substringBefore('/').takeIf { YOUTUBE_VIDEO_ID_REGEX.matches(it) }
+      }
+      !queryVideoId.isNullOrBlank() && YOUTUBE_VIDEO_ID_REGEX.matches(queryVideoId) -> queryVideoId
+      else -> YOUTUBE_PATH_VIDEO_REGEX.find(path)?.groupValues?.getOrNull(1)
+    }
+
+    require(!videoId.isNullOrBlank()) {
+      "Không tìm thấy mã video YouTube hợp lệ. Hỗ trợ link youtube.com/watch?v=..., youtu.be/..., music.youtube.com hoặc youtube.com/playlist?list=..."
+    }
+
+    val canonicalVideoUrl = "https://www.youtube.com/watch?v=$videoId"
+    return ResolvedShareLink(
+      originalUrl = canonicalVideoUrl,
+      streamUrl = YouTubeUriCodec.buildVideoUri(videoId),
+      source = ShareLinkSource.YOUTUBE_VIDEO,
+      remoteFileId = videoId,
+      extraKey = queryListId?.takeIf { it.isNotBlank() },
+      suggestedTitle = "YouTube ($videoId)"
+    )
   }
 
   private fun parseQueryParams(rawQuery: String?): List<Pair<String, String>> {

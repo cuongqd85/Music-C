@@ -246,6 +246,7 @@ fun CloudPulseApp(appContainer: AppContainer) {
   val googleDriveProvider = appContainer.googleDriveProvider
   val multiHostCloudProvider = appContainer.multiHostCloudProvider
   val megaPublicProvider = appContainer.megaPublicProvider
+  val youTubeProvider = appContainer.youTubeProvider
   val appUpdateManager = appContainer.appUpdateManager
   val scope = rememberCoroutineScope()
   val snackbarHostState = remember { SnackbarHostState() }
@@ -312,6 +313,47 @@ fun CloudPulseApp(appContainer: AppContainer) {
   var rescanAllProgressText by remember { mutableStateOf<String?>(null) }
   var rescanAllSummary by remember { mutableStateOf<RescanAllSummary?>(null) }
   var editingBrokenSource by remember { mutableStateOf<SavedSourceEntity?>(null) }
+  var importingSharedUrlLabel by remember { mutableStateOf<String?>(null) }
+  val pendingSharedUrl by appContainer.pendingSharedUrl.collectAsStateWithLifecycle()
+
+  LaunchedEffect(pendingSharedUrl) {
+    val sharedUrl = pendingSharedUrl ?: return@LaunchedEffect
+    appContainer.consumePendingSharedUrl()
+    val preview = ShareLinkResolver.resolve(sharedUrl).getOrNull()
+    importingSharedUrlLabel = when (preview?.source) {
+      ShareLinkSource.YOUTUBE_PLAYLIST -> "Đang nhập Playlist YouTube..."
+      ShareLinkSource.YOUTUBE_VIDEO -> "Đang lấy âm thanh YouTube chất lượng cao nhất..."
+      else -> "Đang xử lý liên kết chia sẻ..."
+    }
+    libraryRepo.addSharedLinkOrFolder(
+      rawUrl = sharedUrl,
+      customTitle = "",
+      customArtist = "",
+      googleDriveProvider = googleDriveProvider,
+      multiHostCloudProvider = multiHostCloudProvider,
+      megaPublicProvider = megaPublicProvider,
+      youTubeProvider = youTubeProvider
+    ).onSuccess { outcome ->
+      importingSharedUrlLabel = null
+      if (outcome.tracks.isNotEmpty() && outcome.autoPlay) {
+        playbackController.playTracks(outcome.tracks, 0)
+        if (!outcome.isFolder) {
+          showFullPlayer = true
+        }
+      }
+      if (outcome.isFolder) {
+        selectedTab = AppTab.LIBRARY
+        libraryFilter = LibraryFilter.ALBUMS
+        selectedAlbumKey = if (outcome.albumCount == 1) outcome.sourceTitle.trim().lowercase() else null
+      }
+      val msg = outcome.notice?.let { "\"${outcome.sourceTitle}\" — $it" }
+        ?: "Đã thêm và phát \"${outcome.sourceTitle}\" (${outcome.providerName})"
+      snackbarHostState.showSnackbar(msg)
+    }.onFailure { err ->
+      importingSharedUrlLabel = null
+      snackbarHostState.showSnackbar(err.localizedMessage ?: "Không thể mở liên kết được chia sẻ")
+    }
+  }
 
   fun refreshLocalSecretSummaries() {
     aiKeyConfigured = aiLyricsService.isConfigured()
@@ -338,7 +380,8 @@ fun CloudPulseApp(appContainer: AppContainer) {
                 sources = pendingSources,
                 googleDriveProvider = googleDriveProvider,
                 multiHostCloudProvider = multiHostCloudProvider,
-                megaPublicProvider = megaPublicProvider
+                megaPublicProvider = megaPublicProvider,
+                youTubeProvider = youTubeProvider
               )
               if (scannedCount > 0) {
                 scannedMsg = " • Đã tự quét $scannedCount nguồn mới ($addedTracks bài)"
@@ -376,7 +419,8 @@ fun CloudPulseApp(appContainer: AppContainer) {
                 sources = pendingSources,
                 googleDriveProvider = googleDriveProvider,
                 multiHostCloudProvider = multiHostCloudProvider,
-                megaPublicProvider = megaPublicProvider
+                megaPublicProvider = megaPublicProvider,
+                youTubeProvider = youTubeProvider
               )
               if (scannedCount > 0) {
                 scannedMsg = " • Quét $scannedCount nguồn mới ($addedTracks bài)"
@@ -825,7 +869,8 @@ fun CloudPulseApp(appContainer: AppContainer) {
                   album = album,
                   googleDriveProvider = googleDriveProvider,
                   multiHostCloudProvider = multiHostCloudProvider,
-                  megaPublicProvider = megaPublicProvider
+                  megaPublicProvider = megaPublicProvider,
+                  youTubeProvider = youTubeProvider
                 ).onSuccess { outcome ->
                   val msg = if (outcome.newTracksAdded > 0) {
                     "Đã quét lại \"${album.name}\": cập nhật +${outcome.newTracksAdded} bài hát mới (tổng ${outcome.totalTracks} bài)"
@@ -999,6 +1044,7 @@ fun CloudPulseApp(appContainer: AppContainer) {
                   googleDriveProvider = googleDriveProvider,
                   multiHostCloudProvider = multiHostCloudProvider,
                   megaPublicProvider = megaPublicProvider,
+                  youTubeProvider = youTubeProvider,
                   onProgress = { current, total, name ->
                     rescanAllProgressText = "Đang quét ($current/$total): $name"
                   }
@@ -1028,7 +1074,8 @@ fun CloudPulseApp(appContainer: AppContainer) {
                   source = source,
                   googleDriveProvider = googleDriveProvider,
                   multiHostCloudProvider = multiHostCloudProvider,
-                  megaPublicProvider = megaPublicProvider
+                  megaPublicProvider = megaPublicProvider,
+                  youTubeProvider = youTubeProvider
                 ).onSuccess { outcome ->
                   val msg = if (outcome.newTracksAdded > 0) {
                     "Đã quét lại \"${outcome.sourceName}\": +${outcome.newTracksAdded} bài hát mới (tổng ${outcome.totalTracks} bài)"
@@ -2302,7 +2349,8 @@ fun CloudPulseApp(appContainer: AppContainer) {
                   newDisplayName = newNameText,
                   googleDriveProvider = googleDriveProvider,
                   multiHostCloudProvider = multiHostCloudProvider,
-                  megaPublicProvider = megaPublicProvider
+                  megaPublicProvider = megaPublicProvider,
+                  youTubeProvider = youTubeProvider
                 ).onSuccess { outcome ->
                   editingBrokenSource = null
                   rescanAllSummary = rescanAllSummary?.let { cur ->
@@ -2390,18 +2438,16 @@ fun CloudPulseApp(appContainer: AppContainer) {
               googleDriveProvider = googleDriveProvider,
               multiHostCloudProvider = multiHostCloudProvider,
               megaPublicProvider = megaPublicProvider,
+              youTubeProvider = youTubeProvider,
               mergeSubfoldersIntoParentAlbum = mergeParentAlbum
             )
               .onSuccess { outcome ->
                 isAddingLink = false
                 showAddUrlDialog = false
-                if (outcome.tracks.isNotEmpty() && outcome.notice == null) {
+                if (outcome.tracks.isNotEmpty() && outcome.autoPlay) {
                   playbackController.playTracks(outcome.tracks, 0)
                 }
                 val msg = outcome.notice ?: if (outcome.isFolder) {
-                  selectedTab = AppTab.LIBRARY
-                  libraryFilter = LibraryFilter.ALBUMS
-                  selectedAlbumKey = if (outcome.albumCount == 1) outcome.sourceTitle.trim().lowercase() else null
                   if (outcome.albumCount > 1) {
                     "Đã lưu ${outcome.albumCount} Album (${outcome.tracks.size} bài hát) từ ${outcome.providerName} và bắt đầu phát"
                   } else {
@@ -2410,7 +2456,7 @@ fun CloudPulseApp(appContainer: AppContainer) {
                 } else {
                   "Đã lưu và đang phát \"${outcome.sourceTitle}\" (${outcome.providerName})"
                 }
-                if (outcome.isFolder && outcome.notice != null) {
+                if (outcome.isFolder) {
                   selectedTab = AppTab.LIBRARY
                   libraryFilter = LibraryFilter.ALBUMS
                   selectedAlbumKey = if (outcome.albumCount == 1) outcome.sourceTitle.trim().lowercase() else null
@@ -2423,6 +2469,23 @@ fun CloudPulseApp(appContainer: AppContainer) {
               }
           }
         }
+      )
+    }
+
+    importingSharedUrlLabel?.let { statusText ->
+      AlertDialog(
+        onDismissRequest = {},
+        title = { Text("Đang mở liên kết chia sẻ") },
+        text = {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+          ) {
+            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+            Text(statusText, style = MaterialTheme.typography.bodyMedium)
+          }
+        },
+        confirmButton = {}
       )
     }
 
@@ -3701,6 +3764,7 @@ private fun SourcesTab(
           .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {
+        AssistChip(onClick = onAddDirectUrl, label = { Text("YouTube (Video & Playlist)") })
         AssistChip(onClick = onAddDirectUrl, label = { Text("Drive / OneDrive / MEGA") })
         AssistChip(onClick = onAddDirectUrl, label = { Text("MediaFire / Fshare / Dropbox") })
         AssistChip(onClick = onSeedDemoStreams, label = { Text("+ 3 link mẫu HTTPS") })
@@ -5046,14 +5110,14 @@ private fun AddDirectUrlDialog(
         OutlinedTextField(
           value = url,
           onValueChange = { url = it },
-          label = { Text("Dán link file/thư mục Cloud hoặc URL nhạc") },
-          placeholder = { Text("Drive, OneDrive, MEGA, MediaFire, Fshare, Dropbox...") },
+          label = { Text("Dán link YouTube, Cloud hoặc URL nhạc") },
+          placeholder = { Text("YouTube, Drive, OneDrive, MEGA, MediaFire, Fshare...") },
           singleLine = true,
           enabled = !isSubmitting,
           modifier = Modifier.fillMaxWidth()
         )
         Text(
-          text = "Hỗ trợ quét cả thư mục thành Album: Google Drive • OneDrive • MEGA • MediaFire • Fshare (VIP) • file Dropbox & HTTPS",
+          text = "Hỗ trợ: YouTube (Video & Playlist) • Google Drive • OneDrive • MEGA • MediaFire • Fshare (VIP) • Dropbox & HTTPS",
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -5113,6 +5177,16 @@ private fun AddDirectUrlDialog(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.primary
           )
+          ShareLinkSource.YOUTUBE_VIDEO -> Text(
+            text = "✓ Đã nhận diện video YouTube — tự chọn luồng âm thanh chất lượng cao nhất (Opus/AAC) & ưu tiên lấy phụ đề đồng bộ làm lời bài hát.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary
+          )
+          ShareLinkSource.YOUTUBE_PLAYLIST -> Text(
+            text = "✓ Đã nhận diện Playlist YouTube — tự nhập danh sách thành 1 Album riêng, hỗ trợ phát chất lượng cao & tải Offline.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary
+          )
           else -> Unit
         }
         OutlinedTextField(
@@ -5136,7 +5210,7 @@ private fun AddDirectUrlDialog(
           enabled = !isSubmitting,
           modifier = Modifier.fillMaxWidth()
         )
-        if (resolvedPreview?.isFolder == true) {
+        if (resolvedPreview?.isFolder == true && resolvedPreview.source != ShareLinkSource.YOUTUBE_PLAYLIST) {
           Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier

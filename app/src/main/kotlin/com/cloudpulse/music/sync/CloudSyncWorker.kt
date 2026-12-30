@@ -30,7 +30,8 @@ class CloudSyncWorker(
                 sources = pendingSources,
                 googleDriveProvider = app.appContainer.googleDriveProvider,
                 multiHostCloudProvider = app.appContainer.multiHostCloudProvider,
-                megaPublicProvider = app.appContainer.megaPublicProvider
+                megaPublicProvider = app.appContainer.megaPublicProvider,
+                youTubeProvider = app.appContainer.youTubeProvider
               )
               if (scannedCount > 0) {
                 syncManager.pushLightweightTracksIndexIfSignedIn()

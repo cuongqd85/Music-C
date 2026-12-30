@@ -9,6 +9,8 @@ import com.cloudpulse.music.cloud.MegaFileKeySpec
 import com.cloudpulse.music.cloud.MegaPublicProvider
 import com.cloudpulse.music.cloud.MultiHostCloudProvider
 import com.cloudpulse.music.cloud.MultiHostUriCodec
+import com.cloudpulse.music.cloud.YouTubeProvider
+import com.cloudpulse.music.cloud.YouTubeUriCodec
 import com.cloudpulse.music.data.artwork.ArtworkExtractor
 import com.cloudpulse.music.data.local.TrackEntity
 import com.cloudpulse.music.domain.lyrics.LyricsMatcher
@@ -44,6 +46,7 @@ class OfflineDownloadWorker(
     val googleDriveProvider = container.googleDriveProvider
     val multiHostCloudProvider = container.multiHostCloudProvider
     val megaPublicProvider = container.megaPublicProvider
+    val youTubeProvider = container.youTubeProvider
 
     val track = trackDao.getById(trackId) ?: return@withContext Result.failure()
     if (track.provider == CloudProviderType.LOCAL.dbValue) {
@@ -93,7 +96,8 @@ class OfflineDownloadWorker(
         okHttpClient = okHttpClient,
         googleDriveProvider = googleDriveProvider,
         multiHostCloudProvider = multiHostCloudProvider,
-        megaPublicProvider = megaPublicProvider
+        megaPublicProvider = megaPublicProvider,
+        youTubeProvider = youTubeProvider
       )
       val megaSpec = resolvedDownload.megaKeySpec
       resolvedDownload.response.use { res ->
@@ -235,7 +239,8 @@ class OfflineDownloadWorker(
     okHttpClient: okhttp3.OkHttpClient,
     googleDriveProvider: com.cloudpulse.music.cloud.GoogleDriveProvider,
     multiHostCloudProvider: MultiHostCloudProvider,
-    megaPublicProvider: MegaPublicProvider
+    megaPublicProvider: MegaPublicProvider,
+    youTubeProvider: YouTubeProvider
   ): ResolvedDownloadResponse {
     val accountId = track.cloudAccountId
     val isAuthGoogleDrive =
@@ -274,6 +279,19 @@ class OfflineDownloadWorker(
     }
 
     val remote = track.remoteFileId
+    if (YouTubeUriCodec.isYouTubeUri(remote)) {
+      val videoId = YouTubeUriCodec.parseVideoId(remote)
+        ?: throw IOException("URI YouTube không hợp lệ.")
+      val streamReq = youTubeProvider.resolveAudioStreamRequest(videoId, forceRefresh = true).getOrThrow()
+      val req = Request.Builder()
+        .url(streamReq.url)
+        .header("User-Agent", USER_AGENT)
+        .apply { streamReq.headers.forEach { (k, v) -> header(k, v) } }
+        .get()
+        .build()
+      return ResolvedDownloadResponse(okHttpClient.newCall(req).execute())
+    }
+
     MultiHostUriCodec.parseMegaUri(remote)?.let { parsedMega ->
       val keySpec = MegaCrypto.unpackFileKeyFromBase64(parsedMega.fileKeyB64)
       val directUrl = megaPublicProvider.resolveTempDownloadUrl(
@@ -328,6 +346,7 @@ class OfflineDownloadWorker(
         "audio/flac", "audio/x-flac" -> return "flac"
         "audio/mp4", "audio/m4a", "audio/x-m4a" -> return "m4a"
         "audio/ogg", "application/ogg" -> return "ogg"
+        "audio/webm", "video/webm" -> return "webm"
         "audio/opus" -> return "opus"
         "audio/wav", "audio/x-wav", "audio/wave" -> return "wav"
         "audio/aac", "audio/aacp" -> return "aac"
@@ -335,7 +354,7 @@ class OfflineDownloadWorker(
         "audio/x-ape", "audio/ape" -> return "ape"
       }
 
-      val supported = setOf("mp3", "flac", "m4a", "ogg", "wav", "opus", "aac", "ape")
+      val supported = setOf("mp3", "flac", "m4a", "ogg", "webm", "wav", "opus", "aac", "ape")
       val urlPath = url.substringBefore('?').substringBefore('#')
       val urlExt = urlPath.substringAfterLast('.', "").lowercase()
       if (urlExt in supported) return urlExt

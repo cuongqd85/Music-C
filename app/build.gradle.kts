@@ -40,8 +40,8 @@ android {
     applicationId = "com.cloudpulse.music"
     minSdk = 26
     targetSdk = 36
-    versionCode = 51
-    versionName = "2.5.2"
+    versionCode = 52
+    versionName = "2.6.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     manifestPlaceholders["googleOAuthRedirectScheme"] = googleOAuthRedirectScheme
@@ -97,6 +97,7 @@ android {
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
+    isCoreLibraryDesugaringEnabled = true
   }
 
   buildFeatures {
@@ -165,6 +166,8 @@ dependencies {
   implementation(libs.okhttp.logging)
   implementation(libs.coil.compose)
   implementation(libs.play.services.auth)
+  implementation(libs.newpipe.extractor)
+  coreLibraryDesugaring(libs.desugar.jdk.libs.nio)
 
   // Supabase Auth & Postgrest
   implementation(platform(libs.supabase.bom))

@@ -70,6 +70,12 @@
                     android:scheme="com.cloudpulse.music"
                     android:host="auth-callback" />
             </intent-filter>
+            <!-- Receive shared YouTube / Cloud music links from YouTube app or browsers -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
 
         <provider

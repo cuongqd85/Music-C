@@ -147,6 +147,7 @@ fun MusicCTvApp(
   val googleDriveProvider = appContainer.googleDriveProvider
   val multiHostCloudProvider = appContainer.multiHostCloudProvider
   val megaPublicProvider = appContainer.megaPublicProvider
+  val youTubeProvider = appContainer.youTubeProvider
   val appUpdateManager = appContainer.appUpdateManager
   val scope = rememberCoroutineScope()
   val snackbarHostState = remember { SnackbarHostState() }
@@ -333,7 +334,8 @@ fun MusicCTvApp(
                 sources = pending,
                 googleDriveProvider = googleDriveProvider,
                 multiHostCloudProvider = multiHostCloudProvider,
-                megaPublicProvider = megaPublicProvider
+                megaPublicProvider = megaPublicProvider,
+                youTubeProvider = youTubeProvider
               )
               if (scannedCount > 0) {
                 scanText = " • Quét $scannedCount nguồn ($addedTracks bài)"
@@ -367,7 +369,8 @@ fun MusicCTvApp(
                 sources = pending,
                 googleDriveProvider = googleDriveProvider,
                 multiHostCloudProvider = multiHostCloudProvider,
-                megaPublicProvider = megaPublicProvider
+                megaPublicProvider = megaPublicProvider,
+                youTubeProvider = youTubeProvider
               )
               if (scannedCount > 0) {
                 scanText = " • Quét $scannedCount nguồn mới ($addedTracks bài)"
@@ -770,7 +773,8 @@ fun MusicCTvApp(
                       source = src,
                       googleDriveProvider = googleDriveProvider,
                       multiHostCloudProvider = multiHostCloudProvider,
-                      megaPublicProvider = megaPublicProvider
+                      megaPublicProvider = megaPublicProvider,
+                      youTubeProvider = youTubeProvider
                     ).onSuccess { outcome ->
                       rescanned++
                       totalAdded += outcome.newTracksAdded
@@ -835,7 +839,8 @@ fun MusicCTvApp(
                       album = detail,
                       googleDriveProvider = googleDriveProvider,
                       multiHostCloudProvider = multiHostCloudProvider,
-                      megaPublicProvider = megaPublicProvider
+                      megaPublicProvider = megaPublicProvider,
+                      youTubeProvider = youTubeProvider
                     ).onSuccess { outcome ->
                       snackbarHostState.showSnackbar(
                         "Quét lại \"${outcome.sourceName}\": ${outcome.totalTracks} bài (+${outcome.newTracksAdded} mới)"
@@ -1000,7 +1005,8 @@ fun MusicCTvApp(
                     sources = savedSources,
                     googleDriveProvider = googleDriveProvider,
                     multiHostCloudProvider = multiHostCloudProvider,
-                    megaPublicProvider = megaPublicProvider
+                    megaPublicProvider = megaPublicProvider,
+                    youTubeProvider = youTubeProvider
                   )
                   isRescanning = false
                   val badCount = summary.problematicItems.size
