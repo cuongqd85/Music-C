@@ -1,6 +1,8 @@
 package com.cloudpulse.music.ui.player
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -56,6 +59,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -69,6 +73,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -269,6 +274,15 @@ fun FullPlayerScreen(
     Column(
       modifier = Modifier
         .fillMaxSize()
+        .background(
+          Brush.verticalGradient(
+            colors = listOf(
+              MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f),
+              MaterialTheme.colorScheme.background,
+              MaterialTheme.colorScheme.background
+            )
+          )
+        )
         .statusBarsPadding()
         .navigationBarsPadding()
         .padding(horizontal = 24.dp, vertical = 12.dp),
@@ -280,7 +294,10 @@ fun FullPlayerScreen(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
       ) {
-        IconButton(onClick = onDismiss) {
+        IconButton(
+          onClick = onDismiss,
+          modifier = Modifier.size(48.dp)
+        ) {
           Icon(
             imageVector = Icons.Rounded.KeyboardArrowDown,
             contentDescription = "Thu gọn",
@@ -303,14 +320,20 @@ fun FullPlayerScreen(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-          IconButton(onClick = onOpenQueue) {
+          IconButton(
+            onClick = onOpenQueue,
+            modifier = Modifier.size(48.dp)
+          ) {
             Icon(
               imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
               contentDescription = "Hàng đợi (${state.queue.size})"
             )
           }
           Box {
-            IconButton(onClick = { showMoreMenu = true }) {
+            IconButton(
+              onClick = { showMoreMenu = true },
+              modifier = Modifier.size(48.dp)
+            ) {
               Icon(
                 imageVector = Icons.Rounded.MoreVert,
                 contentDescription = "Thêm tùy chọn"
@@ -411,13 +434,22 @@ fun FullPlayerScreen(
               modifier = Modifier.fillMaxSize(),
               contentAlignment = Alignment.Center
             ) {
-              TrackArtworkBox(
-                artworkUrl = track.artworkUrl,
+              Surface(
                 modifier = Modifier
-                  .fillMaxWidth(0.84f)
+                  .fillMaxWidth(0.86f)
                   .aspectRatio(1f),
-                cornerRadiusDp = 24
-              )
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)),
+                tonalElevation = 4.dp
+              ) {
+                TrackArtworkBox(
+                  artworkUrl = track.artworkUrl,
+                  modifier = Modifier.fillMaxSize(),
+                  cornerRadiusDp = 24,
+                  decodeSizePx = 720
+                )
+              }
             }
           }
 
@@ -487,11 +519,14 @@ fun FullPlayerScreen(
             )
           }
           if (onToggleFavorite != null) {
-            IconButton(onClick = onToggleFavorite) {
+            IconButton(
+              onClick = onToggleFavorite,
+              modifier = Modifier.size(48.dp)
+            ) {
               Icon(
                 imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                 contentDescription = if (isFavorite) "Bỏ yêu thích" else "Yêu thích",
-                tint = if (isFavorite) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (isFavorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(26.dp)
               )
             }
@@ -518,10 +553,18 @@ fun FullPlayerScreen(
             Surface(
               shape = MaterialTheme.shapes.small,
               color = if (audioBadge?.isLossless == true) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
               } else {
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-              }
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+              },
+              border = BorderStroke(
+                width = 1.dp,
+                color = if (audioBadge?.isLossless == true) {
+                  MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                } else {
+                  MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                }
+              )
             ) {
               Text(
                 text = audioSpecLine,
@@ -534,7 +577,7 @@ fun FullPlayerScreen(
                 },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
               )
             }
           }
@@ -555,6 +598,11 @@ fun FullPlayerScreen(
           isDragging = false
         },
         valueRange = 0f..safeDurationMs.toFloat(),
+        colors = SliderDefaults.colors(
+          thumbColor = MaterialTheme.colorScheme.primary,
+          activeTrackColor = MaterialTheme.colorScheme.primary,
+          inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
+        ),
         modifier = Modifier.fillMaxWidth()
       )
 
@@ -582,7 +630,10 @@ fun FullPlayerScreen(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
       ) {
-        IconButton(onClick = onToggleShuffle) {
+        IconButton(
+          onClick = onToggleShuffle,
+          modifier = Modifier.size(48.dp)
+        ) {
           Icon(
             imageVector = Icons.Rounded.Shuffle,
             contentDescription = "Phát ngẫu nhiên",
@@ -594,7 +645,10 @@ fun FullPlayerScreen(
           )
         }
 
-        IconButton(onClick = onSkipPrevious) {
+        IconButton(
+          onClick = onSkipPrevious,
+          modifier = Modifier.size(56.dp)
+        ) {
           Icon(
             imageVector = Icons.Rounded.SkipPrevious,
             contentDescription = "Bài trước",
@@ -626,7 +680,10 @@ fun FullPlayerScreen(
           }
         }
 
-        IconButton(onClick = onSkipNext) {
+        IconButton(
+          onClick = onSkipNext,
+          modifier = Modifier.size(56.dp)
+        ) {
           Icon(
             imageVector = Icons.Rounded.SkipNext,
             contentDescription = "Bài tiếp theo",
@@ -634,7 +691,10 @@ fun FullPlayerScreen(
           )
         }
 
-        IconButton(onClick = onCycleRepeat) {
+        IconButton(
+          onClick = onCycleRepeat,
+          modifier = Modifier.size(48.dp)
+        ) {
           val repeatIcon = if (state.repeatMode == RepeatMode.ONE) {
             Icons.Rounded.RepeatOne
           } else {

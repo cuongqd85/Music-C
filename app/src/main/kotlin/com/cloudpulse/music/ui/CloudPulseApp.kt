@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -2823,28 +2824,45 @@ private fun HomeTab(
     if (trackCount == 0) {
       // First-time onboarding card (auto-hides once user has music)
       item {
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(18.dp),
+          colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.52f)
+          ),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        ) {
           Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
           ) {
             Text(
               text = "Bắt đầu nghe ngay",
               style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.SemiBold
+              fontWeight = FontWeight.Bold
             )
             Text(
               text = "Dán link YouTube, Google Drive, MEGA, OneDrive… hoặc quét nhạc có sẵn trên máy.",
-              style = MaterialTheme.typography.bodySmall,
+              style = MaterialTheme.typography.bodyMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              Button(onClick = onAddDirectUrl, modifier = Modifier.weight(1f)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+              Button(
+                onClick = onAddDirectUrl,
+                modifier = Modifier
+                  .weight(1f)
+                  .heightIn(min = 48.dp)
+              ) {
                 Icon(Icons.Rounded.AddLink, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Thêm Link")
               }
-              FilledTonalButton(onClick = onScanLocal, modifier = Modifier.weight(1f)) {
+              FilledTonalButton(
+                onClick = onScanLocal,
+                modifier = Modifier
+                  .weight(1f)
+                  .heightIn(min = 48.dp)
+              ) {
                 Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Quét máy")
@@ -2865,8 +2883,10 @@ private fun HomeTab(
         ) {
           FilledTonalButton(
             onClick = onAddDirectUrl,
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+            modifier = Modifier
+              .weight(1f)
+              .heightIn(min = 48.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
           ) {
             Icon(Icons.Rounded.AddLink, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
@@ -2874,8 +2894,10 @@ private fun HomeTab(
           }
           FilledTonalButton(
             onClick = onOpenFavorites,
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+            modifier = Modifier
+              .weight(1f)
+              .heightIn(min = 48.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
           ) {
             Icon(Icons.Rounded.Favorite, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
@@ -2883,9 +2905,10 @@ private fun HomeTab(
           }
           OutlinedButton(
             onClick = onScanLocal,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+            modifier = Modifier.heightIn(min = 48.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
           ) {
-            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(Icons.Rounded.FolderOpen, contentDescription = "Quét máy", modifier = Modifier.size(20.dp))
           }
         }
       }
@@ -4884,13 +4907,18 @@ private fun TrackRowItem(
       .clickable(onClick = onClick),
     shape = RoundedCornerShape(14.dp),
     color = if (isPlayingTrack) {
-      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f)
     } else {
-      MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f)
+      MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
     },
-    border = if (isPlayingTrack) {
-      BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
-    } else null
+    border = BorderStroke(
+      width = 1.dp,
+      color = if (isPlayingTrack) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+      } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+      }
+    )
   ) {
     Row(
       modifier = Modifier
@@ -4965,7 +4993,7 @@ private fun TrackRowItem(
 
       IconButton(
         onClick = onToggleFavorite,
-        modifier = Modifier.size(38.dp)
+        modifier = Modifier.size(44.dp)
       ) {
         Icon(
           imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -4978,7 +5006,7 @@ private fun TrackRowItem(
       Box {
         IconButton(
           onClick = { menuExpanded = true },
-          modifier = Modifier.size(36.dp)
+          modifier = Modifier.size(44.dp)
         ) {
           Icon(
             imageVector = Icons.Rounded.MoreVert,
@@ -5309,16 +5337,19 @@ private fun CompactStatPill(
   onClick: () -> Unit
 ) {
   Surface(
-    modifier = modifier.clickable(onClick = onClick),
+    modifier = modifier
+      .heightIn(min = 74.dp)
+      .clickable(onClick = onClick),
     shape = RoundedCornerShape(14.dp),
-    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
   ) {
     Column(
       modifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 8.dp, vertical = 10.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(2.dp)
+      verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
       Icon(
         imageVector = icon,

@@ -118,19 +118,20 @@ fun TvSearchScreen(
   Column(
     modifier = modifier
       .fillMaxSize()
-      .padding(start = 18.dp, end = 24.dp, top = 14.dp, bottom = 12.dp),
+      .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp)
   ) {
     Text(
       text = "Tìm kiếm Nhạc & Album",
-      style = MaterialTheme.typography.headlineSmall,
+      fontSize = 26.sp,
+      lineHeight = 32.sp,
       fontWeight = FontWeight.Bold
     )
 
     // Voice Search button + Text field + Clear
     Row(
       modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
       TvActionButton(
@@ -146,17 +147,18 @@ fun TvSearchScreen(
           }
         },
         primary = true,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)
       ) {
-        Icon(Icons.Rounded.Mic, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
-        Text("Giọng nói", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        Icon(Icons.Rounded.Mic, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(22.dp))
+        Text("Giọng nói", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
       }
 
       OutlinedTextField(
         value = query,
         onValueChange = { query = it },
         singleLine = true,
-        placeholder = { Text("Nhập tên bài hát, ca sĩ hoặc album...") },
+        textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp),
+        placeholder = { Text("Nhập tên bài hát, ca sĩ hoặc album...", fontSize = 18.sp) },
         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier.weight(1f)
@@ -165,25 +167,25 @@ fun TvSearchScreen(
       if (query.isNotBlank()) {
         TvActionButton(
           onClick = { query = "" },
-          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+          contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp)
         ) {
-          Icon(Icons.Rounded.Clear, contentDescription = "Xóa", modifier = Modifier.size(18.dp))
-          Text("Xóa", fontSize = 14.sp)
+          Icon(Icons.Rounded.Clear, contentDescription = "Xóa", modifier = Modifier.size(20.dp))
+          Text("Xóa", fontSize = 18.sp)
         }
       }
     }
 
     // Filter chips
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
       TvSearchFilter.entries.forEach { option ->
         TvActionButton(
           onClick = { filter = option },
           selected = filter == option,
-          contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp)
+          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
         ) {
           Text(
             text = option.label,
-            fontSize = 13.sp,
+            fontSize = 18.sp,
             fontWeight = if (filter == option) FontWeight.Bold else FontWeight.Medium
           )
         }
@@ -194,7 +196,7 @@ fun TvSearchScreen(
       Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text(
           text = "Không tìm thấy kết quả khớp với \"$query\".",
-          style = MaterialTheme.typography.titleMedium,
+          fontSize = 20.sp,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
       }
@@ -209,11 +211,11 @@ fun TvSearchScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
               Text(
                 text = "Album (${matchedAlbums.size}) • OK: Mở • ▶: Phát ngay",
-                style = MaterialTheme.typography.titleMedium,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
               )
               LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
               ) {
                 items(matchedAlbums, key = { "salb_${it.key}" }) { album ->
@@ -232,7 +234,7 @@ fun TvSearchScreen(
           item(key = "search_tracks_header") {
             Text(
               text = "Bài hát (${matchedTracks.size})",
-              style = MaterialTheme.typography.titleMedium,
+              fontSize = 20.sp,
               fontWeight = FontWeight.Bold
             )
           }

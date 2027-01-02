@@ -122,12 +122,13 @@ fun TvSettingsScreen(
   Column(
     modifier = modifier
       .fillMaxSize()
-      .padding(start = 18.dp, end = 24.dp, top = 14.dp, bottom = 14.dp),
+      .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp)
   ) {
     Text(
       text = "Cài đặt Music-C Android TV",
-      style = MaterialTheme.typography.headlineSmall,
+      fontSize = 26.sp,
+      lineHeight = 32.sp,
       fontWeight = FontWeight.Bold
     )
 
@@ -140,7 +141,7 @@ fun TvSettingsScreen(
       // ================= LEFT MASTER COLUMN (5 categories) =================
       Column(
         modifier = Modifier
-          .width(236.dp)
+          .width(264.dp)
           .fillMaxHeight(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
       ) {
@@ -164,19 +165,19 @@ fun TvSettingsScreen(
             Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 13.dp),
+                .padding(horizontal = 14.dp, vertical = 14.dp),
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(10.dp)
+              horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
               Icon(
                 imageVector = cat.icon,
                 contentDescription = null,
                 tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(22.dp)
               )
               Text(
                 text = cat.title,
-                style = MaterialTheme.typography.titleSmall,
+                fontSize = 18.sp,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                 color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
               )
@@ -188,8 +189,8 @@ fun TvSettingsScreen(
 
         if (isPreviewMode) {
           TvActionButton(onClick = onExitPreviewMode, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, modifier = Modifier.size(18.dp))
-            Text("Về giao diện Điện thoại", fontSize = 13.sp)
+            Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, modifier = Modifier.size(20.dp))
+            Text("Về giao diện Điện thoại", fontSize = 18.sp)
           }
         }
       }
@@ -214,29 +215,29 @@ fun TvSettingsScreen(
                   shape = RoundedCornerShape(12.dp),
                   color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
                 ) {
-                  Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                       text = "Audio Signal Path thực tế:",
-                      style = MaterialTheme.typography.labelMedium,
+                      fontSize = 16.sp,
                       color = MaterialTheme.colorScheme.primary,
                       fontWeight = FontWeight.Bold
                     )
                     Text(
                       text = eqState.signalPath.compactLine(),
-                      style = MaterialTheme.typography.bodyMedium,
+                      fontSize = 18.sp,
                       fontWeight = FontWeight.SemiBold
                     )
                     if (!eqState.signalPath.advisoryNote.isNullOrBlank()) {
                       Text(
                         text = "💡 ${eqState.signalPath.advisoryNote}",
-                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 16.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                       )
                     }
                   }
                 }
 
-                Text("Chế độ xuất âm thanh (riêng cho ${eqState.activeDevice.routeType.label}):", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Text("Chế độ xuất âm thanh (riêng cho ${eqState.activeDevice.routeType.label}):", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 FlowRow(
                   horizontalArrangement = Arrangement.spacedBy(8.dp),
                   verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -245,18 +246,18 @@ fun TvSettingsScreen(
                     TvActionButton(
                       onClick = { onSelectOutputMode(mode) },
                       selected = eqState.outputMode == mode,
-                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                      contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                       Text(
                         text = mode.shortLabel,
-                        fontSize = 13.sp,
+                        fontSize = 17.sp,
                         fontWeight = if (eqState.outputMode == mode) FontWeight.Bold else FontWeight.Normal
                       )
                     }
                   }
                 }
 
-                Text("Bộ giải mã Audio (áp dụng khi mở lại dịch vụ / bài mới):", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Text("Bộ giải mã Audio (áp dụng khi mở lại dịch vụ / bài mới):", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 FlowRow(
                   horizontalArrangement = Arrangement.spacedBy(8.dp),
                   verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -265,11 +266,11 @@ fun TvSettingsScreen(
                     TvActionButton(
                       onClick = { onSelectDecoderMode(dec) },
                       selected = eqState.decoderMode == dec,
-                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                      contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                       Text(
                         text = dec.label,
-                        fontSize = 13.sp,
+                        fontSize = 17.sp,
                         fontWeight = if (eqState.decoderMode == dec) FontWeight.Bold else FontWeight.Normal
                       )
                     }
@@ -311,11 +312,11 @@ fun TvSettingsScreen(
                   TvActionButton(
                     onClick = { onToggleEqEnabled(!eqState.enabled) },
                     selected = eqState.enabled,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                   ) {
                     Text(
                       text = if (eqState.enabled) "EQ: ĐANG BẬT" else "EQ: ĐANG TẮT",
-                      fontSize = 13.sp,
+                      fontSize = 17.sp,
                       fontWeight = FontWeight.Bold
                     )
                   }
@@ -325,11 +326,11 @@ fun TvSettingsScreen(
                     TvActionButton(
                       onClick = { onSelectEqPreset(preset) },
                       selected = isSelected,
-                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                      contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                       Text(
                         text = if (isPeq) "PEQ • ${preset.name}" else preset.name,
-                        fontSize = 13.sp,
+                        fontSize = 17.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                       )
                     }
@@ -344,19 +345,19 @@ fun TvSettingsScreen(
                     TvActionButton(
                       onClick = { onSelectCrossfadeSeconds(sec) },
                       selected = audioProSettings.crossfadeSeconds == sec,
-                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                      contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                     ) {
-                      Text(if (sec == 0) "Gapless" else "Crossfade ${sec}s", fontSize = 13.sp)
+                      Text(if (sec == 0) "Gapless" else "Crossfade ${sec}s", fontSize = 17.sp)
                     }
                   }
                   TvActionButton(
                     onClick = { onToggleSkipSilence(!audioProSettings.skipSilenceEnabled) },
                     selected = audioProSettings.skipSilenceEnabled,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                   ) {
                     Text(
                       text = if (audioProSettings.skipSilenceEnabled) "Skip Silence: Bật" else "Skip Silence: Tắt",
-                      fontSize = 13.sp
+                      fontSize = 17.sp
                     )
                   }
                 }
@@ -399,7 +400,7 @@ fun TvSettingsScreen(
                       text = if (hasDrive) "Cập nhật phiên Drive từ Điện thoại" else "Nhận phiên Google Drive từ Điện thoại",
                       color = if (!hasDrive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                       fontWeight = FontWeight.Bold,
-                      fontSize = 14.sp
+                      fontSize = 18.sp
                     )
                   }
 
@@ -409,13 +410,13 @@ fun TvSettingsScreen(
                       enabled = !isConnectingDrive
                     ) {
                       if (isConnectingDrive) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                       } else {
-                        Icon(Icons.Rounded.CloudQueue, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.CloudQueue, contentDescription = null, modifier = Modifier.size(20.dp))
                       }
                       Text(
                         text = if (isConnectingDrive) "Đang kết nối..." else "Thử đăng nhập Native TV (dự phòng)",
-                        fontSize = 13.sp
+                        fontSize = 17.sp
                       )
                     }
                   }
@@ -480,7 +481,7 @@ fun TvSettingsScreen(
                       text = if (syncState.isSignedIn) "Liên kết lại bằng Mã QR" else "Liên kết bằng Điện thoại / QR",
                       color = if (!syncState.isSignedIn) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                       fontWeight = FontWeight.Bold,
-                      fontSize = 14.sp
+                      fontSize = 18.sp
                     )
                   }
 
@@ -491,15 +492,15 @@ fun TvSettingsScreen(
                       enabled = !syncState.isSyncing && !syncState.isAuthBusy
                     ) {
                       if (syncState.isSyncing) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                       } else {
-                        Icon(Icons.Rounded.CloudSync, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.CloudSync, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
                       }
                       Text(
                         text = if (syncState.isSyncing) "Đang đồng bộ..." else "Đồng bộ ngay",
                         color = MaterialTheme.colorScheme.onPrimary,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
+                        fontSize = 18.sp
                       )
                     }
 
@@ -507,8 +508,8 @@ fun TvSettingsScreen(
                       onClick = onReconcileLibrary,
                       enabled = !syncState.isSyncing && !isRescanning && !syncState.isAuthBusy
                     ) {
-                      Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
-                      Text("Đồng bộ & Dọn sạch (Reconcile)", fontSize = 14.sp)
+                      Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(20.dp))
+                      Text("Đồng bộ & Dọn sạch (Reconcile)", fontSize = 18.sp)
                     }
 
                     TvActionButton(
@@ -516,27 +517,27 @@ fun TvSettingsScreen(
                       enabled = !isRescanning && !syncState.isSyncing
                     ) {
                       if (isRescanning) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                       } else {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(20.dp))
                       }
-                      Text(if (isRescanning) "Đang quét nguồn..." else "Quét lại nguồn Cloud", fontSize = 14.sp)
+                      Text(if (isRescanning) "Đang quét nguồn..." else "Quét lại nguồn Cloud", fontSize = 18.sp)
                     }
 
                     TvActionButton(
                       onClick = onSignOut,
                       enabled = !syncState.isSyncing && !syncState.isAuthBusy
                     ) {
-                      Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-                      Text("Đăng xuất", color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
+                      Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                      Text("Đăng xuất", color = MaterialTheme.colorScheme.error, fontSize = 18.sp)
                     }
                   } else {
                     TvActionButton(
                       onClick = onOpenEmailLoginDialog,
                       enabled = syncState.isSupabaseConfigured && !syncState.isAuthBusy
                     ) {
-                      Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                      Text("Đăng nhập bằng Email", fontSize = 14.sp)
+                      Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(20.dp))
+                      Text("Đăng nhập bằng Email", fontSize = 18.sp)
                     }
                   }
                 }
@@ -553,7 +554,7 @@ fun TvSettingsScreen(
                   onClick = { onToggleTvPullOnlySync(!syncState.tvPullOnlySync) },
                   selected = syncState.tvPullOnlySync
                 ) {
-                  Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                  Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(20.dp))
                   Text(
                     text = if (syncState.tvPullOnlySync) {
                       "🔒 TV chỉ nhận từ Cloud: ĐANG BẬT (Khuyên dùng)"
@@ -561,7 +562,7 @@ fun TvSettingsScreen(
                       "TV đồng bộ 2 chiều (Đẩy + Kéo): ĐANG MỞ"
                     },
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
+                    fontSize = 18.sp
                   )
                 }
               }
@@ -579,11 +580,11 @@ fun TvSettingsScreen(
                   onClick = { onToggleSyncLyrics(!syncState.syncLyricsEnabled) },
                   selected = syncState.syncLyricsEnabled
                 ) {
-                  Icon(Icons.Rounded.Lyrics, contentDescription = null, modifier = Modifier.size(18.dp))
+                  Icon(Icons.Rounded.Lyrics, contentDescription = null, modifier = Modifier.size(20.dp))
                   Text(
                     text = if (syncState.syncLyricsEnabled) "Đồng bộ Lời bài hát: ĐANG BẬT" else "Đồng bộ Lời bài hát: ĐANG TẮT",
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
+                    fontSize = 18.sp
                   )
                 }
               }
@@ -602,7 +603,7 @@ fun TvSettingsScreen(
                   Text(
                     text = if (autoAiLyricsOnTv) "AI tự rà Lyric: ĐANG BẬT" else "AI tự rà Lyric: ĐANG TẮT",
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
+                    fontSize = 18.sp
                   )
                 }
               }
@@ -623,7 +624,7 @@ fun TvSettingsScreen(
                       onClick = { onSelectThemeMode(mode) },
                       selected = themeMode == mode
                     ) {
-                      Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                      Text(label, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     }
                   }
                 }
@@ -648,19 +649,19 @@ fun TvSettingsScreen(
                         onClick = { onStartUpdateDownload(updateState.release) },
                         primary = true
                       ) {
-                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
                         Text(
                           text = "Cài bản mới v${updateState.release.versionName}",
                           color = MaterialTheme.colorScheme.onPrimary,
                           fontWeight = FontWeight.Bold,
-                          fontSize = 14.sp
+                          fontSize = 18.sp
                         )
                       }
                     }
 
                     is AppUpdateState.Downloading -> {
-                      CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
-                      Text("Đang tải v${updateState.release.versionName} (${updateState.progressPercent}%)...", fontSize = 14.sp)
+                      CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                      Text("Đang tải v${updateState.release.versionName} (${updateState.progressPercent}%)...", fontSize = 18.sp)
                     }
 
                     else -> {
@@ -669,13 +670,13 @@ fun TvSettingsScreen(
                         enabled = updateState !is AppUpdateState.Checking
                       ) {
                         if (updateState is AppUpdateState.Checking) {
-                          CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                          CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         } else {
-                          Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                          Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(20.dp))
                         }
                         Text(
                           text = if (updateState is AppUpdateState.Checking) "Đang kiểm tra..." else "Kiểm tra cập nhật OTA",
-                          fontSize = 14.sp
+                          fontSize = 18.sp
                         )
                       }
                     }
@@ -705,28 +706,30 @@ private fun TvSettingsCard(
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(16.dp),
+        .padding(18.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
       Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
       ) {
         Icon(
           imageVector = icon,
           contentDescription = null,
           tint = MaterialTheme.colorScheme.primary,
-          modifier = Modifier.size(24.dp)
+          modifier = Modifier.size(26.dp)
         )
         Column(modifier = Modifier.weight(1f)) {
           Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium,
+            fontSize = 20.sp,
+            lineHeight = 26.sp,
             fontWeight = FontWeight.Bold
           )
           Text(
             text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
+            fontSize = 16.sp,
+            lineHeight = 22.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
           )
         }

@@ -203,12 +203,12 @@ fun TvPlayerScreen(
         )
         Text(
           text = "Chưa có bài hát nào đang phát",
-          style = MaterialTheme.typography.headlineSmall,
+          fontSize = 26.sp,
           fontWeight = FontWeight.Bold
         )
         Text(
           text = "Hãy chọn một Album hoặc Bài hát ở Trang chủ / Album để phát.",
-          style = MaterialTheme.typography.bodyMedium,
+          fontSize = 18.sp,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
       }
@@ -239,7 +239,7 @@ fun TvPlayerScreen(
             radius = 1200f
           )
         )
-        .padding(horizontal = 32.dp, vertical = 20.dp)
+        .padding(horizontal = 48.dp, vertical = 28.dp)
     ) {
       Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -248,27 +248,28 @@ fun TvPlayerScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.weight(1f)
           ) {
             TrackArtworkBox(
               artworkUrl = track.artworkUrl,
-              modifier = Modifier.size(46.dp),
-              cornerRadiusDp = 10,
+              modifier = Modifier.size(52.dp),
+              cornerRadiusDp = 12,
               decodeSizePx = 144
             )
             Column(modifier = Modifier.weight(1f)) {
               Text(
                 text = track.title,
-                style = MaterialTheme.typography.titleLarge,
+                fontSize = 24.sp,
+                lineHeight = 30.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
               )
               Text(
                 text = "${track.artist} • ${eqState.activeDevice.displayName}",
-                style = MaterialTheme.typography.bodySmall,
+                fontSize = 18.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -278,10 +279,10 @@ fun TvPlayerScreen(
           TvActionButton(
             onClick = { onToggleFullscreenKaraoke(false) },
             modifier = Modifier.focusRequester(exitFullscreenFocus),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
           ) {
-            Icon(Icons.Rounded.FullscreenExit, contentDescription = null, modifier = Modifier.size(18.dp))
-            Text("Thoát (BACK)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Icon(Icons.Rounded.FullscreenExit, contentDescription = null, modifier = Modifier.size(20.dp))
+            Text("Thoát (BACK)", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
           }
         }
 
@@ -337,7 +338,7 @@ fun TvPlayerScreen(
           radius = 1100f
         )
       )
-      .padding(start = 18.dp, end = 24.dp, top = 14.dp, bottom = 14.dp),
+      .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
     horizontalArrangement = Arrangement.spacedBy(22.dp)
   ) {
     // ================= LEFT PANE (~41%): Artwork + Info + SeekBar + 10-foot Controls =================
@@ -351,7 +352,7 @@ fun TvPlayerScreen(
       // Top section: Artwork + Track Metadata + Quality & Signal Path Badge
       Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier.fillMaxWidth()
       ) {
         TrackArtworkBox(
@@ -365,7 +366,8 @@ fun TvPlayerScreen(
 
         Text(
           text = track.title,
-          style = MaterialTheme.typography.titleLarge,
+          fontSize = 24.sp,
+          lineHeight = 30.sp,
           fontWeight = FontWeight.Bold,
           maxLines = 2,
           overflow = TextOverflow.Ellipsis,
@@ -374,7 +376,7 @@ fun TvPlayerScreen(
 
         Text(
           text = "${track.artist} • ${track.album}",
-          style = MaterialTheme.typography.bodyMedium,
+          fontSize = 18.sp,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
@@ -382,7 +384,7 @@ fun TvPlayerScreen(
         )
 
         Row(
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalAlignment = Alignment.CenterVertically
         ) {
           if (!qualitySpec.isNullOrBlank()) {
@@ -396,13 +398,13 @@ fun TvPlayerScreen(
             ) {
               Text(
                 text = qualitySpec,
-                style = MaterialTheme.typography.labelMedium,
+                fontSize = 16.sp,
                 color = if (isLossless) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
               )
             }
           }
@@ -412,12 +414,12 @@ fun TvPlayerScreen(
           ) {
             Text(
               text = "${eqState.signalPath.decoderLabel.substringBefore(" (")} → ${eqState.activeDevice.routeType.label}",
-              style = MaterialTheme.typography.labelSmall,
+              fontSize = 15.sp,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
               maxLines = 1,
               softWrap = false,
               overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
             )
           }
         }
@@ -531,26 +533,26 @@ fun TvPlayerScreen(
               playbackState.repeatMode == RepeatMode.ALL -> "Lặp"
               else -> "Thứ tự"
             }
-            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
-            Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
           }
           TvActionButton(
             onClick = { showAudioDialog = true },
             selected = eqState.enabled,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
           ) {
-            Icon(Icons.Rounded.Equalizer, contentDescription = null, modifier = Modifier.size(16.dp))
-            Text("Âm thanh", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            Icon(Icons.Rounded.Equalizer, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text("Âm thanh", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
           }
           TvActionButton(
             onClick = { showSleepDialog = true },
             selected = playbackState.sleepTimer.isActive,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
           ) {
-            Icon(Icons.Rounded.Bedtime, contentDescription = null, modifier = Modifier.size(16.dp))
+            Icon(Icons.Rounded.Bedtime, contentDescription = null, modifier = Modifier.size(18.dp))
             Text(
               text = if (playbackState.sleepTimer.isActive) formatDurationMs(playbackState.sleepTimer.remainingMs) else "Ngủ",
-              fontSize = 11.sp,
+              fontSize = 15.sp,
               fontWeight = FontWeight.SemiBold,
               maxLines = 1,
               softWrap = false
@@ -559,9 +561,9 @@ fun TvPlayerScreen(
           TvActionButton(
             onClick = { onToggleFullscreenKaraoke(true) },
             modifier = Modifier.focusProperties { right = rightTabFocus },
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
           ) {
-            Icon(Icons.Rounded.Fullscreen, contentDescription = "Toàn màn hình Karaoke", modifier = Modifier.size(17.dp))
+            Icon(Icons.Rounded.Fullscreen, contentDescription = "Toàn màn hình Karaoke", modifier = Modifier.size(19.dp))
           }
         }
       }
@@ -591,20 +593,20 @@ fun TvPlayerScreen(
               modifier = Modifier
                 .focusRequester(rightTabFocus)
                 .focusProperties { left = playPauseFocus },
-              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
+              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
             ) {
-              Icon(Icons.Rounded.Lyrics, contentDescription = null, modifier = Modifier.size(16.dp))
-              Text("Lời bài hát", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+              Icon(Icons.Rounded.Lyrics, contentDescription = null, modifier = Modifier.size(18.dp))
+              Text("Lời bài hát", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
             TvActionButton(
               onClick = { rightTab = TvPlayerRightTab.QUEUE },
               selected = rightTab == TvPlayerRightTab.QUEUE,
-              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
+              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
             ) {
-              Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, modifier = Modifier.size(16.dp))
+              Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, modifier = Modifier.size(18.dp))
               Text(
                 text = "Danh sách (${playbackState.queue.size})",
-                fontSize = 13.sp,
+                fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1
               )
@@ -623,7 +625,7 @@ fun TvPlayerScreen(
                 ) {
                   Text(
                     text = "🔒 Studio",
-                    style = MaterialTheme.typography.labelMedium,
+                    fontSize = 15.sp,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -634,46 +636,46 @@ fun TvPlayerScreen(
               if (parsedLyrics.isSynced) {
                 TvActionButton(
                   onClick = { onAdjustLyricsOffset(parsedLyrics.offsetMs - 200L) },
-                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
                 ) {
-                  Text("−0.2s", fontSize = 12.sp, maxLines = 1)
+                  Text("−0.2s", fontSize = 15.sp, maxLines = 1)
                 }
                 Text(
                   text = LrcParser.formatOffsetSeconds(parsedLyrics.offsetMs),
-                  style = MaterialTheme.typography.labelMedium,
+                  fontSize = 15.sp,
                   color = MaterialTheme.colorScheme.primary,
                   fontWeight = FontWeight.SemiBold
                 )
                 TvActionButton(
                   onClick = { onAdjustLyricsOffset(parsedLyrics.offsetMs + 200L) },
-                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
                 ) {
-                  Text("+0.2s", fontSize = 12.sp, maxLines = 1)
+                  Text("+0.2s", fontSize = 15.sp, maxLines = 1)
                 }
               }
               if (hasAiOrFingerprint && playbackState.queue.size > 1) {
                 TvActionButton(
                   onClick = onScanQueueLyricsWithAi,
                   enabled = !isScanningQueueLyrics,
-                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
                 ) {
                   if (isScanningQueueLyrics) {
-                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                   } else {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                   }
                   Text(
                     text = if (isScanningQueueLyrics) "Đang rà..." else "AI rà list",
-                    fontSize = 11.5.sp,
+                    fontSize = 15.sp,
                     maxLines = 1
                   )
                 }
               }
               TvActionButton(
                 onClick = onFetchAutoLyrics,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
               ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Tìm lại lời", modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.Refresh, contentDescription = "Tìm lại lời", modifier = Modifier.size(18.dp))
               }
             }
           }
@@ -877,16 +879,16 @@ fun TvToneStepRow(
   ) {
     Text(
       text = "$label: ${AudioEqDefaults.formatDb(valueDb)}",
-      style = MaterialTheme.typography.bodyMedium,
+      fontSize = 18.sp,
       fontWeight = FontWeight.Medium,
       modifier = Modifier.weight(1f)
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-      TvActionButton(onClick = onMinus, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp)) {
-        Text("−1 dB", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      TvActionButton(onClick = onMinus, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp)) {
+        Text("−1 dB", fontSize = 16.sp, fontWeight = FontWeight.Bold)
       }
-      TvActionButton(onClick = onPlus, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp)) {
-        Text("+1 dB", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+      TvActionButton(onClick = onPlus, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp)) {
+        Text("+1 dB", fontSize = 16.sp, fontWeight = FontWeight.Bold)
       }
     }
   }
@@ -911,8 +913,8 @@ private fun TvLeafSeekBar(
   Column(
     modifier = modifier
       .clip(RoundedCornerShape(10.dp))
-      .background(if (isFocused) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f) else Color.Transparent)
-      .then(if (isFocused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp)) else Modifier)
+      .background(if (isFocused) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.30f) else Color.Transparent)
+      .then(if (isFocused) Modifier.border(3.dp, Color(0xFF80F4FF), RoundedCornerShape(10.dp)) else Modifier)
       .onPreviewKeyEvent { keyEvent ->
         val native = keyEvent.nativeKeyEvent
         if (native.action == KeyEvent.ACTION_DOWN) {
@@ -974,21 +976,21 @@ private fun TvLeafSeekBar(
     ) {
       Text(
         text = formatDurationMs(currentPos),
-        style = MaterialTheme.typography.labelMedium,
+        fontSize = 17.sp,
         color = if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-        fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Normal
+        fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium
       )
       if (isFocused) {
         Text(
           text = "← / → Tua ±10s",
-          style = MaterialTheme.typography.labelSmall,
+          fontSize = 16.sp,
           color = MaterialTheme.colorScheme.primary,
           fontWeight = FontWeight.SemiBold
         )
       }
       Text(
         text = formatDurationMs(durationMs),
-        style = MaterialTheme.typography.labelMedium,
+        fontSize = 17.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant
       )
     }
@@ -1044,40 +1046,41 @@ private fun TvCleanKaraokeLyricsPane(
           )
           Text(
             text = "Chưa có lời bài hát",
-            style = MaterialTheme.typography.titleLarge,
+            fontSize = 24.sp,
             fontWeight = FontWeight.Bold
           )
           Text(
             text = statusMessage ?: "Lời đã tìm trên Điện thoại sẽ tự đồng bộ sang TV. Bấm tìm tự động hoặc Nhận diện AI / Sóng âm.",
-            style = MaterialTheme.typography.bodyMedium,
+            fontSize = 18.sp,
+            lineHeight = 25.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
           )
-          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TvActionButton(onClick = onFetchAutoLyrics, primary = true) {
-              Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+              Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
               Text(
                 text = "Tìm lời tự động",
                 color = MaterialTheme.colorScheme.onPrimary,
                 fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
+                fontSize = 18.sp
               )
             }
             TvActionButton(onClick = onRecognizeLyricsWithAi) {
-              Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+              Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(20.dp))
               Text(
                 text = if (hasAiOrFingerprint) "Nhận diện AI / Sóng âm" else "Nhận diện AI",
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp
+                fontSize = 18.sp
               )
             }
           }
           TvActionButton(
             onClick = onSwitchToQueue,
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
           ) {
-            Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, modifier = Modifier.size(17.dp))
-            Text("Xem danh sách bài trong Album", fontSize = 13.sp)
+            Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, modifier = Modifier.size(19.dp))
+            Text("Xem danh sách bài trong Album", fontSize = 18.sp)
           }
         }
       }
@@ -1221,7 +1224,7 @@ private fun TvFloatingLyricLine(
       .background(pillBg)
       .then(
         if (isFocused) {
-          Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape)
+          Modifier.border(3.dp, Color(0xFF80F4FF), shape)
         } else {
           Modifier
         }
@@ -1334,7 +1337,7 @@ private fun TvPlayerQueuePane(
           Column(modifier = Modifier.weight(1f)) {
             Text(
               text = item.title,
-              style = MaterialTheme.typography.titleSmall,
+              fontSize = 18.sp,
               fontWeight = if (isPlayingThis) FontWeight.Bold else FontWeight.Medium,
               color = if (isPlayingThis) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
               maxLines = 1,
@@ -1342,7 +1345,7 @@ private fun TvPlayerQueuePane(
             )
             Text(
               text = item.artist,
-              style = MaterialTheme.typography.bodySmall,
+              fontSize = 16.sp,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis
@@ -1351,7 +1354,7 @@ private fun TvPlayerQueuePane(
           if (item.durationMs > 0L) {
             Text(
               text = formatDurationMs(item.durationMs),
-              style = MaterialTheme.typography.labelSmall,
+              fontSize = 16.sp,
               color = MaterialTheme.colorScheme.onSurfaceVariant
             )
           }

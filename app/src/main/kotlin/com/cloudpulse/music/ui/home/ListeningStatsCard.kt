@@ -1,5 +1,6 @@
 package com.cloudpulse.music.ui.home
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,9 +47,11 @@ fun ListeningStatsCard(
 
   Card(
     modifier = modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(18.dp),
     colors = CardDefaults.cardColors(
       containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f)
-    )
+    ),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
   ) {
     Column(
       modifier = Modifier.padding(16.dp),
@@ -128,20 +132,29 @@ fun ListeningStatsCard(
           stats.topTracks.forEachIndexed { index, track ->
             val isActive = track.id == activeTrackId
             Surface(
-              shape = RoundedCornerShape(10.dp),
+              shape = RoundedCornerShape(12.dp),
               color = if (isActive) {
                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
               } else {
-                MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
               },
+              border = BorderStroke(
+                width = 1.dp,
+                color = if (isActive) {
+                  MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                } else {
+                  MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                }
+              ),
               modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 56.dp)
                 .clickable { onPlayTopTrack(stats.topTracks, index) }
             ) {
               Row(
                 modifier = Modifier
                   .fillMaxWidth()
-                  .padding(horizontal = 10.dp, vertical = 8.dp),
+                  .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
               ) {
                 Text(

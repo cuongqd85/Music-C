@@ -115,8 +115,8 @@ fun TvAlbumsGridScreen(
   Column(
     modifier = modifier
       .fillMaxSize()
-      .padding(start = 18.dp, end = 24.dp, top = 14.dp, bottom = 12.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp)
+      .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp)
   ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
@@ -126,39 +126,40 @@ fun TvAlbumsGridScreen(
       Column {
         Text(
           text = "Thư viện Album (${displayedAlbums.size})",
-          style = MaterialTheme.typography.headlineSmall,
+          fontSize = 26.sp,
+          lineHeight = 32.sp,
           fontWeight = FontWeight.Bold
         )
         Text(
           text = "OK: Mở Album • Phím ▶ hoặc giữ OK: Phát ngay cả Album",
-          style = MaterialTheme.typography.labelMedium,
+          fontSize = 18.sp,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
       }
 
       TvActionButton(
         onClick = onOpenSearch,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
       ) {
-        Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-        Text("Tìm Album", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(20.dp))
+        Text("Tìm Album", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
       }
     }
 
     // Sort / Filter bar
     Row(
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
       TvAlbumFilter.entries.forEach { option ->
         TvActionButton(
           onClick = { activeFilter = option },
           selected = activeFilter == option,
-          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+          contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
         ) {
           Text(
             text = option.label,
-            fontSize = 13.sp,
+            fontSize = 18.sp,
             fontWeight = if (activeFilter == option) FontWeight.Bold else FontWeight.Medium
           )
         }
@@ -173,17 +174,17 @@ fun TvAlbumsGridScreen(
           } else {
             "Không có Album nào khớp bộ lọc \"${activeFilter.label}\"."
           },
-          style = MaterialTheme.typography.titleMedium,
+          fontSize = 20.sp,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
       }
     } else {
       LazyVerticalGrid(
         state = gridState,
-        columns = GridCells.Adaptive(minSize = 166.dp),
-        contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        columns = GridCells.Adaptive(minSize = 192.dp),
+        contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxSize()
       ) {
         items(displayedAlbums, key = { it.key }) { album ->
@@ -234,13 +235,13 @@ fun TvAlbumDetailScreen(
   Row(
     modifier = modifier
       .fillMaxSize()
-      .padding(start = 18.dp, end = 24.dp, top = 14.dp, bottom = 12.dp),
+      .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
     horizontalArrangement = Arrangement.spacedBy(22.dp)
   ) {
     // ================= LEFT PANE: Cover Art + Album Info + Actions =================
     Surface(
       modifier = Modifier
-        .width(252.dp)
+        .width(276.dp)
         .fillMaxHeight(),
       shape = RoundedCornerShape(20.dp),
       color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f)
@@ -265,27 +266,29 @@ fun TvAlbumDetailScreen(
           )
           Text(
             text = album.name,
-            style = MaterialTheme.typography.titleLarge,
+            fontSize = 22.sp,
+            lineHeight = 28.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
           )
           Text(
             text = "${album.subtitle} • ${album.trackCount} bài",
-            style = MaterialTheme.typography.bodyMedium,
+            fontSize = 18.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
           )
           Surface(
             shape = RoundedCornerShape(999.dp),
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
           ) {
             Text(
               text = album.provider.displayName,
-              style = MaterialTheme.typography.labelMedium,
+              fontSize = 16.sp,
               color = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+              fontWeight = FontWeight.SemiBold,
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
               maxLines = 1
             )
           }
@@ -304,14 +307,14 @@ fun TvAlbumDetailScreen(
               .focusProperties {
                 if (album.tracks.isNotEmpty()) right = firstTrackFocus
               },
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp)
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
           ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(21.dp))
+            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(22.dp))
             Text(
               text = "Phát tất cả (${album.trackCount})",
               color = MaterialTheme.colorScheme.onPrimary,
               fontWeight = FontWeight.Bold,
-              fontSize = 14.sp,
+              fontSize = 18.sp,
               maxLines = 1
             )
           }
@@ -328,10 +331,10 @@ fun TvAlbumDetailScreen(
                     right = firstTrackFocus
                   }
                 },
-              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
             ) {
-              Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(17.dp))
-              Text("Trộn", fontSize = 13.sp, maxLines = 1)
+              Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
+              Text("Trộn", fontSize = 18.sp, maxLines = 1)
             }
             if (album.savedSourceId != null || album.tracks.any { it.savedSourceId != null }) {
               TvActionButton(
@@ -342,14 +345,14 @@ fun TvAlbumDetailScreen(
                   .focusProperties {
                     if (album.tracks.isNotEmpty()) right = firstTrackFocus
                   },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
               ) {
                 if (isRescanning) {
-                  CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                  CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                 } else {
-                  Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
+                  Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
-                Text("Quét lại", fontSize = 13.sp, maxLines = 1)
+                Text("Quét lại", fontSize = 18.sp, maxLines = 1)
               }
             }
           }
@@ -360,10 +363,10 @@ fun TvAlbumDetailScreen(
               .focusProperties {
                 if (album.tracks.isNotEmpty()) right = firstTrackFocus
               },
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
           ) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(17.dp))
-            Text("Quay lại Album", fontSize = 13.sp)
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text("Quay lại Album", fontSize = 18.sp)
           }
         }
       }
@@ -383,12 +386,12 @@ fun TvAlbumDetailScreen(
       ) {
         Text(
           text = "Danh sách bài hát (${album.trackCount})",
-          style = MaterialTheme.typography.titleMedium,
+          fontSize = 20.sp,
           fontWeight = FontWeight.Bold
         )
         Text(
           text = "← Về nút Phát tất cả • OK phát từ bài chọn",
-          style = MaterialTheme.typography.labelLarge,
+          fontSize = 16.sp,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
       }
@@ -432,17 +435,18 @@ fun TvPlaylistsScreen(
   Column(
     modifier = modifier
       .fillMaxSize()
-      .padding(start = 18.dp, end = 24.dp, top = 14.dp, bottom = 12.dp),
+      .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp)
   ) {
     Text(
       text = "Playlist & Bộ sưu tập Thông minh",
-      style = MaterialTheme.typography.headlineSmall,
+      fontSize = 26.sp,
+      lineHeight = 32.sp,
       fontWeight = FontWeight.Bold
     )
 
     LazyVerticalGrid(
-      columns = GridCells.Adaptive(minSize = 196.dp),
+      columns = GridCells.Adaptive(minSize = 216.dp),
       contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp),
       horizontalArrangement = Arrangement.spacedBy(16.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -528,14 +532,14 @@ fun TvPlaylistsScreen(
             }
             Text(
               text = summary.playlist.name,
-              style = MaterialTheme.typography.titleMedium,
+              fontSize = 20.sp,
               fontWeight = FontWeight.Bold,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis
             )
             Text(
               text = "${summary.trackCount} bài hát",
-              style = MaterialTheme.typography.bodySmall,
+              fontSize = 18.sp,
               color = MaterialTheme.colorScheme.onSurfaceVariant
             )
           }
@@ -587,14 +591,14 @@ private fun TvSmartPlaylistCard(
       }
       Text(
         text = title,
-        style = MaterialTheme.typography.titleMedium,
+        fontSize = 20.sp,
         fontWeight = FontWeight.Bold,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis
       )
       Text(
         text = subtitle,
-        style = MaterialTheme.typography.bodySmall,
+        fontSize = 18.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis
@@ -629,12 +633,12 @@ fun TvPlaylistDetailScreen(
   Row(
     modifier = modifier
       .fillMaxSize()
-      .padding(start = 18.dp, end = 24.dp, top = 14.dp, bottom = 12.dp),
+      .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
     horizontalArrangement = Arrangement.spacedBy(22.dp)
   ) {
     Surface(
       modifier = Modifier
-        .width(244.dp)
+        .width(268.dp)
         .fillMaxHeight(),
       shape = RoundedCornerShape(20.dp),
       color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f)
@@ -648,14 +652,15 @@ fun TvPlaylistDetailScreen(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text(
             text = title,
-            style = MaterialTheme.typography.headlineSmall,
+            fontSize = 24.sp,
+            lineHeight = 30.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
           )
           Text(
             text = subtitle,
-            style = MaterialTheme.typography.bodyMedium,
+            fontSize = 18.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
           )
         }
@@ -671,7 +676,7 @@ fun TvPlaylistDetailScreen(
                 .focusProperties { right = firstTrackFocus }
             ) {
               Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary)
-              Text("Phát tất cả (${tracks.size})", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+              Text("Phát tất cả (${tracks.size})", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             }
             TvActionButton(
               onClick = onShufflePlay,
@@ -680,7 +685,7 @@ fun TvPlaylistDetailScreen(
                 .focusProperties { right = firstTrackFocus }
             ) {
               Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
-              Text("Ngẫu nhiên", fontSize = 14.sp)
+              Text("Ngẫu nhiên", fontSize = 18.sp)
             }
           }
           TvActionButton(
@@ -693,7 +698,7 @@ fun TvPlaylistDetailScreen(
               }
           ) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
-            Text("Quay lại", fontSize = 14.sp)
+            Text("Quay lại", fontSize = 18.sp)
           }
         }
       }
@@ -708,7 +713,7 @@ fun TvPlaylistDetailScreen(
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
           Text(
             text = "Danh sách này chưa có bài hát nào.",
-            style = MaterialTheme.typography.titleMedium,
+            fontSize = 20.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
           )
         }
@@ -748,32 +753,33 @@ fun TvTrackListRow(
   TvFocusableSurface(
     onClick = onClick,
     modifier = modifier.fillMaxWidth(),
-    focusedScale = 1.012f,
+    focusedScale = 1.015f,
     containerColor = if (isPlayingTrack) {
-      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f)
+      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
     } else {
-      MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f)
+      MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f)
     }
   ) {
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 14.dp, vertical = 9.dp),
+        .padding(horizontal = 14.dp, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-      Box(modifier = Modifier.width(26.dp), contentAlignment = Alignment.Center) {
+      Box(modifier = Modifier.width(32.dp), contentAlignment = Alignment.Center) {
         if (isPlayingTrack) {
           Icon(
             imageVector = Icons.Rounded.GraphicEq,
             contentDescription = "Đang phát",
             tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(22.dp)
           )
         } else {
           Text(
             text = index.toString(),
-            style = MaterialTheme.typography.labelLarge,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurfaceVariant
           )
         }
@@ -781,7 +787,7 @@ fun TvTrackListRow(
 
       TrackArtworkBox(
         artworkUrl = track.artworkUrl,
-        modifier = Modifier.size(40.dp),
+        modifier = Modifier.size(44.dp),
         cornerRadiusDp = 8,
         decodeSizePx = 128
       )
@@ -789,7 +795,7 @@ fun TvTrackListRow(
       Column(modifier = Modifier.weight(1f)) {
         Text(
           text = track.title,
-          style = MaterialTheme.typography.titleSmall,
+          fontSize = 19.sp,
           fontWeight = if (isPlayingTrack) FontWeight.Bold else FontWeight.Medium,
           color = if (isPlayingTrack) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
           maxLines = 1,
@@ -797,7 +803,7 @@ fun TvTrackListRow(
         )
         Text(
           text = track.artist,
-          style = MaterialTheme.typography.bodySmall,
+          fontSize = 16.sp,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis
@@ -809,7 +815,7 @@ fun TvTrackListRow(
           imageVector = Icons.Rounded.Favorite,
           contentDescription = null,
           tint = MaterialTheme.colorScheme.tertiary,
-          modifier = Modifier.size(16.dp)
+          modifier = Modifier.size(18.dp)
         )
       }
 
@@ -824,10 +830,10 @@ fun TvTrackListRow(
         ) {
           Text(
             text = formatBadge.codecLabel,
-            style = MaterialTheme.typography.labelSmall,
+            fontSize = 15.sp,
             color = if (formatBadge.isLossless) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             maxLines = 1
           )
         }
@@ -836,7 +842,7 @@ fun TvTrackListRow(
       if (track.durationMs > 0L) {
         Text(
           text = formatDurationMs(track.durationMs),
-          style = MaterialTheme.typography.labelMedium,
+          fontSize = 16.sp,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
       }

@@ -699,11 +699,18 @@ fun MusicCTvApp(
       }
   ) {
     // ================= MAIN CONTENT + SINGLE-FOCUS BOTTOM MINIPLAYER =================
-    // Fixed `72.dp` start offset guarantees ZERO relayout when the Overlay Sidebar expands!
+    // Fixed `88.dp` start offset + 5% TV overscan safe margins (`28.dp` top/bottom, `48.dp` end)
+    // guarantees ZERO relayout when the Overlay Sidebar expands and protects all edges from TV clipping.
     Column(
       modifier = Modifier
         .fillMaxSize()
-        .padding(start = if (isFullscreenKaraoke) 0.dp else 72.dp)
+        .then(
+          if (isFullscreenKaraoke) {
+            Modifier
+          } else {
+            Modifier.padding(start = 88.dp, top = 28.dp, bottom = 28.dp, end = 48.dp)
+          }
+        )
     ) {
       Box(
         modifier = Modifier
@@ -1093,25 +1100,26 @@ fun MusicCTvApp(
       )
     }
 
-    // Sleek dark top-right Toast
+    // Sleek dark top-right Toast (inside 5% overscan safe area)
     SnackbarHost(
       hostState = snackbarHostState,
       modifier = Modifier
         .align(Alignment.TopEnd)
         .zIndex(4f)
-        .padding(top = 16.dp, end = 24.dp)
-        .widthIn(max = 430.dp)
+        .padding(top = 28.dp, end = 48.dp)
+        .widthIn(max = 480.dp)
     ) { data ->
       Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f),
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
+        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.78f))
       ) {
         Text(
           text = data.visuals.message,
-          style = MaterialTheme.typography.bodyMedium,
+          fontSize = 18.sp,
+          lineHeight = 24.sp,
           color = MaterialTheme.colorScheme.onSurface,
-          modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+          modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
         )
       }
     }
@@ -1201,17 +1209,22 @@ private fun TvOverlayNavigationRail(
 ) {
   Surface(
     modifier = modifier
-      .width(if (expanded) 208.dp else 72.dp)
+      .width(if (expanded) 244.dp else 88.dp)
       .fillMaxHeight()
       .onFocusChanged { onFocusChanged(it.hasFocus) },
     color = MaterialTheme.colorScheme.surface.copy(alpha = if (expanded) 0.97f else 1f),
-    border = if (expanded) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)) else null
+    border = if (expanded) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)) else null
   ) {
     Column(
       modifier = Modifier
         .fillMaxSize()
-        .padding(start = 12.dp, end = 10.dp, top = 14.dp, bottom = 14.dp),
-      verticalArrangement = Arrangement.spacedBy(7.dp),
+        .padding(
+          start = if (expanded) 24.dp else 20.dp,
+          end = 10.dp,
+          top = 28.dp,
+          bottom = 28.dp
+        ),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
       horizontalAlignment = if (expanded) Alignment.Start else Alignment.CenterHorizontally
     ) {
       Row(
@@ -1223,8 +1236,8 @@ private fun TvOverlayNavigationRail(
       ) {
         Box(
           modifier = Modifier
-            .size(36.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .size(40.dp)
+            .clip(RoundedCornerShape(11.dp))
             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
           contentAlignment = Alignment.Center
         ) {
@@ -1232,20 +1245,20 @@ private fun TvOverlayNavigationRail(
             imageVector = Icons.Rounded.MusicNote,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(21.dp)
+            modifier = Modifier.size(23.dp)
           )
         }
         if (expanded) {
           Column {
             Text(
               text = "Music-C",
-              style = MaterialTheme.typography.titleMedium,
+              fontSize = 20.sp,
               fontWeight = FontWeight.ExtraBold,
               maxLines = 1
             )
             Text(
               text = "ANDROID TV",
-              style = MaterialTheme.typography.labelSmall,
+              fontSize = 14.sp,
               color = MaterialTheme.colorScheme.primary,
               fontWeight = FontWeight.Bold,
               maxLines = 1
@@ -1267,7 +1280,7 @@ private fun TvOverlayNavigationRail(
             MaterialTheme.colorScheme.surface
           },
           unfocusedBorderColor = if (isSelected) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
           } else {
             MaterialTheme.colorScheme.surface
           },
@@ -1278,22 +1291,22 @@ private fun TvOverlayNavigationRail(
               .fillMaxWidth()
               .padding(
                 horizontal = if (expanded) 12.dp else 0.dp,
-                vertical = 11.dp
+                vertical = 12.dp
               ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = if (expanded) Arrangement.spacedBy(10.dp) else Arrangement.Center
+            horizontalArrangement = if (expanded) Arrangement.spacedBy(12.dp) else Arrangement.Center
           ) {
             Box {
               Icon(
                 imageVector = tab.icon,
                 contentDescription = tab.label,
                 tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(24.dp)
               )
               if (!expanded && ((tab == TvNavTab.NOW_PLAYING && hasActiveTrack && isPlaying) || (tab == TvNavTab.SETTINGS && hasUpdate))) {
                 Box(
                   modifier = Modifier
-                    .size(7.dp)
+                    .size(8.dp)
                     .align(Alignment.TopEnd)
                     .clip(RoundedCornerShape(4.dp))
                     .background(
@@ -1306,7 +1319,7 @@ private fun TvOverlayNavigationRail(
             if (expanded) {
               Text(
                 text = tab.label,
-                fontSize = 15.sp,
+                fontSize = 18.sp,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                 color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -1316,15 +1329,15 @@ private fun TvOverlayNavigationRail(
               if (tab == TvNavTab.NOW_PLAYING && hasActiveTrack && isPlaying) {
                 Box(
                   modifier = Modifier
-                    .size(8.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .size(9.dp)
+                    .clip(RoundedCornerShape(5.dp))
                     .background(MaterialTheme.colorScheme.primary)
                 )
               } else if (tab == TvNavTab.SETTINGS && hasUpdate) {
                 Box(
                   modifier = Modifier
-                    .size(8.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .size(9.dp)
+                    .clip(RoundedCornerShape(5.dp))
                     .background(MaterialTheme.colorScheme.tertiary)
                 )
               }
@@ -1339,11 +1352,11 @@ private fun TvOverlayNavigationRail(
         TvActionButton(
           onClick = onExitPreviewMode,
           modifier = Modifier.fillMaxWidth(),
-          contentPadding = PaddingValues(horizontal = if (expanded) 10.dp else 6.dp, vertical = 9.dp)
+          contentPadding = PaddingValues(horizontal = if (expanded) 12.dp else 8.dp, vertical = 10.dp)
         ) {
-          Icon(Icons.Rounded.PhoneAndroid, contentDescription = "Thoát chế độ TV", modifier = Modifier.size(18.dp))
+          Icon(Icons.Rounded.PhoneAndroid, contentDescription = "Thoát chế độ TV", modifier = Modifier.size(20.dp))
           if (expanded) {
-            Text("Thoát TV", fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Text("Thoát TV", fontSize = 18.sp, fontWeight = FontWeight.Medium, maxLines = 1)
           }
         }
       }
@@ -1360,11 +1373,11 @@ private fun TvBottomMiniPlayer(
   val track = state.currentTrack ?: return
   TvFocusableSurface(
     onClick = onOpenNowPlaying,
-    focusedScale = 1.01f,
-    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+    focusedScale = 1.015f,
+    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.88f),
     modifier = Modifier
       .fillMaxWidth()
-      .padding(start = 18.dp, end = 24.dp, top = 4.dp, bottom = 10.dp)
+      .padding(start = 16.dp, top = 6.dp)
   ) {
     Column(modifier = Modifier.fillMaxWidth()) {
       TvMiniPlayerLeafProgress(
@@ -1374,27 +1387,27 @@ private fun TvBottomMiniPlayer(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 12.dp, vertical = 8.dp),
+          .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
       ) {
         TrackArtworkBox(
           artworkUrl = track.artworkUrl,
-          modifier = Modifier.size(38.dp),
-          cornerRadiusDp = 9,
-          decodeSizePx = 120
+          modifier = Modifier.size(44.dp),
+          cornerRadiusDp = 10,
+          decodeSizePx = 128
         )
         Column(modifier = Modifier.weight(1f)) {
           Text(
             text = track.title,
-            style = MaterialTheme.typography.titleSmall,
+            fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
           )
           Text(
             text = "${track.artist} • ${track.album}",
-            style = MaterialTheme.typography.bodySmall,
+            fontSize = 16.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -1405,19 +1418,19 @@ private fun TvBottomMiniPlayer(
           color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
         ) {
           Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
           ) {
             Icon(
               imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
               contentDescription = null,
               tint = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.size(16.dp)
+              modifier = Modifier.size(18.dp)
             )
             Text(
               text = "OK mở Đang phát",
-              style = MaterialTheme.typography.labelMedium,
+              fontSize = 16.sp,
               color = MaterialTheme.colorScheme.primary,
               fontWeight = FontWeight.SemiBold
             )

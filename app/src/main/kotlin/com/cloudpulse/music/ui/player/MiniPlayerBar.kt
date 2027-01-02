@@ -85,13 +85,17 @@ fun MiniPlayerBar(
         )
       }
       .clickable(onClick = onExpandClick),
-    color = MaterialTheme.colorScheme.surfaceVariant,
+    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.94f),
     border = BorderStroke(
       width = 1.dp,
-      color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+      color = if (state.isPlaying) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
+      } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+      }
     ),
-    tonalElevation = 6.dp,
-    shadowElevation = 4.dp
+    tonalElevation = 8.dp,
+    shadowElevation = 6.dp
   ) {
     Column {
       MiniPlayerLeafProgressBar(
@@ -103,23 +107,24 @@ fun MiniPlayerBar(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 10.dp, vertical = 8.dp),
+          .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
         TrackArtworkBox(
           artworkUrl = track.artworkUrl,
-          modifier = Modifier.size(42.dp),
+          modifier = Modifier.size(44.dp),
           cornerRadiusDp = 10,
           decodeSizePx = 144
         )
 
-        Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(12.dp))
 
         Column(modifier = Modifier.weight(1f)) {
           Text(
             text = track.title,
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
           )
@@ -137,14 +142,14 @@ fun MiniPlayerBar(
         if (state.isBuffering) {
           CircularProgressIndicator(
             modifier = Modifier
-              .padding(horizontal = 10.dp)
-              .size(22.dp),
+              .padding(horizontal = 12.dp)
+              .size(24.dp),
             strokeWidth = 2.5.dp
           )
         } else {
           FilledTonalIconButton(
             onClick = onTogglePlayPause,
-            modifier = Modifier.size(40.dp),
+            modifier = Modifier.size(48.dp),
             shape = CircleShape,
             colors = IconButtonDefaults.filledTonalIconButtonColors(
               containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -154,7 +159,7 @@ fun MiniPlayerBar(
             Icon(
               imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
               contentDescription = if (state.isPlaying) "Tạm dừng" else "Phát",
-              modifier = Modifier.size(22.dp)
+              modifier = Modifier.size(24.dp)
             )
           }
         }
@@ -163,12 +168,12 @@ fun MiniPlayerBar(
 
         IconButton(
           onClick = onSkipNext,
-          modifier = Modifier.size(38.dp)
+          modifier = Modifier.size(48.dp)
         ) {
           Icon(
             imageVector = Icons.Rounded.SkipNext,
             contentDescription = "Bài tiếp theo",
-            modifier = Modifier.size(22.dp)
+            modifier = Modifier.size(24.dp)
           )
         }
       }
@@ -192,9 +197,9 @@ private fun MiniPlayerLeafProgressBar(
     progress = { fraction },
     modifier = Modifier
       .fillMaxWidth()
-      .height(2.5.dp),
+      .height(3.dp),
     color = MaterialTheme.colorScheme.primary,
-    trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.16f)
+    trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.2f)
   )
 }
 

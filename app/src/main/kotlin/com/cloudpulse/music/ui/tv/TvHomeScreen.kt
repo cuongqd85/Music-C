@@ -84,8 +84,8 @@ fun TvHomeScreen(
 
   LazyColumn(
     modifier = modifier.fillMaxSize(),
-    contentPadding = PaddingValues(start = 18.dp, end = 24.dp, top = 14.dp, bottom = 18.dp),
-    verticalArrangement = Arrangement.spacedBy(20.dp)
+    contentPadding = PaddingValues(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 12.dp),
+    verticalArrangement = Arrangement.spacedBy(22.dp)
   ) {
     // Top Header + Quick TV Actions
     item {
@@ -97,10 +97,11 @@ fun TvHomeScreen(
         Column(modifier = Modifier.weight(1f)) {
           Text(
             text = "Music-C Phòng Khách",
-            style = MaterialTheme.typography.headlineSmall,
+            fontSize = 28.sp,
+            lineHeight = 34.sp,
             fontWeight = FontWeight.Bold
           )
-          Spacer(Modifier.height(2.dp))
+          Spacer(Modifier.height(4.dp))
           Text(
             text = if (allTracksCount > 0) {
               "${albums.size} Album • $allTracksCount bài hát" +
@@ -108,39 +109,40 @@ fun TvHomeScreen(
             } else {
               "Liên kết với Điện thoại / Web Companion để đồng bộ kho nhạc Lossless lên TV"
             },
-            style = MaterialTheme.typography.bodyMedium,
+            fontSize = 18.sp,
+            lineHeight = 24.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
           )
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           if (allTracksCount > 0) {
             TvActionButton(
               onClick = onOpenSearch,
-              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
+              contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
-              Icon(Icons.Rounded.Search, contentDescription = "Tìm kiếm", modifier = Modifier.size(18.dp))
-              Text("Tìm", fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 1)
+              Icon(Icons.Rounded.Search, contentDescription = "Tìm kiếm", modifier = Modifier.size(20.dp))
+              Text("Tìm", fontWeight = FontWeight.SemiBold, fontSize = 18.sp, maxLines = 1)
             }
 
             TvActionButton(
               onClick = onShuffleAll,
               primary = true,
-              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)
+              contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
             ) {
               Icon(
                 Icons.Rounded.Shuffle,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(20.dp)
               )
               Text(
                 text = "Ngẫu nhiên",
                 color = MaterialTheme.colorScheme.onPrimary,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
                 maxLines = 1
               )
             }
@@ -150,17 +152,17 @@ fun TvHomeScreen(
             TvActionButton(
               onClick = onSyncNow,
               enabled = !syncState.isSyncing,
-              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)
+              contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
               if (syncState.isSyncing) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
               } else {
-                Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(20.dp))
               }
               Text(
                 text = if (syncState.isSyncing) "Đang đồng bộ..." else "Đồng bộ",
                 fontWeight = FontWeight.Medium,
-                fontSize = 14.sp,
+                fontSize = 18.sp,
                 maxLines = 1
               )
             }
@@ -168,17 +170,17 @@ fun TvHomeScreen(
             TvActionButton(
               onClick = onRescanAllSources,
               enabled = !isRescanning,
-              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)
+              contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
               if (isRescanning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
               } else {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(20.dp))
               }
               Text(
                 text = if (isRescanning) "Đang quét..." else "Quét nguồn",
                 fontWeight = FontWeight.Medium,
-                fontSize = 14.sp,
+                fontSize = 18.sp,
                 maxLines = 1
               )
             }
@@ -186,19 +188,19 @@ fun TvHomeScreen(
             TvActionButton(
               onClick = onOpenPairing,
               primary = allTracksCount == 0,
-              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)
+              contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
               Icon(
                 Icons.Rounded.QrCode2,
                 contentDescription = null,
                 tint = if (allTracksCount == 0) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(20.dp)
               )
               Text(
                 text = "Liên kết TV",
                 color = if (allTracksCount == 0) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
                 maxLines = 1
               )
             }
@@ -219,13 +221,13 @@ fun TvHomeScreen(
           Row(
             modifier = Modifier
               .fillMaxWidth()
-              .padding(22.dp),
+              .padding(24.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(20.dp)
           ) {
             Box(
               modifier = Modifier
-                .size(72.dp)
+                .size(76.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
               contentAlignment = Alignment.Center
@@ -234,18 +236,20 @@ fun TvHomeScreen(
                 imageVector = Icons.Rounded.Tv,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(40.dp)
+                modifier = Modifier.size(42.dp)
               )
             }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
               Text(
                 text = "Kết nối kho nhạc từ Điện thoại hoặc PC trong 5 giây",
-                style = MaterialTheme.typography.titleLarge,
+                fontSize = 22.sp,
+                lineHeight = 28.sp,
                 fontWeight = FontWeight.Bold
               )
               Text(
                 text = "Bấm OK để hiện Mã QR & Mã 8 ký tự trên TV — không cần gõ mật khẩu bằng Remote. Toàn bộ Album Cloud, EQ, Lyrics & API Keys sẽ tự đồng bộ về TV.",
-                style = MaterialTheme.typography.bodyMedium,
+                fontSize = 18.sp,
+                lineHeight = 24.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
               )
             }
@@ -254,16 +258,16 @@ fun TvHomeScreen(
               color = MaterialTheme.colorScheme.primary
             ) {
               Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
               ) {
                 Icon(Icons.Rounded.QrCode2, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary)
                 Text(
                   text = "Mở Mã QR",
                   color = MaterialTheme.colorScheme.onPrimary,
                   fontWeight = FontWeight.Bold,
-                  fontSize = 15.sp
+                  fontSize = 18.sp
                 )
               }
             }
@@ -279,7 +283,7 @@ fun TvHomeScreen(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
           Text(
             text = "Tiếp tục nghe (từ Điện thoại / TV)",
-            style = MaterialTheme.typography.titleMedium,
+            fontSize = 20.sp,
             fontWeight = FontWeight.Bold
           )
           TvFocusableSurface(
@@ -298,37 +302,38 @@ fun TvHomeScreen(
                     )
                   )
                 )
-                .padding(14.dp),
+                .padding(16.dp),
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(16.dp)
+              horizontalArrangement = Arrangement.spacedBy(18.dp)
             ) {
               TrackArtworkBox(
                 artworkUrl = track.artworkUrl,
-                modifier = Modifier.size(76.dp),
+                modifier = Modifier.size(80.dp),
                 cornerRadiusDp = 14,
                 decodeSizePx = 220
               )
-              Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                   text = if (handoffCandidate.hasResumePosition) {
                     "TIẾP TỤC TỪ ${formatDurationMs(handoffCandidate.resumePositionMs)}"
                   } else {
                     "NGHE GẦN NHẤT"
                   },
-                  style = MaterialTheme.typography.labelMedium,
+                  fontSize = 16.sp,
                   color = MaterialTheme.colorScheme.primary,
                   fontWeight = FontWeight.Bold
                 )
                 Text(
                   text = track.title,
-                  style = MaterialTheme.typography.titleLarge,
+                  fontSize = 22.sp,
+                  lineHeight = 28.sp,
                   fontWeight = FontWeight.Bold,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis
                 )
                 Text(
                   text = "${track.artist} • ${track.album}",
-                  style = MaterialTheme.typography.bodyMedium,
+                  fontSize = 18.sp,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis
@@ -339,21 +344,21 @@ fun TvHomeScreen(
                 color = MaterialTheme.colorScheme.primary
               ) {
                 Row(
-                  modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                  modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
                   verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(4.dp)
+                  horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                   Icon(
                     Icons.Rounded.PlayArrow,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(24.dp)
                   )
                   Text(
                     text = "Nghe tiếp",
                     color = MaterialTheme.colorScheme.onPrimary,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp
+                    fontSize = 18.sp
                   )
                 }
               }
@@ -369,11 +374,11 @@ fun TvHomeScreen(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
           Text(
             text = "Album nổi bật (${albums.size}) — OK: Mở • ▶: Phát ngay",
-            style = MaterialTheme.typography.titleMedium,
+            fontSize = 20.sp,
             fontWeight = FontWeight.Bold
           )
           LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp)
           ) {
             items(featuredAlbums, key = { it.key }) { album ->
@@ -387,19 +392,19 @@ fun TvHomeScreen(
               item(key = "see_all_albums") {
                 TvFocusableSurface(
                   onClick = onOpenAllAlbums,
-                  modifier = Modifier.width(168.dp)
+                  modifier = Modifier.width(192.dp)
                 ) {
                   Column(
                     modifier = Modifier
-                      .padding(10.dp)
-                      .height(216.dp)
+                      .padding(12.dp)
+                      .height(240.dp)
                       .fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                   ) {
                     Box(
                       modifier = Modifier
-                        .size(56.dp)
+                        .size(60.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)),
                       contentAlignment = Alignment.Center
@@ -408,18 +413,18 @@ fun TvHomeScreen(
                         Icons.AutoMirrored.Rounded.ArrowForward,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(32.dp)
                       )
                     }
                     Spacer(Modifier.height(12.dp))
                     Text(
                       text = "Xem tất cả",
-                      style = MaterialTheme.typography.titleMedium,
+                      fontSize = 20.sp,
                       fontWeight = FontWeight.Bold
                     )
                     Text(
                       text = "${albums.size} Album",
-                      style = MaterialTheme.typography.bodySmall,
+                      fontSize = 18.sp,
                       color = MaterialTheme.colorScheme.primary
                     )
                   }
@@ -437,7 +442,7 @@ fun TvHomeScreen(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
           Text(
             text = "Nghe gần đây",
-            style = MaterialTheme.typography.titleMedium,
+            fontSize = 20.sp,
             fontWeight = FontWeight.Bold
           )
           LazyRow(
@@ -462,11 +467,11 @@ fun TvHomeScreen(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
           Text(
             text = "Top nghe nhiều nhất",
-            style = MaterialTheme.typography.titleMedium,
+            fontSize = 20.sp,
             fontWeight = FontWeight.Bold
           )
           LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp)
           ) {
             items(listeningStats.topTracks, key = { "top_${it.id}" }) { track ->
@@ -494,47 +499,47 @@ fun TvAlbumCard(
     onClick = onClick,
     onLongClick = onQuickPlay,
     onPlayKeyPressed = onQuickPlay,
-    modifier = modifier.width(168.dp)
+    modifier = modifier.width(192.dp)
   ) {
     Column(
-      modifier = Modifier.padding(10.dp),
+      modifier = Modifier.padding(12.dp),
       verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
       Box {
         if (!album.artworkUrl.isNullOrBlank()) {
           TrackArtworkBox(
             artworkUrl = album.artworkUrl,
-            modifier = Modifier.size(148.dp),
+            modifier = Modifier.size(168.dp),
             cornerRadiusDp = 12,
-            decodeSizePx = 280
+            decodeSizePx = 320
           )
         } else {
           TvAlbumPlaceholderArt(
             albumName = album.name,
-            modifier = Modifier.size(148.dp)
+            modifier = Modifier.size(168.dp)
           )
         }
         Surface(
           modifier = Modifier
             .align(Alignment.BottomEnd)
-            .padding(5.dp),
-          shape = RoundedCornerShape(7.dp),
-          color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+            .padding(6.dp),
+          shape = RoundedCornerShape(8.dp),
+          color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)
         ) {
           Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
           ) {
             Icon(
               Icons.Rounded.Album,
               contentDescription = null,
               tint = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.size(12.dp)
+              modifier = Modifier.size(14.dp)
             )
             Text(
               text = "${album.trackCount} bài",
-              style = MaterialTheme.typography.labelSmall,
+              fontSize = 15.sp,
               fontWeight = FontWeight.SemiBold
             )
           }
@@ -542,7 +547,8 @@ fun TvAlbumCard(
       }
       Text(
         text = album.name,
-        style = MaterialTheme.typography.titleSmall,
+        fontSize = 18.sp,
+        lineHeight = 23.sp,
         fontWeight = FontWeight.SemiBold,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
@@ -550,7 +556,7 @@ fun TvAlbumCard(
       )
       Text(
         text = album.subtitle,
-        style = MaterialTheme.typography.bodySmall,
+        fontSize = 16.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis
@@ -605,21 +611,22 @@ private fun TvTrackCard(
 ) {
   TvFocusableSurface(
     onClick = onClick,
-    modifier = Modifier.width(156.dp)
+    modifier = Modifier.width(180.dp)
   ) {
     Column(
-      modifier = Modifier.padding(10.dp),
-      verticalArrangement = Arrangement.spacedBy(6.dp)
+      modifier = Modifier.padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
       TrackArtworkBox(
         artworkUrl = track.artworkUrl,
-        modifier = Modifier.size(136.dp),
+        modifier = Modifier.size(156.dp),
         cornerRadiusDp = 12,
-        decodeSizePx = 256
+        decodeSizePx = 288
       )
       Text(
         text = track.title,
-        style = MaterialTheme.typography.titleSmall,
+        fontSize = 18.sp,
+        lineHeight = 23.sp,
         fontWeight = FontWeight.SemiBold,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
@@ -627,7 +634,7 @@ private fun TvTrackCard(
       )
       Text(
         text = badgeText ?: track.artist,
-        style = MaterialTheme.typography.bodySmall,
+        fontSize = 16.sp,
         color = if (badgeText != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis

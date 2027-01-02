@@ -17,15 +17,30 @@ private val DarkColorScheme = darkColorScheme(
   primaryContainer = primaryContainerDark,
   onPrimaryContainer = onPrimaryContainerDark,
   secondary = secondaryDark,
+  onSecondary = onSecondaryDark,
+  secondaryContainer = secondaryContainerDark,
+  onSecondaryContainer = onSecondaryContainerDark,
   tertiary = tertiaryDark,
+  onTertiary = onTertiaryDark,
+  tertiaryContainer = tertiaryContainerDark,
+  onTertiaryContainer = onTertiaryContainerDark,
   background = backgroundDark,
+  onBackground = onBackgroundDark,
   surface = surfaceDark,
-  surfaceVariant = surfaceVariantDark
+  onSurface = onSurfaceDark,
+  surfaceVariant = surfaceVariantDark,
+  onSurfaceVariant = onSurfaceVariantDark,
+  outline = outlineDark,
+  outlineVariant = outlineVariantDark,
+  error = errorDark,
+  onError = onErrorDark
 )
 
 private val AmoledColorScheme = DarkColorScheme.copy(
   background = Color.Black,
-  surface = Color(0xFF080A0F)
+  surface = Color(0xFF080B12),
+  surfaceVariant = Color(0xFF121824),
+  outlineVariant = Color(0xFF222D42)
 )
 
 private val LightColorScheme = lightColorScheme(
@@ -34,9 +49,18 @@ private val LightColorScheme = lightColorScheme(
   primaryContainer = primaryContainerLight,
   onPrimaryContainer = onPrimaryContainerLight,
   secondary = secondaryLight,
+  onSecondary = onSecondaryLight,
+  secondaryContainer = secondaryContainerLight,
+  onSecondaryContainer = onSecondaryContainerLight,
   tertiary = tertiaryLight,
+  onTertiary = onTertiaryLight,
   background = backgroundLight,
-  surface = surfaceLight
+  onBackground = onBackgroundLight,
+  surface = surfaceLight,
+  onSurface = onSurfaceLight,
+  surfaceVariant = surfaceVariantLight,
+  onSurfaceVariant = onSurfaceVariantLight,
+  outlineVariant = outlineVariantLight
 )
 
 @Composable
